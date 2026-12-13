@@ -245,6 +245,8 @@ pub(crate) mod engine {
         world: &uqm_engine::World,
         play: bool,
     ) {
+        use uqm_engine::threading::loop_timing::measure;
+
         if kernel.battle_music.is_none() {
             let resource = if world.in_hyper_space() {
                 c"music.hyperspace"
@@ -253,12 +255,15 @@ pub(crate) mod engine {
             } else {
                 c"music.battle"
             };
-            kernel.battle_music =
+            kernel.battle_music = measure("battle.music_load", || {
                 uqm_engine::sound::resource_types::LoadedMusic::load(&kernel.content(), resource)
-                    .ok();
+                    .ok()
+            });
         }
         if play {
-            crate::ui::settings::play_loaded_music(world, kernel.battle_music.as_ref(), 1, 1);
+            measure("battle.music_play", || {
+                crate::ui::settings::play_loaded_music(world, kernel.battle_music.as_ref(), 1, 1);
+            });
         }
     }
 
@@ -282,8 +287,9 @@ pub(crate) mod engine {
 
     impl<Run> RunningBattle<Run> {
         pub fn advance(&mut self, cx: &mut Cx<'_>) {
-            update_queue(cx);
-            draw_queue(cx, self.clear_space);
+            use uqm_engine::threading::loop_timing::measure;
+            measure("battle.update_queue", || update_queue(cx));
+            measure("battle.draw_queue", || draw_queue(cx, self.clear_space));
         }
     }
 
@@ -354,7 +360,10 @@ pub(crate) mod engine {
                 .kernel
                 .input_controls()
                 .set_menu_sounds(0, 0);
-            lockstep_input(driver, self.run.net.as_ref());
+            use uqm_engine::threading::loop_timing::measure;
+            measure("battle.input", || {
+                lockstep_input(driver, self.run.net.as_ref())
+            });
             let (cx, io) = driver.parts();
             let context = uqm_engine::graphics::context::ContextLease::require(
                 &cx.kernel.renderer,
@@ -374,35 +383,43 @@ pub(crate) mod engine {
             if self.run.first_time {
                 context.transition_source(Some(rect));
             }
-            context.with_batch(|| {
-                if let Some(callback) = self.run.callback {
-                    callback(cx, io);
-                }
-                self.advance(cx);
-                if self.run.first_time {
-                    self.run.first_time = false;
-                    context.transition(cx.kernel.input_runtime().input(), Some(rect));
-                }
+            measure("battle.simulation", || {
+                context.with_batch(|| {
+                    if let Some(callback) = self.run.callback {
+                        measure("battle.callback", || callback(cx, io));
+                    }
+                    self.advance(cx);
+                    if self.run.first_time {
+                        self.run.first_time = false;
+                        measure("battle.first_transition", || {
+                            context.transition(cx.kernel.input_runtime().input(), Some(rect));
+                        });
+                    }
+                });
             });
             if cx.world.activity() & IN_BATTLE == 0
                 || cx.world.activity() & (CHECK_ABORT | CHECK_LOAD) != 0
             {
                 return false;
             }
-            match frame_interval(ONE_SECOND, (cx.b.nth_frame >> 8) as u8) {
-                None => cx.kernel.input_runtime().yield_poll(cx),
-                Some(interval) => {
-                    cx.kernel
-                        .input_runtime()
-                        .sleep_until(cx, self.run.next_time.wrapping_add(interval));
-                    self.run.next_time = cx.kernel.input_runtime().input().now().0;
+            measure("battle.pacing", || {
+                match frame_interval(ONE_SECOND, (cx.b.nth_frame >> 8) as u8) {
+                    None => cx.kernel.input_runtime().yield_poll(cx),
+                    Some(interval) => {
+                        cx.kernel
+                            .input_runtime()
+                            .sleep_until(cx, self.run.next_time.wrapping_add(interval));
+                        self.run.next_time = cx.kernel.input_runtime().input().now().0;
+                    }
                 }
-            }
+            });
             if cx.world.activity() & IN_BATTLE == 0 {
                 return false;
             }
-            complete_observed_frame(cx, io);
-            self.run.net.advance_frame();
+            measure("battle.complete", || {
+                complete_observed_frame(cx, io);
+                self.run.net.advance_frame();
+            });
             true
         }
     }
@@ -510,6 +527,8 @@ pub(crate) mod engine {
         }
 
         fn play_arena(&mut self, driver: &mut Driver<'_, '_, '_>, arena: Arena) {
+            use uqm_engine::threading::loop_timing::measure;
+
             let (cx, io) = driver.parts();
             cx.world.set_activity(cx.world.activity() | IN_BATTLE);
             cx.b.counters = std::array::from_fn(|side| cx.kernel.ships(side).count() as u8);
@@ -524,8 +543,12 @@ pub(crate) mod engine {
             self.run.net.begin();
             reset_winner(cx.kernel);
             let ready = if select_all_ships(cx, arena) {
-                battle_song(cx.kernel, cx.world, true);
-                self.run.net.negotiate(true, NetState::InBattle, driver)
+                measure("battle.initial_music", || {
+                    battle_song(cx.kernel, cx.world, true);
+                });
+                measure("battle.initial_ready", || {
+                    self.run.net.negotiate(true, NetState::InBattle, driver)
+                })
             } else {
                 false
             };

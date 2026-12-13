@@ -3,6 +3,26 @@ use crate::io::fixture::TempMount;
 use std::path::Path;
 use std::sync::Arc;
 
+#[test]
+fn blit_observation_counts_partially_visible_frames_only() {
+    use crate::graphics::canvas::{Canvas, PixelFormat};
+
+    let frame = super::super::VideoFrame {
+        width: 2,
+        height: 2,
+        data: vec![0; 4],
+        timestamp: 0.0,
+    };
+    let canvas = Canvas::new(PixelFormat::Rgbx, 4, 3);
+
+    for (x, y) in [(0, 0), (-1, -1), (3, 2)] {
+        assert!(frame_intersects_canvas(&frame, x, y, &canvas));
+    }
+    for (x, y) in [(-2, 0), (0, -2), (4, 0), (0, 3)] {
+        assert!(!frame_intersects_canvas(&frame, x, y, &canvas));
+    }
+}
+
 /// Run `test` in a child process: each owns the process platform, the
 /// content mount, the screen and the one movie slot.
 fn in_child(test: &str, body: impl FnOnce(&crate::graphics::renderer::Renderer)) {
@@ -140,9 +160,11 @@ fn starting_a_movie_stops_the_one_playing_and_stopping_the_player_ends_it() {
             let first = descriptor.play().expect("first playback");
             let second = descriptor.play().expect("second playback");
             assert!(second.is_playing());
+            assert!(!second.naturally_completed());
             drop(first);
             assert!(second.is_playing());
             assert!(second.process_frame(renderer));
+            assert!(!second.naturally_completed(), "still playing after one frame");
             drop(second);
             let third = descriptor.play().expect("third playback");
             let audio = active_audio();
@@ -152,6 +174,49 @@ fn starting_a_movie_stops_the_one_playing_and_stopping_the_player_ends_it() {
             assert!(!third.process_frame(renderer));
             assert!(!third.is_playing());
             assert_eq!(third.position(), 0);
+            assert!(
+                !third.naturally_completed(),
+                "a stopped movie did not finish naturally"
+            );
+        },
+    );
+}
+
+#[test]
+fn a_truncated_frame_table_completes_naturally_once_past_its_last_frame() {
+    in_child(
+        "video::legacy::tests::a_truncated_frame_table_completes_naturally_once_past_its_last_frame",
+        |renderer| {
+            let mount = TempMount::new();
+            for extension in ["duk", "hdr", "tbl"] {
+                let name = format!("logo.{extension}");
+                mount.write(&name, &addon(&format!("logo/{name}")));
+            }
+            // A four-byte frame table declares exactly one frame, so the
+            // wall-clock deadline is short and deterministic.
+            mount.write("logo.frm", &[0, 0, 0, 0]);
+            mount.write("video.rmp", b"fixture.video = 3DOVID:logo.duk
+");
+            let content = mount.content(c"video.rmp");
+            let descriptor =
+                LoadedVideo::load(&content, c"fixture.video").expect("one-frame descriptor");
+            let playback = descriptor.play().expect("one-frame playback");
+            assert!(playback.is_playing());
+            assert!(!playback.naturally_completed());
+
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+            let mut processed = false;
+            while playback.is_playing() && std::time::Instant::now() < deadline {
+                std::thread::sleep(std::time::Duration::from_millis(10));
+                playback.process_frame(renderer);
+                processed = true;
+            }
+            assert!(processed, "process_frame must run at least once");
+            assert!(!playback.is_playing(), "the one-frame movie must end");
+            assert!(
+                playback.naturally_completed(),
+                "running past the last frame finishes the movie"
+            );
         },
     );
 }

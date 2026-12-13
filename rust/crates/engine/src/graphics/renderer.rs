@@ -11,10 +11,11 @@
 use super::canvas::{Canvas, PixelFormat};
 use super::colormap::ColorMapTable;
 use super::dcq::{DrawCommand, Queue, Screen};
-use super::present::Presentation;
+use super::present::{Presentation, PresentationSource, Redraw};
 use super::state::{
     Graphics, VideoMode, GFXFLAGS_SHOWFPS, GSCALE_IDENTITY, SCREEN_HEIGHT, SCREEN_WIDTH,
 };
+use crate::host::TailSpriteBatch;
 use std::cell::RefCell;
 use std::rc::Rc;
 
@@ -288,6 +289,10 @@ impl Renderer {
         self.flush_ex(false);
     }
 
+    pub(crate) fn flush_for_pacing(&self) {
+        self.flush_ex_from(false, PresentationSource::PacingFlush);
+    }
+
     /// C: `FlushGraphics` / `TFB_DrawScreen_WaitForSignal`: replay the
     /// queue, presenting unless batching is active.
     pub fn wait_for_signal(&self) {
@@ -302,6 +307,10 @@ impl Renderer {
 
     /// C: `TFB_FlushGraphicsEx`.
     pub fn flush_ex(&self, skip_swap: bool) {
+        self.flush_ex_from(skip_swap, PresentationSource::Flush);
+    }
+
+    fn flush_ex_from(&self, skip_swap: bool, source: PresentationSource) {
         if self.with(|g| g.queue.visible() == 0) {
             let fade = self.fade_amount();
             let (swap, transition) = self.with(|g| {
@@ -315,7 +324,7 @@ impl Renderer {
                 (swap, transition)
             });
             if swap {
-                self.swap_buffers(super::present::Redraw::Fading);
+                self.swap_buffers_from(Redraw::Fading, source);
             } else {
                 crate::threading::task_switch();
             }
@@ -329,11 +338,69 @@ impl Renderer {
             self.compute_fps();
         }
         self.with(|g| g.bbox.reset());
-        while let Some(command) = self.with(|g| g.queue.pop()) {
-            self.execute(command);
-        }
+        let tail = crate::threading::loop_timing::measure("render.queue", || {
+            let sprite_batches = self.with(|g| {
+                g.display
+                    .as_ref()
+                    .is_some_and(|p| p.display.accepts_sprite_batches())
+            });
+            if !sprite_batches {
+                while let Some(command) = self.with(|g| g.queue.pop()) {
+                    self.execute(command);
+                }
+                return None;
+            }
+
+            // Limit the snapshots retained before the destination is updated.
+            const MAX_STAMPS_PER_BATCH: usize = 32;
+            let mut stamps = Vec::new();
+            let flush_stamps = |stamps: &mut Vec<_>| {
+                if !stamps.is_empty() {
+                    self.with(|g| super::state::rasterize_sprites(g, stamps));
+                    stamps.clear();
+                }
+            };
+            while let Some(command) = self.with(|g| g.queue.pop()) {
+                if let Some(stamp) = self.with(|g| super::state::snapshot_sprite(g, &command)) {
+                    stamps.push(stamp);
+                    if stamps.len() == MAX_STAMPS_PER_BATCH {
+                        flush_stamps(&mut stamps);
+                    }
+                } else {
+                    // Scissor, copy, callbacks and all software draws see the completed batch.
+                    flush_stamps(&mut stamps);
+                    self.execute(command);
+                }
+            }
+            if !skip_swap && !stamps.is_empty() && self.fade_amount() == 255 {
+                let base = self.with(|g| {
+                    let main = &mut g.screens[Screen::Main.index()];
+                    if g.transition_amount != 255
+                        || g.swap.system_box.is_some()
+                        || !g.display.as_ref().is_some_and(|p| {
+                            p.observer.is_none()
+                                && p.marker.is_none()
+                                && p.display.accepts_tail_sprite_batch()
+                        })
+                        || main.format() != PixelFormat::Rgbx
+                        || (main.width(), main.height()) != (SCREEN_WIDTH, SCREEN_HEIGHT)
+                    {
+                        return None;
+                    }
+                    let base = main.clone();
+                    // Keep Main authoritative even if the display skips the drawable.
+                    super::state::replay_sprites(main, &stamps);
+                    Some(base)
+                });
+                if let Some(base) = base {
+                    return Some(TailSpriteBatch { base, stamps });
+                }
+            }
+            flush_stamps(&mut stamps);
+            None
+        });
         if !skip_swap {
-            self.swap_buffers(super::present::Redraw::No);
+            self.swap_buffers_with_tail(Redraw::No, source, tail);
         }
         self.with(|g| g.flush.rendered_frames += 1);
     }
@@ -345,8 +412,13 @@ impl Renderer {
 
     /// Drain the committed draws, then publish the frame they composed.
     pub fn commit(&self) {
+        self.commit_from(PresentationSource::Commit);
+    }
+
+    /// Publish a committed frame and retain its caller for opt-in diagnostics.
+    pub fn commit_from(&self, source: PresentationSource) {
         self.drain();
-        self.swap_buffers(super::present::Redraw::No);
+        self.swap_buffers_from(Redraw::No, source);
     }
 
     fn compute_fps(&self) {

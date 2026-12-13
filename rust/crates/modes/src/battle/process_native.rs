@@ -803,18 +803,27 @@ pub mod engine {
     /// Simulation phase: status queue preprocess/collisions, view advance and
     /// postprocess. RunningBattle follows this with the space pass.
     pub(in crate::battle) fn update_queue(cx: &mut Cx<'_>) {
+        use uqm_engine::threading::loop_timing::measure;
+
         cx.b.queue_context = QueueContext::Status;
         let scale = cx.kernel.configuration.preferences().melee_scale;
-        let (bounds, minimum) = preprocess_queue(cx, scale);
-        let (w, h) = view_dimensions(cx);
-        let (mut sx, mut sy) = view_scroll(bounds.origin, bounds.ships_alive, w, h);
-        if (sx != 0 || sy != 0) && cx.world.in_hqspace() {
-            cx.move_hyperspace(&mut sx, &mut sy);
-        }
-        let state = calc_view_engine(cx, minimum, (sx, sy), bounds.ships_alive, scale);
-        postprocess_queue(cx, state, sx, sy, scale);
+        let (bounds, minimum) = measure("battle.queue_preprocess", || preprocess_queue(cx, scale));
+        let (state, sx, sy) = measure("battle.queue_view", || {
+            let (w, h) = view_dimensions(cx);
+            let (mut sx, mut sy) = view_scroll(bounds.origin, bounds.ships_alive, w, h);
+            if (sx != 0 || sy != 0) && cx.world.in_hqspace() {
+                cx.move_hyperspace(&mut sx, &mut sy);
+            }
+            let state = calc_view_engine(cx, minimum, (sx, sy), bounds.ships_alive, scale);
+            (state, sx, sy)
+        });
+        measure("battle.queue_postprocess", || {
+            postprocess_queue(cx, state, sx, sy, scale);
+        });
         if cx.kernel.configuration.preferences().stereo_sfx != 0 {
-            crate::battle::sounds::engine::update_positions(cx);
+            measure("battle.queue_sound_positions", || {
+                crate::battle::sounds::engine::update_positions(cx);
+            });
         }
     }
 

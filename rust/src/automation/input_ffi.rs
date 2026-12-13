@@ -507,6 +507,7 @@ pub fn rust_automation_set_immediate_menu_key(
 
 pub fn rust_automation_set_immediate_player_key(
     input: &InputControls,
+    player: i32,
     index: i32,
     value: i32,
 ) -> i32 {
@@ -516,7 +517,15 @@ pub fn rust_automation_set_immediate_player_key(
     if index >= uqm_engine::input::frames::FLIGHT_KEYS {
         return -1;
     }
-    input.set_player_key(0, index, value != 0);
+    // Melee drives two local players at most; anything else is a script bug,
+    // reported as a rejection instead of an out-of-bounds template index.
+    let Ok(player) = usize::try_from(player) else {
+        return -1;
+    };
+    if player >= input.player_controls().len() {
+        return -1;
+    }
+    input.set_player_key(player, index, value != 0);
     0
 }
 
@@ -540,8 +549,13 @@ pub(crate) fn inject_menu_key(input: &InputControls, index: i32, value: i32) {
     }
 }
 
-pub(crate) fn inject_player_key(input: &InputControls, index: i32, value: i32) {
-    if rust_automation_set_immediate_player_key(input, index, value) != 0 {
+/// Inject a flight key for one local player (0-based, Melee drives two).
+///
+/// The player index reaches `InputControls::set_player_key` directly, so the
+/// write lands on that player's bound control template, exactly like the
+/// player-one path it generalizes.
+pub(crate) fn inject_player_key(input: &InputControls, player: i32, index: i32, value: i32) {
+    if rust_automation_set_immediate_player_key(input, player, index, value) != 0 {
         input.reject_injection();
     }
 }

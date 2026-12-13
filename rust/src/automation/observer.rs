@@ -134,8 +134,22 @@ impl Observer for Handle {
         if owner.in_transaction() {
             return self.admit_reentrant(*view);
         }
+        let nested = matches!(view, InputView::Nested);
+        let previous = nested.then(|| owner.capture_generation()).flatten();
         let world = campaign(view, cx);
-        self.admit(view, &world, &mut input_admission::Supplied { cx })
+        let injected = self.admit(view, &world, &mut input_admission::Supplied { cx });
+        if nested {
+            // The idle quit modal never presents after capture arms, so force
+            // a present when admission arms the capture (nonzero, changed).
+            let current = owner.capture_generation();
+            if current.is_some_and(|g| g != 0 && Some(g) != previous) && !injected.stop {
+                drop(_callback);
+                cx.kernel
+                    .renderer
+                    .swap_buffers(uqm_engine::graphics::present::Redraw::Yes);
+            }
+        }
+        injected
     }
 
     fn input_admitted_with_setup(
@@ -157,7 +171,11 @@ impl Observer for Handle {
     fn battle_diagnostics(&self) -> bool {
         self.0
             .enter_callback()
-            .is_some_and(|_callback| self.0.native_diagnostics() || self.0.observes_pkunk_rebirth())
+            .is_some_and(|_callback| {
+                self.0.battle_trace_enabled
+                    || self.0.native_diagnostics()
+                    || self.0.observes_pkunk_rebirth()
+            })
     }
 
     fn battle_tick(&mut self, tick: &uqm_engine::observe::battle::BattleTick) {

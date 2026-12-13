@@ -1,0 +1,15 @@
+[package]
+name = "worldrunner-unity-serialized"
+description = "Reader for Unity's binary serialized files: player data, scenes and assets"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+thiserror.workspace = true
+spirv-webgpu-transform = "0.1.7"
+
+[lints]
+workspace = true

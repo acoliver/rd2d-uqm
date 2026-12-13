@@ -7,7 +7,7 @@
 //! [`Renderer`](super::renderer::Renderer) owns it.
 use super::arena::Arena;
 use super::bbox::BoundingBox;
-use super::canvas::Canvas;
+use super::canvas::{self, Canvas, PixelRect};
 use super::colormap::{ColorMap, ColorMaps};
 use super::context::{ContextId, Contexts};
 use super::dcq::{DrawCommand, Queue, Screen};
@@ -16,6 +16,7 @@ use super::font::{Fonts, Glyph};
 use super::geometry::{DrawMode, Point, Rect};
 use super::image::{self, Image, ImageRef};
 use super::present::Presentation;
+use crate::host::SpriteStamp;
 use std::sync::Arc;
 
 /// `GSCALE_IDENTITY`.
@@ -196,6 +197,59 @@ fn register_image(
         ),
         extent,
     });
+}
+
+pub(super) fn snapshot_sprite(g: &mut Graphics, command: &DrawCommand) -> Option<SpriteStamp> {
+    let DrawCommand::Image {
+        image: id,
+        x,
+        y,
+        colormap,
+        mode,
+        scale,
+        scale_mode,
+        dest: Screen::Main,
+    } = command
+    else {
+        return None;
+    };
+    if !g.display.as_ref()?.display.accepts_sprite_batches() {
+        return None;
+    }
+    let stamp = image::snapshot_sprite(
+        &mut g.images,
+        id,
+        image::Placement {
+            x: *x,
+            y: *y,
+            scale: *scale,
+            scale_mode: *scale_mode,
+        },
+        colormap.as_deref(),
+        *mode,
+        &g.screens[Screen::Main.index()],
+    )?;
+    register_image(&g.images, &mut g.bbox, id, *x, *y, *scale);
+    Some(stamp)
+}
+
+pub(super) fn rasterize_sprites(g: &mut Graphics, stamps: &[SpriteStamp]) {
+    let target = &mut g.screens[Screen::Main.index()];
+    if g.display
+        .as_mut()
+        .is_some_and(|p| p.display.rasterize_sprite_batch(stamps, target))
+    {
+        return;
+    }
+    replay_sprites(target, stamps);
+}
+
+pub(super) fn replay_sprites(target: &mut Canvas, stamps: &[SpriteStamp]) {
+    for stamp in stamps {
+        let [x, y] = stamp.origin;
+        let mut rect = PixelRect::new(x, y, 0, 0);
+        canvas::blit(&stamp.source, None, target, Some(&mut rect));
+    }
 }
 
 pub(super) fn execute_drawing(g: &mut Graphics, command: DrawCommand) {
@@ -402,6 +456,162 @@ pub(crate) fn pixel_rect(rect: Rect) -> super::canvas::PixelRect {
 #[cfg(test)]
 mod thread_tests {
     use super::super::{context::LoadedContext, drawable::LoadedDrawable, renderer::Renderer};
+
+    #[test]
+    fn sprite_batches_preserve_palettes_clips_and_cpu_barriers() {
+        use super::*;
+        use crate::graphics::canvas::PixelFormat;
+        use crate::graphics::geometry::Color;
+        use crate::graphics::presentation_diagnostics::PresentationSample;
+        use crate::graphics::presented_frame::PresentedFrame;
+        use crate::host::{Display, PresentFrame};
+        use std::{cell::RefCell, rc::Rc};
+
+        type Batches = Rc<RefCell<Vec<(PixelRect, Vec<Color>)>>>;
+        struct DecliningDisplay(Batches);
+        impl Display for DecliningDisplay {
+            fn accepts_sprite_batches(&self) -> bool {
+                true
+            }
+
+            fn rasterize_sprite_batch(&mut self, stamps: &[SpriteStamp], dst: &mut Canvas) -> bool {
+                let colors = stamps
+                    .iter()
+                    .map(|s| s.source.palette().unwrap()[1])
+                    .collect();
+                self.0.borrow_mut().push((dst.clip_rect(), colors));
+                false
+            }
+
+            fn present(
+                &mut self,
+                _: &PresentFrame<'_>,
+                _: &mut dyn FnMut(u64, &[PresentationSample]) -> Option<u64>,
+            ) -> Option<PresentedFrame> {
+                None
+            }
+
+            fn record(&mut self, _: PresentationSample) {}
+
+            #[cfg(feature = "debug-process")]
+            fn native_window(&mut self, _: bool) -> (u32, (i32, i32, u32, u32)) {
+                unreachable!()
+            }
+
+            fn reconfigure(&mut self, _: i32, _: i32, _: i32) -> Result<(), String> {
+                unreachable!()
+            }
+        }
+
+        const CALLBACK_PIXEL: u32 = 0x1756_8900;
+        let batches: Batches = Default::default();
+        let run = |display| {
+            let renderer = Renderer::new();
+            renderer.init(VideoMode::default(), display);
+            let red = Color::rgb(255, 0, 0);
+            let blue = Color::rgb(0, 0, 255);
+            let green = Color::rgb(0, 255, 0);
+            let tail = renderer.with(|g| {
+                let mut canvas = Canvas::new(PixelFormat::Indexed, 3, 1);
+                canvas.indexes_mut().copy_from_slice(&[1, 0, 1]);
+                canvas.set_color_key(Some(0));
+                let image = g.images.insert(Image::new(canvas));
+                let draw = |x, scale, colormap| DrawCommand::Image {
+                    image: image.clone(),
+                    x,
+                    y: 1,
+                    colormap,
+                    mode: DrawMode::REPLACE,
+                    scale,
+                    scale_mode: 0,
+                    dest: Screen::Main,
+                };
+                let map = |version, color| {
+                    Arc::new(ColorMap {
+                        index: 0,
+                        version,
+                        palette: [color; 256],
+                    })
+                };
+                let rect = Rect::new(1, 1, 3, 1);
+                g.enqueue(DrawCommand::ScissorEnable(rect));
+                g.enqueue(draw(0, 0, Some(map(1, red))));
+                g.enqueue(draw(1, GSCALE_IDENTITY, Some(map(2, blue))));
+                g.enqueue(DrawCommand::Copy {
+                    rect,
+                    source: Screen::Main,
+                    dest: Screen::Extra,
+                });
+                g.enqueue(DrawCommand::ScissorDisable);
+                g.enqueue(draw(0, 0, Some(map(3, red))));
+                draw(1, 0, Some(map(4, green)))
+            });
+            let seen = renderer.clone();
+            renderer.callback(move || {
+                assert_eq!(
+                    seen.draw_on_screen(Screen::Extra, |c| [
+                        c.pixel(1, 1),
+                        c.pixel(2, 1),
+                        c.pixel(3, 1)
+                    ]),
+                    [0x0000_ff00, 0xff00_0000, 0x0000_ff00]
+                );
+                seen.draw_on_screen(Screen::Main, |c| {
+                    assert_eq!(
+                        [c.pixel(0, 1), c.pixel(1, 1), c.pixel(2, 1), c.pixel(3, 1)],
+                        [0xff00_0000, 0x0000_ff00, 0xff00_0000, 0x0000_ff00]
+                    );
+                    c.set_pixel(2, 1, CALLBACK_PIXEL);
+                });
+            });
+            renderer.with(|g| g.enqueue(tail));
+            renderer.flush_ex(false);
+            assert_eq!(
+                renderer.draw_on_screen(Screen::Main, |c| [
+                    c.pixel(0, 1),
+                    c.pixel(1, 1),
+                    c.pixel(2, 1),
+                    c.pixel(3, 1)
+                ]),
+                [0xff00_0000, 0x00ff_0000, CALLBACK_PIXEL, 0x00ff_0000]
+            );
+            assert_eq!(
+                renderer.draw_on_screen(Screen::Extra, |c| [
+                    c.pixel(1, 1),
+                    c.pixel(2, 1),
+                    c.pixel(3, 1)
+                ]),
+                [0x0000_ff00, 0xff00_0000, 0x0000_ff00]
+            );
+            let pixels = renderer.draw_on_screen(Screen::Main, |c| c.words().to_vec());
+            renderer.uninit();
+            pixels
+        };
+        let software = run(None);
+        let declined = run(Some(Presentation {
+            display: Box::new(DecliningDisplay(batches.clone())),
+            observer: None,
+            marker: None,
+        }));
+        assert_eq!(software, declined);
+        assert_eq!(
+            *batches.borrow(),
+            [
+                (
+                    PixelRect::new(1, 1, 3, 1),
+                    vec![Color::rgb(255, 0, 0), Color::rgb(0, 0, 255)]
+                ),
+                (
+                    PixelRect::new(0, 0, SCREEN_WIDTH, SCREEN_HEIGHT),
+                    vec![Color::rgb(255, 0, 0)]
+                ),
+                (
+                    PixelRect::new(0, 0, SCREEN_WIDTH, SCREEN_HEIGHT),
+                    vec![Color::rgb(0, 255, 0)]
+                ),
+            ]
+        );
+    }
 
     #[test]
     fn command_owns_live_image_pixels_until_drain_or_hidden_purge() {

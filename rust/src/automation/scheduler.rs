@@ -11,7 +11,7 @@ mod battle_waits;
 mod state;
 use assertions::reduce_capture_and_assertion;
 
-use crate::automation::script::{Action, MainMenuTransition, MenuKey, PlayerKey};
+use crate::automation::script::{Action, MainMenuTransition, MenuKey, PlayerKey, PlayerSlot};
 
 // ===========================================================================
 //  Capture generation model (execution-contract §2.4)
@@ -193,10 +193,10 @@ pub struct EffectPlan {
     /// that already registered. Its production auto-repeat pulse must not
     /// register as another press.
     pub held_repeat_key: Option<MenuKey>,
-    /// Write an owned player-one gameplay key to `value`.
-    pub write_player_key: Option<(PlayerKey, u8)>,
-    /// Release an owned player-one gameplay key.
-    pub release_player_key: Option<PlayerKey>,
+    /// Write an owned gameplay key to `value` for the step's player.
+    pub write_player_key: Option<(PlayerKey, PlayerSlot, u8)>,
+    /// Release an owned gameplay key for the step's player.
+    pub release_player_key: Option<(PlayerKey, PlayerSlot)>,
     /// Arm capture with this generation.
     pub arm_capture: Option<CaptureGeneration>,
     /// Complete a capture with this generation.
@@ -744,7 +744,7 @@ fn reduce_player_key(
     Some(match (action, state.phase) {
         (Action::SetPlayerKey(s), ActionPhase::WaitingForInput) => {
             let effects = EffectPlan {
-                write_player_key: Some((s.key, u8::from(s.value != 0))),
+                write_player_key: Some((s.key, s.player, u8::from(s.value != 0))),
                 ..EffectPlan::none()
             };
             advance_to_next(state, config, sv, effects)
@@ -762,7 +762,7 @@ fn reduce_player_key(
                 ..*state
             },
             effects: EffectPlan {
-                write_player_key: Some((t.key, u8::from(t.value != 0))),
+                write_player_key: Some((t.key, t.player, u8::from(t.value != 0))),
                 ..EffectPlan::none()
             },
         },
@@ -779,13 +779,13 @@ fn reduce_player_key(
                 ..*state
             },
             effects: EffectPlan {
-                write_player_key: Some((t.key, u8::from(t.value != 0))),
+                write_player_key: Some((t.key, t.player, u8::from(t.value != 0))),
                 ..EffectPlan::none()
             },
         },
         (Action::TapPlayerKey(t), ActionPhase::TapReleasePending) => {
             let effects = EffectPlan {
-                release_player_key: Some(t.key),
+                release_player_key: Some((t.key, t.player)),
                 ..EffectPlan::none()
             };
             if t.settle == 0 {
@@ -1565,7 +1565,7 @@ mod tests {
     use super::*;
     use crate::automation::script::{
         ActivityAssertion, CaptureStep, MainMenuTransitionDto, NavigateToHyperspaceStep,
-        NavigateToMoonStep, SetMenuKeyStep, TapMenuKeyStep, TapPlayerKeyStep,
+        NavigateToMoonStep, SetMenuKeyStep, SetPlayerKeyStep, TapMenuKeyStep, TapPlayerKeyStep,
         WaitForBattleFramesStep, WaitForCommunicationEndStep, WaitForCommunicationReplayStep,
         WaitForDispatchStep, WaitForMainMenuReadyStep, WaitInputTicksStep, WaitPresentationsStep,
     };
@@ -1967,6 +1967,7 @@ mod tests {
                 value: 1,
                 hold: 2,
                 settle: 0,
+                player: PlayerSlot::One,
             }),
             Action::Finish,
         ];
@@ -1974,7 +1975,10 @@ mod tests {
         let mut state = SchedulerState::initial();
 
         let first = scheduler_reduce(&state, &config, SchedulerEvent::AdmittedInput);
-        assert_eq!(first.effects.write_player_key, Some((PlayerKey::Thrust, 1)));
+        assert_eq!(
+            first.effects.write_player_key,
+            Some((PlayerKey::Thrust, PlayerSlot::One, 1))
+        );
         assert_eq!(
             first.new_state.phase,
             ActionPhase::TapHolding { remaining: 1 }
@@ -1984,14 +1988,75 @@ mod tests {
         let second = scheduler_reduce(&state, &config, SchedulerEvent::AdmittedInput);
         assert_eq!(
             second.effects.write_player_key,
-            Some((PlayerKey::Thrust, 1))
+            Some((PlayerKey::Thrust, PlayerSlot::One, 1))
         );
         assert_eq!(second.new_state.phase, ActionPhase::TapReleasePending);
         state = second.new_state;
 
         let release = scheduler_reduce(&state, &config, SchedulerEvent::AdmittedInput);
-        assert_eq!(release.effects.release_player_key, Some(PlayerKey::Thrust));
+        assert_eq!(
+            release.effects.release_player_key,
+            Some((PlayerKey::Thrust, PlayerSlot::One))
+        );
         assert_eq!(release.new_state.step_index, 1);
+    }
+
+    /// A tap that names player two plans every write and the release for that
+    /// player; nothing in the hold silently rebinds to player one.
+    #[test]
+    fn tap_player_key_carries_the_step_player_through_hold_and_release() {
+        let actions = [
+            Action::TapPlayerKey(TapPlayerKeyStep {
+                key: PlayerKey::Weapon,
+                value: 1,
+                hold: 2,
+                settle: 1,
+                player: PlayerSlot::Two,
+            }),
+            Action::Finish,
+        ];
+        let config = cfg(&actions);
+        let mut state = SchedulerState::initial();
+
+        let press = scheduler_reduce(&state, &config, SchedulerEvent::AdmittedInput);
+        assert_eq!(
+            press.effects.write_player_key,
+            Some((PlayerKey::Weapon, PlayerSlot::Two, 1))
+        );
+        state = press.new_state;
+
+        let hold = scheduler_reduce(&state, &config, SchedulerEvent::AdmittedInput);
+        assert_eq!(
+            hold.effects.write_player_key,
+            Some((PlayerKey::Weapon, PlayerSlot::Two, 1))
+        );
+        state = hold.new_state;
+
+        let release = scheduler_reduce(&state, &config, SchedulerEvent::AdmittedInput);
+        assert_eq!(
+            release.effects.release_player_key,
+            Some((PlayerKey::Weapon, PlayerSlot::Two))
+        );
+    }
+
+    /// `set_player_key` for player two plans one write for that player.
+    #[test]
+    fn set_player_key_names_player_two() {
+        let actions = [
+            Action::SetPlayerKey(SetPlayerKeyStep {
+                key: PlayerKey::Special,
+                value: 1,
+                player: PlayerSlot::Two,
+            }),
+            Action::Finish,
+        ];
+        let config = cfg(&actions);
+        let state = SchedulerState::initial();
+        let transition = scheduler_reduce(&state, &config, SchedulerEvent::AdmittedInput);
+        assert_eq!(
+            transition.effects.write_player_key,
+            Some((PlayerKey::Special, PlayerSlot::Two, 1))
+        );
     }
     /// Issue #214: a menu tap reaches `menu[]` and a player tap reaches the
     /// ship's `key[]`. Neither routes through the other's effect for the
@@ -2026,15 +2091,18 @@ mod tests {
             value: 1,
             hold: 3,
             settle: 2,
+            player: PlayerSlot::One,
         }));
         let writes = player
             .iter()
-            .filter(|e| e.write_player_key == Some((PlayerKey::Thrust, 1)))
+            .filter(|e| {
+                e.write_player_key == Some((PlayerKey::Thrust, PlayerSlot::One, 1))
+            })
             .count();
         assert_eq!(writes, 3, "thrust is written on every held update");
-        assert!(player
-            .iter()
-            .any(|e| e.release_player_key == Some(PlayerKey::Thrust)));
+        assert!(player.iter().any(|e| {
+            e.release_player_key == Some((PlayerKey::Thrust, PlayerSlot::One))
+        }));
         assert!(player
             .iter()
             .all(|e| e.write_key.is_none() && e.release_key.is_none()));

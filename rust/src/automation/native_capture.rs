@@ -76,6 +76,137 @@ pub(crate) fn normalize_native_capture(
     Ok(encoded)
 }
 
+/// Verify a native PNG checkpoint against the SDL renderer readback PNG by
+/// exact decoded 8-bit RGB samples, for the Linux X11 checkpoint consumer.
+///
+/// Both PNGs must match the expected nonzero dimensions. Compare all RGB
+/// samples, including those under transparent alpha. Ignore alpha and PNG
+/// encoding differences. Do not resample or apply a color profile. Reject
+/// 16-bit samples rather than narrowing them.
+pub(crate) fn validate_sdl_checkpoint_rgb(
+    sdl_png: &[u8],
+    native_png: &[u8],
+    width: u32,
+    height: u32,
+    byte_budget: u64,
+) -> Result<(), String> {
+    if width == 0 || height == 0 {
+        return Err("checkpoint dimensions must be nonzero".to_string());
+    }
+    let sdl_rgb = decode_checkpoint_rgb(sdl_png, width, height, byte_budget, "SDL readback")?;
+    let native_rgb =
+        decode_checkpoint_rgb(native_png, width, height, byte_budget, "native capture")?;
+    let differing = sdl_rgb
+        .chunks_exact(3)
+        .zip(native_rgb.chunks_exact(3))
+        .filter(|(left, right)| left != right)
+        .count();
+    if differing == 0 {
+        return Ok(());
+    }
+    let pixel_count = u64::from(width) * u64::from(height);
+    Err(format!(
+        "SDL readback and native capture differ in RGB at {differing} of {pixel_count} pixels"
+    ))
+}
+
+/// Decode one checkpoint PNG to exact stored 8-bit RGB samples.
+///
+/// The encoded input is checked against `byte_budget`, and so is the decoded
+/// sample buffer before allocation. The `png` decoder runs with
+/// [`png::Transformations::IDENTITY`] so no conversion can discard precision:
+/// grayscale and palette images expand to RGB by exact sample mapping, RGB and
+/// RGBA keep their stored samples (alpha stays hidden in the output), and any
+/// 16-bit bit depth is rejected instead of truncated.
+fn decode_checkpoint_rgb(
+    bytes: &[u8],
+    expected_width: u32,
+    expected_height: u32,
+    byte_budget: u64,
+    label: &str,
+) -> Result<Vec<u8>, String> {
+    if bytes.len() as u64 > byte_budget {
+        return Err(format!("{label} PNG exceeds its byte budget"));
+    }
+    let budget = usize::try_from(byte_budget).unwrap_or(usize::MAX);
+    let mut decoder = png::Decoder::new(std::io::Cursor::new(bytes));
+    decoder.set_limits(png::Limits { bytes: budget });
+    decoder.set_transformations(png::Transformations::IDENTITY);
+    let mut reader = decoder
+        .read_info()
+        .map_err(|error| format!("decode {label} PNG: {error}"))?;
+    let info = reader.info();
+    if info.animation_control.is_some() {
+        return Err(format!("{label} must be a single-frame PNG"));
+    }
+    let (actual_width, actual_height, bit_depth) = (info.width, info.height, info.bit_depth);
+    if (actual_width, actual_height) != (expected_width, expected_height) {
+        return Err(format!(
+            "{label} PNG is {actual_width}x{actual_height}, expected {expected_width}x{expected_height}"
+        ));
+    }
+    // 16-bit samples have no exact 8-bit counterpart, so narrowing them would
+    // silently compare a lossy projection instead of the encoded image.
+    if bit_depth == png::BitDepth::Sixteen {
+        return Err(format!(
+            "{label} PNG stores 16-bit samples; narrowing them would discard precision"
+        ));
+    }
+    let rgb_size = u64::from(expected_width)
+        .checked_mul(u64::from(expected_height))
+        .and_then(|pixels| pixels.checked_mul(3))
+        .and_then(|size| usize::try_from(size).ok())
+        .filter(|&size| size <= budget)
+        .ok_or_else(|| format!("{label} RGB samples exceed the byte budget"))?;
+    let png_size = reader
+        .output_buffer_size()
+        .filter(|&size| size <= budget)
+        .ok_or_else(|| format!("{label} PNG samples exceed the byte budget"))?;
+    let mut buffer = vec![0u8; png_size];
+    let output = reader
+        .next_frame(&mut buffer)
+        .map_err(|error| format!("decode {label} PNG pixels: {error}"))?;
+    reader
+        .finish()
+        .map_err(|error| format!("finish {label} PNG: {error}"))?;
+
+    let mut rgb = Vec::with_capacity(rgb_size);
+    let depth = output.bit_depth as usize;
+    let channels = output.color_type.samples();
+    let max_sample = (1u16 << depth) - 1;
+    // Read sub-byte palette and grayscale samples row by row so the padding
+    // bits at the end of each scanline are never treated as pixels.
+    for row in buffer[..output.buffer_size()].chunks_exact(output.line_size) {
+        for x in 0..output.width as usize {
+            let start = x * channels;
+            let sample = || {
+                let bit = start * depth;
+                (row[bit / 8] >> (8 - depth - bit % 8)) & max_sample as u8
+            };
+            match output.color_type {
+                png::ColorType::Grayscale | png::ColorType::GrayscaleAlpha => {
+                    let gray = (u16::from(sample()) * 255 / max_sample) as u8;
+                    rgb.extend_from_slice(&[gray; 3]);
+                }
+                png::ColorType::Indexed => {
+                    let entry = usize::from(sample()) * 3;
+                    let color = reader
+                        .info()
+                        .palette
+                        .as_deref()
+                        .and_then(|palette| palette.get(entry..entry + 3))
+                        .ok_or_else(|| format!("{label} PNG uses an invalid palette index"))?;
+                    rgb.extend_from_slice(color);
+                }
+                png::ColorType::Rgb | png::ColorType::Rgba => {
+                    rgb.extend_from_slice(&row[start..start + 3]);
+                }
+            }
+        }
+    }
+    Ok(rgb)
+}
+
 fn convert_capture_to_srgb(
     bytes: &[u8],
     image: image::DynamicImage,
@@ -202,5 +333,277 @@ mod tests {
             height: 4,
         };
         assert!(normalize_native_capture(&bytes, bounds, bounds, 65536).is_err());
+    }
+
+    /// Encode exact 8-bit samples with the `png` crate so each test chooses
+    /// color type, bit depth and palette independently of the `image` encoder.
+    fn sample_png(
+        width: u32,
+        height: u32,
+        color_type: png::ColorType,
+        depth: png::BitDepth,
+        palette: Option<&[u8]>,
+        samples: &[u8],
+    ) -> Vec<u8> {
+        let mut output = Vec::new();
+        {
+            let mut encoder = png::Encoder::new(&mut output, width, height);
+            encoder.set_color(color_type);
+            encoder.set_depth(depth);
+            if let Some(palette) = palette {
+                encoder.set_palette(palette);
+            }
+            encoder
+                .write_header()
+                .unwrap_or_else(|error| panic!("write PNG header: {error}"))
+                .write_image_data(samples)
+                .unwrap_or_else(|error| panic!("write PNG data: {error}"));
+        }
+        output
+    }
+
+    #[test]
+    fn rgb_rgba_and_palette_encodings_compare_equal_on_decoded_rgb() {
+        // One 2x2 image stored as RGB, RGBA and palette. The RGBA variant
+        // carries different alpha values, including zero, which never compare.
+        let rgb = sample_png(
+            2,
+            2,
+            png::ColorType::Rgb,
+            png::BitDepth::Eight,
+            None,
+            &[10, 20, 30, 40, 50, 60, 70, 80, 90, 10, 20, 30],
+        );
+        let rgba = sample_png(
+            2,
+            2,
+            png::ColorType::Rgba,
+            png::BitDepth::Eight,
+            None,
+            &[
+                10, 20, 30, 255, 40, 50, 60, 128, 70, 80, 90, 7, 10, 20, 30, 0,
+            ],
+        );
+        let palette = sample_png(
+            2,
+            2,
+            png::ColorType::Indexed,
+            png::BitDepth::Eight,
+            Some(&[10, 20, 30, 40, 50, 60, 70, 80, 90]),
+            &[0, 1, 2, 0],
+        );
+        for other in [rgb.clone(), rgba, palette] {
+            assert_eq!(
+                validate_sdl_checkpoint_rgb(&rgb, &other, 2, 2, 65536),
+                Ok(())
+            );
+        }
+    }
+
+    #[test]
+    fn packed_palette_rows_match_without_reading_padding_bits() {
+        let rgb = sample_png(
+            3,
+            2,
+            png::ColorType::Rgb,
+            png::BitDepth::Eight,
+            None,
+            &[1, 2, 3, 4, 5, 6, 1, 2, 3, 4, 5, 6, 1, 2, 3, 4, 5, 6],
+        );
+        let packed = sample_png(
+            3,
+            2,
+            png::ColorType::Indexed,
+            png::BitDepth::One,
+            Some(&[1, 2, 3, 4, 5, 6]),
+            &[0b0101_1111, 0b1010_0000],
+        );
+        assert_eq!(
+            validate_sdl_checkpoint_rgb(&rgb, &packed, 3, 2, 65536),
+            Ok(())
+        );
+    }
+
+    #[test]
+    fn invalid_palette_index_is_not_coerced_to_a_valid_color() {
+        let invalid = sample_png(
+            1,
+            1,
+            png::ColorType::Indexed,
+            png::BitDepth::One,
+            Some(&[1, 2, 3]),
+            &[0b1000_0000],
+        );
+        let err = validate_sdl_checkpoint_rgb(&invalid, &invalid, 1, 1, 65536)
+            .expect_err("palette index outside PLTE must fail");
+        assert!(err.contains("invalid palette index"), "{err}");
+    }
+
+    #[test]
+    fn truncated_end_chunk_is_rejected() {
+        let valid = sample_png(
+            1,
+            1,
+            png::ColorType::Rgb,
+            png::BitDepth::Eight,
+            None,
+            &[1, 2, 3],
+        );
+        let truncated = &valid[..valid.len() - 12];
+        assert!(validate_sdl_checkpoint_rgb(&valid, truncated, 1, 1, 65536).is_err());
+    }
+
+    #[test]
+    fn hidden_rgb_under_alpha_is_compared() {
+        // Alpha is ignored, but RGB stored under a transparent alpha still is.
+        let opaque = sample_png(
+            2,
+            2,
+            png::ColorType::Rgba,
+            png::BitDepth::Eight,
+            None,
+            &[
+                10, 20, 30, 255, 40, 50, 60, 255, 70, 80, 90, 255, 5, 5, 5, 255,
+            ],
+        );
+        let hidden = sample_png(
+            2,
+            2,
+            png::ColorType::Rgba,
+            png::BitDepth::Eight,
+            None,
+            &[10, 20, 30, 0, 40, 50, 61, 0, 70, 80, 90, 0, 5, 5, 5, 0],
+        );
+        let error = validate_sdl_checkpoint_rgb(&opaque, &hidden, 2, 2, 65536)
+            .expect_err("RGB under alpha must compare");
+        assert!(error.contains("1 of 4 pixels"), "{error}");
+    }
+
+    #[test]
+    fn a_single_pixel_mismatch_fails_with_its_sample_count() {
+        let pattern = [
+            10u8, 20, 30, 40, 50, 60, 70, 80, 90, 100, 110, 120, 130, 140, 150, 160, 170, 180,
+        ];
+        let left = sample_png(
+            3,
+            2,
+            png::ColorType::Rgb,
+            png::BitDepth::Eight,
+            None,
+            &pattern,
+        );
+        let mut changed = pattern;
+        changed[5 * 3] ^= 1;
+        let right = sample_png(
+            3,
+            2,
+            png::ColorType::Rgb,
+            png::BitDepth::Eight,
+            None,
+            &changed,
+        );
+        let error = validate_sdl_checkpoint_rgb(&left, &right, 3, 2, 65536)
+            .expect_err("one pixel must fail");
+        assert!(error.contains("1 of 6 pixels"), "{error}");
+    }
+
+    #[test]
+    fn both_valid_images_at_the_same_wrong_dimension_are_rejected() {
+        // Identical, valid PNGs cannot satisfy wrong expected dimensions.
+        let pattern = [7u8, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18];
+        let bytes = sample_png(
+            2,
+            2,
+            png::ColorType::Rgb,
+            png::BitDepth::Eight,
+            None,
+            &pattern,
+        );
+        for (width, height) in [(3, 2), (2, 3), (1, 1), (320, 240)] {
+            let error = validate_sdl_checkpoint_rgb(&bytes, &bytes, width, height, 65536)
+                .expect_err("dimension mismatch must fail");
+            assert!(error.contains("expected"), "{error}");
+        }
+    }
+
+    #[test]
+    fn invalid_png_and_invalid_expectations_are_rejected() {
+        let invalid = b"not a png at all".to_vec();
+        assert!(validate_sdl_checkpoint_rgb(&invalid, &invalid, 2, 2, 65536).is_err());
+        let pattern = [1u8, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12];
+        let bytes = sample_png(
+            2,
+            2,
+            png::ColorType::Rgb,
+            png::BitDepth::Eight,
+            None,
+            &pattern,
+        );
+        assert!(validate_sdl_checkpoint_rgb(&bytes, &invalid, 2, 2, 65536).is_err());
+        assert!(validate_sdl_checkpoint_rgb(&invalid, &bytes, 2, 2, 65536).is_err());
+        assert!(validate_sdl_checkpoint_rgb(&bytes, &bytes, 0, 2, 65536).is_err());
+        assert!(validate_sdl_checkpoint_rgb(&bytes, &bytes, 2, 0, 65536).is_err());
+        assert!(validate_sdl_checkpoint_rgb(&bytes, &bytes, 0, 0, 65536).is_err());
+    }
+
+    #[test]
+    fn encoded_and_decoded_resource_limits_are_enforced() {
+        let bytes = sample_png(
+            2,
+            2,
+            png::ColorType::Rgba,
+            png::BitDepth::Eight,
+            None,
+            &[9; 16],
+        );
+        // The encoded input is over the budget, and exactly at it is not.
+        assert!(validate_sdl_checkpoint_rgb(&bytes, &bytes, 2, 2, bytes.len() as u64 - 1).is_err());
+        assert!(validate_sdl_checkpoint_rgb(&bytes, &bytes, 2, 2, bytes.len() as u64).is_ok());
+        // A solid 64x64 image compresses far below its decoded sample count,
+        // so a budget between the two rejects the decoded buffer, not the
+        // encoded input.
+        let solid = sample_png(
+            64,
+            64,
+            png::ColorType::Rgba,
+            png::BitDepth::Eight,
+            None,
+            &[9; 64 * 64 * 4],
+        );
+        let decoded = 64 * 64 * 4;
+        assert!(solid.len() < decoded);
+        assert!(
+            validate_sdl_checkpoint_rgb(&solid, &solid, 64, 64, solid.len() as u64 + 1).is_err()
+        );
+        assert!(validate_sdl_checkpoint_rgb(&solid, &solid, 64, 64, decoded as u64).is_ok());
+        // A zero budget rejects everything.
+        assert!(validate_sdl_checkpoint_rgb(&bytes, &bytes, 2, 2, 0).is_err());
+    }
+
+    #[test]
+    fn sixteen_bit_samples_are_rejected_instead_of_narrowed() {
+        // 2x2 RGB at 16 bits is 2 * 2 * 3 * 2 sample bytes.
+        let deep_samples: Vec<u8> = [0x12u8, 0x34].into_iter().cycle().take(24).collect();
+        let deep = sample_png(
+            2,
+            2,
+            png::ColorType::Rgb,
+            png::BitDepth::Sixteen,
+            None,
+            &deep_samples,
+        );
+        let shallow = sample_png(
+            2,
+            2,
+            png::ColorType::Rgb,
+            png::BitDepth::Eight,
+            None,
+            &[0x12; 12],
+        );
+        let error = validate_sdl_checkpoint_rgb(&deep, &shallow, 2, 2, 65536)
+            .expect_err("16-bit must not compare");
+        assert!(error.contains("16-bit"), "{error}");
+        // Both sides 16-bit is rejected too, before any sample comparison.
+        assert!(validate_sdl_checkpoint_rgb(&deep, &deep, 2, 2, 65536).is_err());
     }
 }

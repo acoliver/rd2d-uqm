@@ -16,21 +16,11 @@ pub mod solar;
 pub mod star;
 pub use uqm_engine::save::statefiles;
 pub use uqm_engine::save::summary;
-
-use super::types::Summary;
 pub use uqm_engine::save::{
     capture_runtime, restore_runtime, EventError, Restored, RuntimeError, RuntimeSections,
 };
 #[cfg(test)]
 use uqm_modes::comm::locdata::CGameState;
-
-/// Preserve the live writer's historical `write_a16` element-amount layout.
-/// The general codec must retain distinct amounts when re-encoding a save.
-pub fn prepare_summary_for_write(summary: &mut Summary) {
-    let first_amount = summary.sis.element_amounts[0];
-    summary.sis.element_amounts.fill(first_amount);
-}
-
 #[cfg(test)]
 mod group_tests;
 #[cfg(test)]

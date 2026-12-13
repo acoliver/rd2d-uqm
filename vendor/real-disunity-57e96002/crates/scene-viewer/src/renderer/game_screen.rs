@@ -1,0 +1,312 @@
+//! Shows the game's screen in place of the stock scene in the frames that have contents for it.
+//!
+//! The retained host offers the screen before each frame. The frame takes the player's offscreen
+//! operations as it always does, and when they export the screen, or an earlier submitted frame
+//! wrote it, encodes the screen through the compositor instead of the stock scene, in the same
+//! encoder and submission. A frame with neither shows the stock scene.
+//!
+//! Every submission that encodes the scene does this bookkeeping: ordinary frames and each
+//! accumulated capture sample. A frame that shows the screen does not encode the stock scene, so
+//! it cannot fill the attachments that scene writes, and a capture of those is refused before
+//! anything is submitted (`Renderer::reject_stale_attachments`).
+
+use super::Resident;
+use crate::game_screen::{GAME_SCREEN, GameScreen, Ledger};
+use crate::{RetainedHost, ViewerError, presentation::Targets};
+use worldrunner_render_program::offscreen::PendingOffscreen;
+use worldrunner_render_scene::{
+    SceneView,
+    compositor::{FrameEncoding, GameScreenFrame, GameScreenPass},
+    device::GpuContext,
+    draw::SceneGpu,
+};
+
+/// The offered screen, what has been written to it, and the pass that samples it.
+#[derive(Default)]
+pub(super) struct Frames {
+    ledger: Ledger<wgpu::Texture>,
+    pass: Option<GameScreenPass>,
+}
+
+/// Terrain dependencies of a view that are not resident yet. A frame that shows the screen does
+/// not encode the stock scene, which is what normally advances them, so the screen frame stages
+/// them itself. The value belongs to the one frame whose view was checked and is never stored.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) struct ViewMisses {
+    pub(super) pages: bool,
+    pub(super) geometry: bool,
+}
+
+impl ViewMisses {
+    /// Stages the missing terrain uploads for `view` into `encoder` through `scene`.
+    fn stage(
+        self,
+        scene: &mut SceneGpu,
+        (device, encoder): (&wgpu::Device, &mut wgpu::CommandEncoder),
+        view: &SceneView,
+        viewport: [u32; 2],
+    ) -> Result<(), ViewerError> {
+        if !(self.pages || self.geometry) {
+            return Ok(());
+        }
+        let frame = worldrunner_render_scene::frame::FrameUniform::new(view, None)?;
+        if self.geometry {
+            scene.prepare_terrain_geometry(device, encoder, &frame, viewport)?;
+        }
+        if self.pages {
+            scene.prepare_terrain_pages(device, encoder, &frame, viewport)?;
+        }
+        Ok(())
+    }
+}
+
+#[cfg(all(test, feature = "test-support", target_os = "linux"))]
+fn reject_guarded_show(
+    retained: bool,
+    writes: bool,
+    misses: ViewMisses,
+) -> Result<(), ViewerError> {
+    if !retained || writes || misses.pages || misses.geometry {
+        return Err(ViewerError::Driver(
+            "paired original retained show has current writers or terrain misses".into(),
+        ));
+    }
+    Ok(())
+}
+
+#[cfg(all(test, feature = "test-support", target_os = "linux"))]
+#[path = "game_screen_route.rs"]
+mod portable_route;
+
+#[cfg(all(test, feature = "test-support", target_os = "linux"))]
+pub(crate) use portable_route::ScreenRoute;
+
+#[cfg(all(test, feature = "test-support", target_os = "linux"))]
+impl portable_route::ScreenRoute<wgpu::Texture> {
+    pub(crate) fn validate_offer(&self, offered: Option<&GameScreen>) -> Result<(), ViewerError> {
+        if self.offer_matches(offered.map(|screen| (screen.texture(), screen.submitted()))) {
+            Ok(())
+        } else {
+            Err(ViewerError::Driver(
+                "paired GameScreen host offer does not match its independent route".into(),
+            ))
+        }
+    }
+
+    fn validate_plan(
+        &self,
+        show: Option<&crate::game_screen::Show<'_, wgpu::Texture>>,
+        writes: bool,
+        misses: ViewMisses,
+    ) -> Result<(), ViewerError> {
+        if self.plan_matches(
+            show.map(|show| (show.screen, show.retained)),
+            writes,
+            portable_route::Misses {
+                pages: misses.pages,
+                geometry: misses.geometry,
+            },
+        ) {
+            Ok(())
+        } else {
+            Err(ViewerError::Driver(
+                "paired GameScreen actual plan does not match its independent route".into(),
+            ))
+        }
+    }
+}
+
+/// Offscreen work and terrain dependencies for this encoder.
+pub(super) struct ScreenWork {
+    pub(super) operations: Option<PendingOffscreen>,
+    pub(super) misses: ViewMisses,
+}
+
+impl Frames {
+    /// The screen the host offers for the next frame, or `None` when it offers none.
+    pub(super) fn offer(&mut self, screen: Option<&GameScreen>) {
+        if self
+            .ledger
+            .offer(screen.map(|s| (s.texture(), s.submitted())))
+        {
+            // The prepared pass owns a sampled view even while stock frames are drawn.
+            self.pass = None;
+        }
+    }
+
+    /// Whether `operations` write the offered texture itself under [`GAME_SCREEN`]. An export of
+    /// another texture under that name is not a write of the offered screen.
+    fn writes_offered(&self, operations: Option<&PendingOffscreen>) -> bool {
+        self.ledger
+            .offered()
+            .zip(operations)
+            .is_some_and(|(screen, work)| work.exports_texture(GAME_SCREEN, screen))
+    }
+
+    pub(super) fn covers_stock_scene(&self) -> bool {
+        self.ledger.has_submitted_screen()
+    }
+
+    /// The frame just encoded was submitted, so the write its operations carried happened.
+    pub(super) fn submitted(&mut self) {
+        self.ledger.submitted();
+    }
+
+    /// Encodes the scene of one frame: the game's screen when there is one to show, otherwise the
+    /// stock scene. `work` carries the frame's offscreen operations and
+    /// which terrain dependencies of its view the screen frame must stage.
+    pub(super) fn render(
+        &mut self,
+        resident: &mut Resident,
+        scene: (&GpuContext, &SceneView, &Targets),
+        encoder: &mut wgpu::CommandEncoder,
+        mut scheduler: FrameEncoding<'_>,
+        work: ScreenWork,
+        #[cfg(all(test, feature = "test-support", target_os = "linux"))] paired: (
+            Option<&super::paired_preparation::OriginalAdmission<'_>>,
+            Option<&ScreenRoute<wgpu::Texture>>,
+        ),
+    ) -> Result<(), ViewerError> {
+        let (context, view, targets) = scene;
+        let operations = work.operations;
+        let writes = self.writes_offered(operations.as_ref());
+        let show = self.ledger.plan(writes);
+        #[cfg(all(test, feature = "test-support", target_os = "linux"))]
+        let (paired, route) = paired;
+        #[cfg(all(test, feature = "test-support", target_os = "linux"))]
+        if let Some(route) = route {
+            route.validate_plan(show.as_ref(), writes, work.misses)?;
+            if paired.is_some()
+                && let Some(show) = show.as_ref()
+            {
+                reject_guarded_show(show.retained, writes, work.misses)?;
+            }
+        }
+        let composite = if let Some(show) = show {
+            let color = targets.scene_attachments()?.0.clone();
+            if self
+                .pass
+                .as_ref()
+                .is_none_or(|pass| pass.format() != color.format())
+            {
+                self.pass = Some(scheduler.game_screen_pass(context.device(), GAME_SCREEN)?);
+            }
+            work.misses.stage(
+                resident.scene_mut(),
+                (context.device(), encoder),
+                view,
+                color.size(),
+            )?;
+            Some((show, color))
+        } else {
+            None
+        };
+        // Keep the packet local until the selected frame has finished its preparation.
+        if let Some(operations) = operations {
+            let admitted = operations
+                .admit(encoder)
+                .map_err(|error| ViewerError::Offscreen(error.to_string()))?;
+            #[cfg(all(test, feature = "test-support", target_os = "linux"))]
+            if let Some(paired) = paired {
+                paired.observe(&admitted)?;
+            }
+            resident.scene_mut().offer_program_entries(admitted);
+        }
+        let Some((show, color)) = composite else {
+            return resident.render(context, view, targets, encoder, scheduler);
+        };
+        let pass = self.pass.as_mut().expect("the pass was built above");
+        scheduler.encode_game_screen(
+            context.device(),
+            encoder,
+            resident.scene_mut(),
+            GameScreenFrame {
+                pass,
+                screen: show.screen,
+                retained: show.retained,
+                color: &color,
+            },
+        )?;
+        Ok(())
+    }
+}
+
+impl super::Renderer {
+    /// Refuses outputs read from frame attachments that only the stock scene writes while the
+    /// frame can show the screen in place of that scene. The screen frame does not encode the
+    /// stock scene, so those attachments would hold the contents of an earlier frame. This runs
+    /// before the frame takes the host's queued operations or any capture request, so a refusal
+    /// leaves both with the host.
+    pub(super) fn reject_stale_attachments(
+        &self,
+        host: &RetainedHost,
+        id: u64,
+    ) -> Result<(), ViewerError> {
+        let outputs = host
+            .captures
+            .recipes
+            .get(&id)
+            .map_or(&[][..], crate::RetainedCaptureRecipe::outputs);
+        if super::capture::Products::requires_stock_scene(outputs)
+            && self
+                .game_screen
+                .ledger
+                .will_show(self.game_screen.writes_offered(host.offscreen.as_ref()))
+        {
+            return Err(ViewerError::UnsupportedScene(
+                "capture of frame attachments while the game screen replaces the stock scene",
+            ));
+        }
+        Ok(())
+    }
+
+    /// A submitted screen replaces all stock scene draws, including a fitted shadow pass.
+    pub(super) fn fit_stock_scene(
+        &mut self,
+        view: &SceneView,
+        retained: Option<&super::capture::Products>,
+    ) -> Result<bool, ViewerError> {
+        if self.game_screen.covers_stock_scene() {
+            return Ok(false);
+        }
+        let capturing = retained.is_some();
+        if capturing && let Resident::Shadowed(scene) = &mut self.resident {
+            scene.request_shadow_capture();
+        }
+        self.render_depth_fitted(view, capturing, retained)
+    }
+}
+
+#[cfg(all(test, feature = "test-support", target_os = "linux"))]
+mod guarded_show_tests {
+    use super::{ViewMisses, reject_guarded_show};
+
+    #[test]
+    fn guarded_retained_show_accepts_only_retained_writer_free_ready_dispatch() {
+        assert!(reject_guarded_show(true, false, ViewMisses::default()).is_ok());
+        assert!(reject_guarded_show(false, false, ViewMisses::default()).is_err());
+        assert!(reject_guarded_show(true, true, ViewMisses::default()).is_err());
+        assert!(
+            reject_guarded_show(
+                true,
+                false,
+                ViewMisses {
+                    pages: true,
+                    geometry: false,
+                },
+            )
+            .is_err()
+        );
+        assert!(
+            reject_guarded_show(
+                true,
+                false,
+                ViewMisses {
+                    pages: false,
+                    geometry: true,
+                },
+            )
+            .is_err()
+        );
+    }
+}

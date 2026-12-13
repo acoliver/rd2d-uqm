@@ -1,0 +1,391 @@
+use super::game_screen::ViewMisses;
+use super::texture_tiers::TextureTiers;
+use super::{Presentation, Renderer, Resident, ViewerError, required_features};
+use crate::RetainedHost;
+use std::sync::mpsc::TryRecvError;
+
+impl Renderer {
+    pub(crate) fn view_pages_ready(
+        &mut self,
+        view: &worldrunner_render_scene::SceneView,
+    ) -> Result<bool, ViewerError> {
+        let color = self.presentation.targets.color.texture();
+        let viewport = [color.width(), color.height()];
+        let frame = worldrunner_render_scene::frame::FrameUniform::new(view, None)?;
+        let gpu = self.resident.scene_mut();
+        let request = gpu
+            .terrain_residency_request(&frame, viewport)
+            .map_err(|error| ViewerError::Gpu(error.to_string()))?
+            .expect("validated page dependency requires paging");
+        gpu.terrain_residency_ready(&request)
+            .map_err(|error| ViewerError::Gpu(error.to_string()))
+    }
+
+    fn view_geometry_ready(
+        &mut self,
+        view: &worldrunner_render_scene::SceneView,
+    ) -> Result<bool, ViewerError> {
+        let color = self.presentation.targets.color.texture();
+        let viewport = [color.width(), color.height()];
+        let frame = worldrunner_render_scene::frame::FrameUniform::new(view, None)?;
+        let gpu = self.resident.scene_mut();
+        let Some(request) = gpu.terrain_geometry_request(&frame, viewport) else {
+            return Ok(true);
+        };
+        gpu.terrain_geometry_ready(&request)
+            .map_err(|error| ViewerError::Gpu(error.to_string()))
+    }
+
+    /// Checks the retained host's page and geometry waits against `view`. The result belongs to
+    /// the frame that will show this view: its misses go to that frame's encode, not to the
+    /// renderer.
+    pub(super) fn retained_pages_ready(
+        &mut self,
+        host: &mut RetainedHost,
+        view: &worldrunner_render_scene::SceneView,
+    ) -> Result<ViewReadiness, ViewerError> {
+        let needs_pages = host.readiness.page_wait
+            || host
+                .captures
+                .waiting
+                .iter()
+                .any(|r| r.1 == host.readiness.published && r.2);
+        let ready = needs_pages && self.view_pages_ready(view)?;
+        let needs_geometry =
+            host.readiness.geometry_wait
+                || host.captures.waiting.iter().any(|r| {
+                    r.1 == host.readiness.published && host.captures.geometry.contains(&r.0)
+                });
+        host.captures.geometry_ready = !needs_geometry || self.view_geometry_ready(view)?;
+        let misses = ViewMisses {
+            pages: needs_pages && !ready,
+            geometry: !host.captures.geometry_ready,
+        };
+        if ready {
+            host.readiness.page_wait = false;
+        }
+        if host.captures.geometry_ready {
+            host.readiness.geometry_wait = false;
+        }
+        if !host.readiness.page_wait && !host.readiness.geometry_wait {
+            host.readiness.ready = host.readiness.published;
+        }
+        Ok(ViewReadiness {
+            pages_ready: ready,
+            misses,
+        })
+    }
+}
+
+/// What the host's readiness check found for one view.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct ViewReadiness {
+    /// The view's terrain pages are resident, so a capture that waits on them may proceed.
+    pub(super) pages_ready: bool,
+    /// What the view still lacks, for the frame that shows it.
+    pub(super) misses: ViewMisses,
+}
+
+impl Renderer {
+    pub(super) fn admit_retained_offscreen(
+        &mut self,
+        host: &mut RetainedHost,
+    ) -> Result<bool, ViewerError> {
+        let serial = self.context.submission().submitted_serial();
+        self.publish_retained(host)?;
+        if serial != self.context.submission().submitted_serial() {
+            return Ok(false);
+        }
+        self.reject_offscreen_depth_fitting(host)?;
+        Ok(true)
+    }
+}
+
+impl Renderer {
+    /// Publishes every generation that is ready, in order. A driver sends several updates
+    /// a frame (resources, objects, UI, camera), so publishing one a frame would let the queue
+    /// grow until it refuses updates. Publishing stops at the first generation that is not ready
+    /// (a scene still preparing, a page or geometry wait) and at one a capture holds, so a
+    /// requested capture still sees its own generation.
+    pub(crate) fn publish_retained(&mut self, host: &mut RetainedHost) -> Result<(), ViewerError> {
+        loop {
+            let published = host.readiness.published;
+            self.streaming.publish(
+                &self.context,
+                &mut self.resident,
+                &mut self.presentation,
+                host,
+            )?;
+            self.streaming.shadow_policy = host.readiness.shadow_policy;
+            if host.readiness.published == published {
+                return Ok(());
+            }
+        }
+    }
+}
+
+impl Streaming {
+    pub(super) fn publish(
+        &mut self,
+        context: &super::GpuContext,
+        resident: &mut Resident,
+        presentation: &mut Presentation,
+        host: &mut RetainedHost,
+    ) -> Result<(), ViewerError> {
+        self.collect(context.submission().completed_serial());
+        if host.readiness.page_wait
+            || host.readiness.geometry_wait
+            || host.captures.holds_generation(host.readiness.published)
+        {
+            return Ok(());
+        }
+        let Some(front) = host.readiness.queue.front_mut() else {
+            return Ok(());
+        };
+        let serial = context.submission().submitted_serial();
+        if !self.advance_preparation(context, resident, presentation, front)? {
+            return Ok(());
+        }
+        if let Some((mut next_resident, scene, _reservation, chosen)) = self.preparing.take() {
+            next_resident.apply_shadow_policy(self.shadow_policy())?;
+            next_resident.scene_mut().finish_retained_terrain();
+            let decals = next_resident.scene_mut().decal_placements();
+            next_resident.scene_mut().set_decal_placements(
+                front
+                    .decal_ids
+                    .iter()
+                    .copied()
+                    .zip(decals.into_iter().map(|(_, decal)| decal))
+                    .collect(),
+            )?;
+            if let Some(effects) = scene.effects() {
+                super::retained::configure_effects(
+                    context,
+                    &mut next_resident,
+                    presentation,
+                    effects,
+                )?;
+            }
+            self.objects.handles = Some(
+                front
+                    .ids
+                    .iter()
+                    .copied()
+                    .zip(next_resident.scene_mut().instance_handles())
+                    .collect(),
+            );
+            let mut old_resident = std::mem::replace(resident, next_resident);
+            self.carried
+                .add(&old_resident.scene_mut().take_statistics());
+            self.retired.push_back((serial, old_resident));
+            self.tiers.chosen = chosen;
+        } else {
+            self.apply_in_place(context, resident, presentation, front)?;
+        }
+        host.publish_pick_front();
+        Ok(())
+    }
+
+    /// Applies an update that edits the resident scene in place rather than replacing it.
+    fn apply_in_place(
+        &mut self,
+        context: &super::GpuContext,
+        resident: &mut Resident,
+        presentation: &mut Presentation,
+        front: &mut crate::retained::readiness::Preparation,
+    ) -> Result<(), ViewerError> {
+        super::retained::preflight_preparation(presentation, front)?;
+        if let crate::RetainedUpdate::Ui(overlay) = &front.update {
+            self.ui.stage(context, resident, presentation, overlay)?;
+        } else if let crate::RetainedUpdate::World(frame) = &front.update {
+            super::retained::apply_world(context, resident, frame)?;
+        } else if let crate::RetainedUpdate::Decal(update) = &front.update {
+            super::retained::apply_decal(resident.scene_mut(), update)?;
+        } else if let Some(edit) = front.edit.take() {
+            super::resource_edit::publish(context, resident, presentation, edit, &front.update)?;
+        } else {
+            let effects = self
+                .objects
+                .apply_updates(resident.scene_mut(), [front.update.clone()])?;
+            if let Some(effects) = effects {
+                super::retained::configure_effects(context, resident, presentation, &effects)?;
+            }
+        }
+        Ok(())
+    }
+    fn advance_preparation(
+        &mut self,
+        context: &super::GpuContext,
+        resident: &mut Resident,
+        presentation: &mut Presentation,
+        front: &crate::retained::readiness::Preparation,
+    ) -> Result<bool, ViewerError> {
+        super::retained::preflight_preparation(presentation, front)?;
+        let scene = if self.preparing.is_some() {
+            None
+        } else if let Some(receive) = &front.scene {
+            match receive.try_recv() {
+                Ok(result) => Some(result?),
+                Err(TryRecvError::Empty) => return Ok(false),
+                Err(TryRecvError::Disconnected) => {
+                    return Err(ViewerError::Driver(
+                        "scene preparation worker disconnected".into(),
+                    ));
+                }
+            }
+        } else {
+            None
+        };
+        if let Some(mut prepared) = scene {
+            let chosen = self.tiers.apply(context, &mut prepared);
+            let source = prepared.scene().clone();
+            let reservation = presentation.prepare_scene(context, &prepared)?;
+            let mut next = self.prepare_retained_scene(context, prepared, resident.scene_mut())?;
+            next.scene_mut()
+                .retain_resource_reservation(reservation.resident);
+            self.preparing = Some((next, source, reservation.transient, chosen));
+        }
+        if let Some((next, _, _, _)) = &mut self.preparing {
+            if next.scene_mut().retained_terrain_ready() {
+                return Ok(true);
+            }
+            let mut ready = false;
+            let prepared = context
+                .submission()
+                .prepare(context.device(), |encoder, _| {
+                    let mut upload =
+                        worldrunner_render_post::PrepareContext::new(context.device(), encoder)?;
+                    ready = next.scene_mut().prepare_retained_terrain(&mut upload)?;
+                    upload.finish();
+                    Ok::<_, worldrunner_render_post::FrameError>(())
+                })
+                .map_err(|error| ViewerError::Gpu(error.to_string()))?;
+            prepared
+                .submit()
+                .map_err(|error| ViewerError::Gpu(error.to_string()))?;
+            if !ready {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+    pub(super) fn collect(&mut self, completed: u64) {
+        while self.retired.front().is_some_and(|old| old.0 <= completed) {
+            self.retired.pop_front();
+        }
+    }
+
+    fn prepare_retained_scene(
+        &self,
+        context: &super::GpuContext,
+        prepared: worldrunner_render_scene::draw::PreparedScene,
+        previous: &worldrunner_render_scene::draw::SceneGpu,
+    ) -> Result<Resident, ViewerError> {
+        if !context
+            .device()
+            .features()
+            .contains(required_features(prepared.scene()))
+        {
+            return Err(ViewerError::UnsupportedScene(
+                "streamed textures require unavailable device features",
+            ));
+        }
+        let mut resident = Resident::from_prepared_reusing(
+            context,
+            prepared,
+            self.shadows,
+            self.profile,
+            Some(previous),
+        )?;
+        resident.apply_shadow_policy(self.shadow_policy())?;
+        Ok(resident)
+    }
+}
+
+pub(super) struct Streaming {
+    pub captures: super::capture::Captures,
+    pub objects: super::retained::Objects,
+    pub retired: std::collections::VecDeque<(u64, Resident)>,
+    pub shadows: Option<worldrunner_render_scene::shadows::DirectionalShadowSettings>,
+    pub profile: crate::FrameProfile,
+    pub shadow_policy: Option<crate::CameraShadowPolicy>,
+    /// Uploads of residents that retired before a frame reported them.
+    pub carried: CarriedUploads,
+    pub temporal_history_reset: crate::TemporalHistoryReset,
+    pub tiers: TextureTiers,
+    pub ui: super::ui_targets::UiStaging,
+    preparing: Option<(
+        Resident,
+        worldrunner_render_plan::RenderScene,
+        worldrunner_render_gpu::configuration::AllocationReservation,
+        Option<worldrunner_render_scene::texture::TierChoice>,
+    )>,
+}
+impl Streaming {
+    pub fn new(
+        shadows: Option<worldrunner_render_scene::shadows::DirectionalShadowSettings>,
+        profile: crate::FrameProfile,
+    ) -> Self {
+        Self::with_shadow_policy(shadows, profile, None)
+    }
+
+    pub fn with_shadow_policy(
+        shadows: Option<worldrunner_render_scene::shadows::DirectionalShadowSettings>,
+        profile: crate::FrameProfile,
+        shadow_policy: Option<crate::CameraShadowPolicy>,
+    ) -> Self {
+        Self {
+            captures: super::capture::Captures::default(),
+            objects: super::retained::Objects::default(),
+            retired: std::collections::VecDeque::new(),
+            shadows,
+            profile,
+            shadow_policy,
+            carried: CarriedUploads::default(),
+            temporal_history_reset: crate::TemporalHistoryReset::None,
+            tiers: TextureTiers::default(),
+            ui: super::ui_targets::UiStaging::default(),
+            preparing: None,
+        }
+    }
+
+    fn shadow_policy(&self) -> crate::CameraShadowPolicy {
+        self.shadow_policy.unwrap_or(match self.shadows {
+            Some(_) => crate::CameraShadowPolicy::Enabled,
+            None => crate::CameraShadowPolicy::Disabled,
+        })
+    }
+}
+
+/// Upload bytes of residents replaced in the same frame as their successor. Publishing several
+/// rebuilds in one frame retires a resident before any frame reads its statistics, so its
+/// uploads are kept here and reported once with the frame that shows the last one. Draw and
+/// residency counts are not carried: they describe the resident the frame draws.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) struct CarriedUploads {
+    textures: u64,
+    meshes: u64,
+}
+
+impl CarriedUploads {
+    fn add(&mut self, retired: &worldrunner_render_scene::draw::SceneStatistics) {
+        self.textures += retired.textures.uploaded_bytes;
+        self.meshes += retired.mesh_buffers.uploaded_bytes;
+    }
+
+    /// `statistics` with the carried uploads added.
+    pub(super) fn applied(
+        self,
+        mut statistics: worldrunner_render_scene::draw::SceneStatistics,
+    ) -> worldrunner_render_scene::draw::SceneStatistics {
+        statistics.textures.uploaded_bytes += self.textures;
+        statistics.mesh_buffers.uploaded_bytes += self.meshes;
+        statistics
+    }
+}
+
+#[cfg(test)]
+mod tests;
+
+#[cfg(test)]
+mod preparation_tests;

@@ -1,0 +1,623 @@
+fn uploaded_reflection_maps(
+    context: &GpuContext,
+) -> crate::sky::preparation::PreparedEnvironmentMaps {
+    let maps = reflection_maps(
+        context,
+        crate::sky::preparation::EnvironmentPreparation {
+            convention: worldrunner_render_plan::SceneSpecularConvention::default(),
+            cube_size: 2,
+            source_lod_tail: 1,
+            mip_count: 2,
+            specular_intensity_micro: 1_000_000,
+            lut_size: 1,
+            samples: 8,
+        },
+    );
+    let (cube, lut) = maps.views().unwrap();
+    crate::sky::preparation::PreparedEnvironmentMaps::from_uploaded(
+        cube.texture(),
+        lut.texture(),
+        maps.convention(),
+        2_000_000,
+    )
+    .unwrap()
+}
+
+#[test]
+fn scene_environment_consumers_isolate_water_and_reflections() {
+    use worldrunner_render_plan::SceneEnvironmentConsumers::{Both, Reflections, Water};
+    let _session = crate::test_support::SceneTestSession::acquire();
+    let context = GpuContext::shared_for_test().unwrap();
+    let maps = uploaded_reflection_maps(&context);
+    let mut settings = RendererConfiguration::new(
+        [5, 3],
+        wgpu::TextureFormat::Rgba8UnormSrgb,
+        ToneMap::Reinhard,
+    );
+    settings.ssr = Some(worldrunner_render_plan::SceneSsr::default());
+    settings.water = vec![environment_water_body()];
+    let mut renderer =
+        ConfiguredFrameRenderer::new(&context, settings, AllocationBudget(1_000_000)).unwrap();
+    for consumers in [Water, Reflections, Both, Reflections, Water] {
+        renderer.clear_environment(context.device());
+        renderer
+            .set_scene_environment(context.device(), &maps, consumers)
+            .unwrap();
+        let current = renderer.state.current();
+        let ssr = &current.ssr.as_ref().unwrap().environment;
+        let water = &current.water.as_ref().unwrap().environment;
+        let (cube, lut) = maps.views().unwrap();
+        assert_eq!(
+            ssr_intensity(current),
+            if consumers.reflections() {
+                2_000_000
+            } else {
+                1_000_000
+            }
+        );
+        assert_eq!(
+            current.water.as_ref().unwrap().environment_intensity_micro,
+            if consumers.water() {
+                2_000_000
+            } else {
+                1_000_000
+            }
+        );
+        for (actual, expected) in [(ssr, consumers.reflections()), (water, consumers.water())] {
+            assert_eq!(actual[0].texture() == cube.texture(), expected);
+            assert_eq!(actual[1].texture() == lut.texture(), expected);
+        }
+        assert_eq!(
+            current.environment_conventions[0].is_some(),
+            consumers.reflections()
+        );
+        assert_eq!(
+            current.environment_conventions[1].is_some(),
+            consumers.water()
+        );
+    }
+}
+
+fn environment_water_body() -> worldrunner_render_plan::SceneWaterBody {
+    worldrunner_render_plan::SceneWaterBody {
+        material: worldrunner_render_plan::SceneWaterSettings::STOCK,
+        surface: worldrunner_render_plan::SceneWaterSurface::Rectangle,
+        flow_millimeters_per_second: [0; 2],
+        height_millimeters: 0,
+        east_min_millimeters: -10000,
+        north_min_millimeters: -10000,
+        east_extent_millimeters: 20000,
+        north_extent_millimeters: 20000,
+        color_micro: [50000, 200_000, 250_000],
+        absorption_micro: [300_000, 100_000, 50000],
+        roughness_micro: 200_000,
+    }
+}
+
+#[test]
+fn reflection_mip_inventory_counts_physical_storage_once() {
+    use worldrunner_render_plan::{SceneSsr, SceneSsrPyramid};
+    let _session = crate::test_support::SceneTestSession::acquire();
+    let limits = wgpu::Limits::default();
+    for (size, samples) in [([257, 5], 1), ([257, 5], 4), ([5, 257], 4), ([1, 1], 1)] {
+        let config = FrameConfig::new(size, wgpu::TextureFormat::Rgba16Float, samples);
+        let policy = SceneSsr {
+            radiance_pyramid: SceneSsrPyramid::Full,
+            ..Default::default()
+        };
+        let mut set = AllocationSet::default();
+        radiance_allocations(config, &policy, &mut set);
+        let logical = policy.radiance_extents(size);
+        let [width, height] = crate::ssr::pyramid::storage_extent(config, &policy).unwrap();
+        let mut bytes = 0u64;
+        for level in 0..logical.len() {
+            bytes += u64::from((width >> level).max(1)) * u64::from((height >> level).max(1)) * 8;
+        }
+        bytes += u64::try_from(logical.len() - 1).unwrap() * 16;
+        assert_eq!(set.validate(&limits).unwrap(), bytes);
+    }
+}
+
+use super::*;
+use worldrunner_render_gpu::configuration::AllocationBudget;
+use worldrunner_render_post::{AdaptiveExposure, BufferReadback, Readback};
+
+#[test]
+fn initial_allocation_reports_loss_before_success_or_validation_failure() {
+    let _session = crate::test_support::SceneTestSession::acquire();
+    for fail in [false, true] {
+        let context = pollster::block_on(GpuContext::request_for_test()).unwrap();
+        let settings = RendererConfiguration::new(
+            [5, 3],
+            wgpu::TextureFormat::Rgba8UnormSrgb,
+            worldrunner_render_post::ToneMap::Clamp,
+        );
+        let result = ConfiguredFrameRenderer::new_with(
+            &context,
+            settings,
+            AllocationBudget(4096),
+            |settings| {
+                let renderer = allocate(&context, settings, Carried::default());
+                context
+                    .submission()
+                    .report_device_loss("injected allocation loss".into());
+                if fail {
+                    Err(
+                        worldrunner_render_gpu::configuration::DriverAllocationError::Validation(
+                            "invalid handle after loss".into(),
+                        )
+                        .into(),
+                    )
+                } else {
+                    renderer
+                }
+            },
+        );
+        assert!(matches!(
+            result,
+            Err(ConfigurationError::Submission(
+                worldrunner_render_gpu::submission::SubmitError::DeviceLost(_)
+            ))
+        ));
+        assert!(context.submission().is_idle());
+    }
+}
+
+#[test]
+fn foreign_device_is_rejected_before_validation_or_allocation() {
+    let _session = crate::test_support::SceneTestSession::acquire();
+    let owner = pollster::block_on(GpuContext::request_for_test()).unwrap();
+    let foreign = pollster::block_on(GpuContext::request_for_test()).unwrap();
+    let settings = RendererConfiguration::new(
+        [5, 3],
+        wgpu::TextureFormat::Rgba8UnormSrgb,
+        worldrunner_render_post::ToneMap::Clamp,
+    );
+    let mut renderer =
+        ConfiguredFrameRenderer::new(&owner, settings.clone(), AllocationBudget(4096)).unwrap();
+    let before = renderer.targets().texture().clone();
+    let prepared = foreign
+        .submission()
+        .prepare(foreign.device(), |_, _| Ok::<_, ()>(()))
+        .unwrap();
+    let mut invalid = settings.clone();
+    invalid.frame.size = [0, 0];
+    assert!(matches!(
+        renderer.reconfigure(&foreign, invalid),
+        Err(ConfigurationError::ForeignDevice)
+    ));
+    assert!(matches!(
+        renderer.reconfigure(&foreign, settings.clone()),
+        Err(ConfigurationError::ForeignDevice)
+    ));
+    assert_eq!(renderer.targets().texture(), &before);
+    assert_eq!(renderer.generation(), 0);
+    assert_eq!(renderer.configuration().frame.size, [5, 3]);
+    assert!(owner.submission().is_idle());
+    prepared.cancel();
+    renderer.reconfigure(&owner, settings).unwrap();
+    assert_eq!(renderer.generation(), 1);
+}
+
+#[test]
+fn timing_changes_are_rejected_without_changing_inventory() {
+    let _session = crate::test_support::SceneTestSession::acquire();
+    let context = GpuContext::shared_for_test().unwrap();
+    let settings = RendererConfiguration::new(
+        [5, 3],
+        wgpu::TextureFormat::Rgba8UnormSrgb,
+        worldrunner_render_post::ToneMap::Clamp,
+    );
+    let mut renderer =
+        ConfiguredFrameRenderer::new(&context, settings.clone(), AllocationBudget(4096)).unwrap();
+    let before = renderer.targets().texture().clone();
+    let mut timing = settings;
+    timing.timing = TimingMode::Required;
+    assert!(matches!(
+        renderer.reconfigure(&context, timing),
+        Err(ConfigurationError::Invalid(_))
+    ));
+    assert_eq!(renderer.configuration().timing, TimingMode::Disabled);
+    assert_eq!(renderer.targets().texture(), &before);
+    assert_eq!(renderer.generation(), 0);
+}
+
+#[test]
+fn stock_inventory_matches_hand_computed_bytes() {
+    let _session = crate::test_support::SceneTestSession::acquire();
+    let settings = RendererConfiguration::new(
+        [5, 3],
+        wgpu::TextureFormat::Rgba8UnormSrgb,
+        worldrunner_render_post::ToneMap::Reinhard,
+    );
+    // One resolved Rgba16Float target and one depth32 target.
+    assert_eq!(
+        settings
+            .allocations()
+            .validate(&wgpu::Limits::default())
+            .unwrap(),
+        5 * 3 * (8 + 4)
+    );
+    let mut hdr = settings;
+    hdr.frame.samples = 4;
+    assert_eq!(
+        hdr.allocations()
+            .validate(&wgpu::Limits::default())
+            .unwrap(),
+        5 * 3 * (8 + 8 * 4 + 4 * 4)
+    );
+}
+#[test]
+fn replacement_preserves_history_and_rejection_preserves_targets() {
+    let _session = crate::test_support::SceneTestSession::acquire();
+    let context = crate::device::GpuContext::shared_for_test().unwrap();
+    let mut settings = RendererConfiguration::new(
+        [5, 3],
+        wgpu::TextureFormat::Rgba8UnormSrgb,
+        worldrunner_render_post::ToneMap::Clamp,
+    );
+    let mut renderer =
+        ConfiguredFrameRenderer::new(&context, settings.clone(), AllocationBudget(4096)).unwrap();
+    let before = renderer.targets().texture().clone();
+    settings.frame.size = [100, 100];
+    assert!(matches!(
+        renderer.reconfigure(&context, settings),
+        Err(ConfigurationError::Budget { .. })
+    ));
+    assert_eq!(renderer.targets().texture(), &before);
+    assert_eq!(renderer.generation(), 0);
+    let mut settings = renderer.configuration().clone();
+    settings.frame.size = [7, 3];
+    renderer.reconfigure(&context, settings).unwrap();
+    assert_eq!(renderer.targets().config().size, [7, 3]);
+    assert_eq!(renderer.generation(), 1);
+}
+
+#[test]
+fn exposure_history_and_stock_output_survive_replacement() {
+    let _session = crate::test_support::SceneTestSession::acquire();
+    let context = GpuContext::shared_for_test().unwrap();
+    let mut settings = RendererConfiguration::new(
+        [5, 3],
+        wgpu::TextureFormat::Rgba8UnormSrgb,
+        ToneMap::Reinhard,
+    );
+    settings.post.adaptive = Some(adaptive_settings());
+    let mut control =
+        ConfiguredFrameRenderer::new(&context, settings.clone(), AllocationBudget(100_000))
+            .unwrap();
+    let mut candidate =
+        ConfiguredFrameRenderer::new(&context, settings.clone(), AllocationBudget(100_000))
+            .unwrap();
+    candidate.reset_exposure();
+    control.reset_exposure();
+    assert_eq!(
+        capture(&context, &mut control),
+        capture(&context, &mut candidate)
+    );
+    let mut rejected = settings.clone();
+    rejected.frame.size = [1000, 1000];
+    assert!(matches!(
+        candidate.reconfigure(&context, rejected),
+        Err(ConfigurationError::Budget { .. })
+    ));
+    assert_eq!(
+        capture(&context, &mut control),
+        capture(&context, &mut candidate)
+    );
+    let old_exposure = candidate.history.exposure_buffer(0).unwrap().clone();
+    candidate.reconfigure(&context, settings.clone()).unwrap();
+    assert_eq!(candidate.history.exposure_buffer(0).unwrap(), &old_exposure);
+    let expected = capture(&context, &mut control);
+    assert_eq!(expected, capture(&context, &mut candidate));
+    settings.frame.size = [9, 7];
+    candidate.reconfigure(&context, settings).unwrap();
+    let (control_bytes, exposure) = capture(&context, &mut control);
+    let (candidate_bytes, resized_exposure) = capture(&context, &mut candidate);
+    assert_eq!(exposure, resized_exposure);
+    assert_eq!(&control_bytes[..4], &candidate_bytes[..4]);
+}
+fn capture(context: &GpuContext, renderer: &mut ConfiguredFrameRenderer) -> (Vec<u8>, Vec<u8>) {
+    let device = context.device();
+    let frame = renderer.configuration().frame;
+    let output_config = FrameConfig::new(frame.size, wgpu::TextureFormat::Rgba8UnormSrgb, 1);
+    let output = worldrunner_render_post::color_texture(
+        device,
+        "configuration output",
+        frame.size,
+        output_config.format,
+    );
+    let mut image = Readback::new(device, output_config, 100_000).unwrap();
+    let mut exposure = BufferReadback::new(device, 16, 16).unwrap();
+    renderer.set_frame_delta(0.25).unwrap();
+    let prepared = context
+        .submission()
+        .prepare(device, |encoder, _| {
+            clear_scene(encoder, renderer);
+            renderer
+                .encode_output(
+                    encoder,
+                    &output.create_view(&wgpu::TextureViewDescriptor::default()),
+                )
+                .unwrap();
+            image.encode(encoder, &output).unwrap();
+            exposure
+                .encode(encoder, renderer.history.exposure_buffer(0).unwrap())
+                .unwrap();
+            Ok::<_, ()>(())
+        })
+        .unwrap();
+    let submission = prepared.submit().unwrap();
+    device.poll(wgpu::PollType::Poll).unwrap();
+    (
+        image
+            .read_encoded(device, Some(submission.clone()))
+            .unwrap(),
+        exposure.read_encoded(device, Some(submission)).unwrap(),
+    )
+}
+
+fn clear_scene(encoder: &mut wgpu::CommandEncoder, renderer: &ConfiguredFrameRenderer) {
+    let _pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+            view: renderer.targets().scene(),
+            depth_slice: None,
+            resolve_target: None,
+            ops: wgpu::Operations {
+                load: wgpu::LoadOp::Clear(wgpu::Color {
+                    r: 0.1875,
+                    g: 0.1875,
+                    b: 0.1875,
+                    a: 1.0,
+                }),
+                store: wgpu::StoreOp::Store,
+            },
+        })],
+        ..Default::default()
+    });
+}
+
+#[test]
+fn reflection_maps_and_composition_survive_both_replacement_paths() {
+    use crate::sky::preparation::EnvironmentPreparation;
+    use worldrunner_render_lighting::reflections::Composition;
+    let _session = crate::test_support::SceneTestSession::acquire();
+    let context = GpuContext::shared_for_test().unwrap();
+    let preparation = EnvironmentPreparation {
+        convention: worldrunner_render_plan::SceneSpecularConvention::default(),
+        cube_size: 2,
+        source_lod_tail: 1,
+        mip_count: 2,
+        specular_intensity_micro: 1_000_000,
+        lut_size: 1,
+        samples: 8,
+    };
+    let maps = reflection_maps(&context, preparation);
+    let views = maps.views().unwrap();
+    let mut settings = RendererConfiguration::new(
+        [5, 3],
+        wgpu::TextureFormat::Rgba8UnormSrgb,
+        ToneMap::Reinhard,
+    );
+    settings.ssr = Some(worldrunner_render_plan::SceneSsr {
+        enabled: true,
+        max_steps: 64,
+        thickness_millimeters: 100,
+        roughness_cutoff_micro: 600_000,
+        resolution_scale_micro: 1_000_000,
+        ..Default::default()
+    });
+    let base = settings
+        .allocations()
+        .validate(&context.device().limits())
+        .unwrap();
+    let external = preparation
+        .allocations()
+        .unwrap()
+        .validate(&context.device().limits())
+        .unwrap();
+    settings.additional = preparation.allocations().unwrap();
+    assert_eq!(
+        settings
+            .allocations()
+            .validate(&context.device().limits())
+            .unwrap(),
+        base + external
+    );
+    let mut renderer =
+        ConfiguredFrameRenderer::new(&context, settings.clone(), AllocationBudget(100_000))
+            .unwrap();
+    renderer
+        .set_reflection_environment(context.device(), &maps)
+        .unwrap();
+    let current = renderer.state.current_mut();
+    current.resize(context.device(), [7, 5]).unwrap();
+    let ssr = current.ssr.as_ref().unwrap();
+    assert_eq!(ssr.environment[0].texture(), views.0.texture());
+    assert_eq!(ssr.environment[1].texture(), views.1.texture());
+    assert_eq!(ssr.composition, Composition::ReplaceEnvironment);
+    settings.frame.size = [9, 7];
+    renderer.reconfigure(&context, settings).unwrap();
+    let ssr = renderer.state.current().ssr.as_ref().unwrap();
+    assert_eq!(ssr.environment[0].texture(), views.0.texture());
+    assert_eq!(ssr.environment[1].texture(), views.1.texture());
+    assert_eq!(ssr.composition, Composition::ReplaceEnvironment);
+}
+
+fn reflection_maps(
+    context: &GpuContext,
+    preparation: crate::sky::preparation::EnvironmentPreparation,
+) -> crate::sky::preparation::PreparedEnvironmentMaps {
+    use crate::sky::preparation::encode;
+    let source = crate::water::receivers::empty_environment(context.device());
+    let mut encoder = context.submission().begin(context.device()).unwrap();
+    let maps = encode(
+        context.device(),
+        &mut encoder,
+        &source[0],
+        preparation,
+        AllocationBudget(4096),
+    )
+    .unwrap();
+    encoder.finish().submit().unwrap();
+    maps
+}
+
+fn adaptive_settings() -> AdaptiveExposure {
+    AdaptiveExposure {
+        metering: worldrunner_render_post::ExposureMetering::TrimmedMean,
+        log_range: [-8.0, 8.0],
+        percentiles: [0.0, 1.0],
+        key: 0.5,
+        exposure_range: [0.1, 8.0],
+        speeds: [2.0, 1.0],
+        fixed_delta: Some(0.25),
+        fixed_exposure: None,
+    }
+}
+
+#[test]
+fn authored_reflection_composition_changes_override_retained_service_selection() {
+    use worldrunner_render_lighting::reflections::Composition;
+    use worldrunner_render_plan::{SceneSsr, SceneSsrComposition};
+    let _session = crate::test_support::SceneTestSession::acquire();
+    let context = GpuContext::shared_for_test().unwrap();
+    let mut settings = RendererConfiguration::new(
+        [5, 3],
+        wgpu::TextureFormat::Rgba8UnormSrgb,
+        ToneMap::Reinhard,
+    );
+    settings.ssr = Some(SceneSsr::default());
+    let mut renderer =
+        ConfiguredFrameRenderer::new(&context, settings.clone(), AllocationBudget(100_000))
+            .unwrap();
+    assert_eq!(
+        renderer.state.current().ssr.as_ref().unwrap().composition,
+        Composition::Additive
+    );
+    for (selected, expected) in [
+        (
+            SceneSsrComposition::ReplaceEnvironment,
+            Composition::ReplaceEnvironment,
+        ),
+        (SceneSsrComposition::Additive, Composition::Additive),
+    ] {
+        settings.ssr.as_mut().unwrap().composition = selected;
+        renderer.reconfigure(&context, settings.clone()).unwrap();
+        assert_eq!(
+            renderer.state.current().ssr.as_ref().unwrap().composition,
+            expected
+        );
+        renderer
+            .state
+            .current_mut()
+            .resize(context.device(), [7, 5])
+            .unwrap();
+        assert_eq!(
+            renderer.state.current().ssr.as_ref().unwrap().composition,
+            expected
+        );
+    }
+}
+
+fn ssr_intensity(renderer: &FrameRenderer) -> u32 {
+    renderer.ssr.as_ref().unwrap().environment_intensity_micro
+}
+
+#[test]
+fn contour_id_reservation_is_opt_in_and_counts_three_multisampled_slots() {
+    let limits = wgpu::Limits::default();
+    for samples in [1, 4] {
+        let mut settings = RendererConfiguration::new(
+            [32, 24],
+            wgpu::TextureFormat::Rgba8UnormSrgb,
+            worldrunner_render_post::ToneMap::Clamp,
+        );
+        settings.frame.samples = samples;
+        assert!(!settings.contour_ids);
+        let disabled = settings.allocations().validate(&limits).unwrap();
+        settings.contour_ids = true;
+        let enabled = settings.allocations().validate(&limits).unwrap();
+        assert_eq!(enabled - disabled, 32 * 24 * u64::from(samples) * 3);
+        settings.contour_ids = false;
+        assert_eq!(settings.allocations().validate(&limits).unwrap(), disabled);
+    }
+}
+
+#[test]
+fn frame_targets_count_as_render_targets_through_a_resize_until_the_renderer_drops() {
+    use worldrunner_render_gpu::census::ResourceClass;
+    let _session = crate::test_support::SceneTestSession::acquire();
+    // Each test context has its own authority, so only this renderer counts here.
+    let context = GpuContext::shared_for_test().unwrap();
+    let census = context.submission().census().clone();
+    let limits = context.device().limits();
+    let mut settings = RendererConfiguration::new(
+        [64, 32],
+        wgpu::TextureFormat::Rgba8UnormSrgb,
+        ToneMap::Reinhard,
+    );
+    let mut renderer =
+        ConfiguredFrameRenderer::new(&context, settings.clone(), AllocationBudget(64 << 20))
+            .unwrap();
+    let small = census.snapshot().get(ResourceClass::RenderTarget);
+    assert!(small > 0);
+    // Admission counts CPU-side entries too; the census counts GPU bytes only.
+    assert!(small <= renderer.resident_bytes(&limits).unwrap());
+    settings.frame.size = [128, 64];
+    renderer.reconfigure(&context, settings).unwrap();
+    context
+        .device()
+        .poll(wgpu::PollType::wait_indefinitely())
+        .unwrap();
+    renderer.collect();
+    let large = census.snapshot().get(ResourceClass::RenderTarget);
+    assert!(large > small, "{large} after a 4x resize, {small} before");
+    drop(renderer);
+    assert_eq!(census.snapshot().get(ResourceClass::RenderTarget), 0);
+}
+
+#[test]
+fn lent_environment_is_the_installed_reflection_cube_else_water() {
+    use crate::compositor::EnvironmentConsumer;
+    use worldrunner_render_plan::SceneEnvironmentConsumers::{Both, Reflections, Water};
+    let _session = crate::test_support::SceneTestSession::acquire();
+    let context = GpuContext::shared_for_test().unwrap();
+    let maps = uploaded_reflection_maps(&context);
+    let mut settings = RendererConfiguration::new(
+        [5, 3],
+        wgpu::TextureFormat::Rgba8UnormSrgb,
+        ToneMap::Reinhard,
+    );
+    settings.ssr = Some(worldrunner_render_plan::SceneSsr::default());
+    settings.water = vec![environment_water_body()];
+    let mut renderer =
+        ConfiguredFrameRenderer::new(&context, settings, AllocationBudget(1_000_000)).unwrap();
+    assert!(renderer.state.current().lend_environment().is_none());
+    let (cube, _) = maps.views().unwrap();
+    for (consumers, expected) in [
+        (Water, EnvironmentConsumer::Water),
+        (Reflections, EnvironmentConsumer::Reflections),
+        (Both, EnvironmentConsumer::Reflections),
+    ] {
+        renderer.clear_environment(context.device());
+        renderer
+            .set_scene_environment(context.device(), &maps, consumers)
+            .unwrap();
+        let lent = renderer.state.current().lend_environment().unwrap();
+        assert_eq!(lent.consumer, expected);
+        assert_eq!(&lent.texture, cube.texture());
+        assert_eq!(lent.cube.texture(), cube.texture());
+        assert_eq!(lent.mip_count, 2);
+        assert!((lent.radiance_scale - 2.0).abs() < f32::EPSILON);
+        assert_eq!(lent.convention, maps.convention());
+        // The level the consumers sample for a roughness is the level filtered for it.
+        for mip in 0..lent.mip_count {
+            #[expect(clippy::cast_precision_loss, reason = "two levels")]
+            let level = mip as f32;
+            assert!((lent.level(lent.level_roughness(mip)) - level).abs() < 1e-6);
+        }
+    }
+    renderer.clear_environment(context.device());
+    assert!(renderer.state.current().lend_environment().is_none());
+}

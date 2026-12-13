@@ -1,0 +1,19 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <PackageLicenseExpression>MIT</PackageLicenseExpression>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net8.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <IsPackable>false</IsPackable>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../Disunity/Disunity.Engine.csproj" />
+    <ProjectReference Include="../Disunity.Play/Disunity.Play.csproj" />
+    <ProjectReference Include="../PortableFixture/PortableFixture.csproj" />
+  </ItemGroup>
+  <ItemGroup>
+    <ProjectReference Include="../UnityConsumer/UnityConsumer.csproj" />
+  </ItemGroup>
+</Project>

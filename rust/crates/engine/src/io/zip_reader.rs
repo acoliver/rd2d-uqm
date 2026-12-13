@@ -19,11 +19,47 @@
 /// Synthetic directories:
 /// - Implied parent directories are synthesized (e.g., "a/b/c.txt" creates "a" and "a/b")
 use crate::host::Files;
+use crate::threading::loop_timing;
+use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 use zip::ZipArchive;
+
+#[derive(Clone, Copy, Default)]
+pub(crate) struct ZipReadTiming {
+    pub entries: u64,
+    pub open_index: Duration,
+    pub inflate_validate: Duration,
+}
+
+thread_local! {
+    static ZIP_READS: Cell<ZipReadTiming> = Cell::new(ZipReadTiming::default());
+}
+
+impl ZipReadTiming {
+    pub(crate) fn snapshot() -> Self {
+        ZIP_READS.get()
+    }
+
+    pub(crate) fn accumulate_since(&mut self, before: Self) {
+        let now = Self::snapshot();
+        self.entries += now.entries - before.entries;
+        self.open_index += now.open_index - before.open_index;
+        self.inflate_validate += now.inflate_validate - before.inflate_validate;
+    }
+
+    fn record(start: Instant, indexed: Instant) {
+        let inflate_validate = indexed.elapsed();
+        let mut totals = Self::snapshot();
+        totals.entries += 1;
+        totals.open_index += indexed.duration_since(start);
+        totals.inflate_validate += inflate_validate;
+        ZIP_READS.set(totals);
+    }
+}
 
 /// The host file system an archive is read from.
 pub type Disk = Arc<dyn Files + Send + Sync>;
@@ -293,9 +329,11 @@ pub struct ZipEntryReader {
 
 impl ZipEntryReader {
     fn new(disk: &dyn Files, archive_path: &Path, index: usize) -> Result<Self, std::io::Error> {
+        let started = loop_timing::origin().map(|_| Instant::now());
         let file = disk.open_read(archive_path)?;
         let mut archive =
             ZipArchive::new(file).map_err(|e| archive_error(archive_path, Some(index), e))?;
+        let indexed = started.map(|start| (start, Instant::now()));
 
         let expected_crc = {
             let entry = archive
@@ -322,6 +360,9 @@ impl ZipEntryReader {
             ));
         }
 
+        if let Some((start, indexed)) = indexed {
+            ZipReadTiming::record(start, indexed);
+        }
         Ok(ZipEntryReader { data, position: 0 })
     }
 

@@ -109,15 +109,17 @@ pub fn sound_playing() -> bool {
 /// `channel`: `None` = wait for all sources, `Some(ch)` = specific channel.
 /// A replayed wait services `renderer`'s display as it advances the clock.
 pub fn wait_for_sound_end(renderer: &crate::graphics::renderer::Renderer, channel: Option<usize>) {
+    use crate::threading::loop_timing::measure;
+
     loop {
         if crate::sound::types::quit_posted(renderer) {
             break;
         }
 
-        let still_playing = match channel {
+        let still_playing = measure("sound.wait_poll", || match channel {
             None => sound_playing(),
             Some(ch) => sfx::channel_playing(ch),
-        };
+        });
 
         if !still_playing {
             break;
@@ -126,7 +128,9 @@ pub fn wait_for_sound_end(renderer: &crate::graphics::renderer::Renderer, channe
         if crate::host::is_replay() {
             crate::threading::pacing::linked::replay_sleep_for(renderer, 840 / 100);
         } else {
-            crate::host::sleep(Duration::from_millis(10));
+            measure("sound.wait_sleep", || {
+                crate::host::sleep(Duration::from_millis(10));
+            });
         }
     }
 }

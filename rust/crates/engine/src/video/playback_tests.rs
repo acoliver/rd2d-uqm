@@ -201,6 +201,28 @@ fn running_past_the_last_frame_finishes_the_movie() {
 }
 
 #[test]
+fn a_truncated_stream_fails_during_playback_without_finishing() {
+    let dir = logo_dir();
+    let read = |extension| std::fs::read(dir.join(format!("logo.{extension}"))).unwrap();
+    let decoder = DukVideoDecoder::open_from_data(&read("hdr"), &read("tbl"), &read("frm"), &[])
+        .expect("the frame table and headers load before frame decoding");
+    assert_eq!(decoder.frame_count(), LOGO_FRAMES);
+    let mut player = VideoPlayer::new(decoder);
+    player.play();
+
+    let no_blit = &mut |_: &VideoFrame, _, _| panic!("the truncated stream cannot produce a frame");
+    assert!(!player.process_frame(no_blit));
+    assert_eq!(player.state(), PlaybackState::DecodeFailed);
+    assert!(!player.playing());
+    assert!(!player.process_frame(no_blit));
+
+    player.play();
+    assert_eq!(player.state(), PlaybackState::Playing);
+    assert_eq!(player.position_ms(), 0);
+    assert!(!player.process_frame(no_blit));
+}
+
+#[test]
 fn a_looping_movie_wraps_back_to_its_first_frame() {
     let mut player = started_ago(3600);
     player.set_loop(true);

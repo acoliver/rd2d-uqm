@@ -1,0 +1,275 @@
+//! Format-neutral handoff and admission of offscreen work.
+//!
+//! A producer builds a [`PendingOffscreen`] packet. The consumer admits it on its own recording
+//! and gets an [`AdmittedOffscreen`] to encode in that frame.
+
+use std::sync::Arc;
+
+#[cfg(feature = "unity")]
+pub(crate) trait PendingProducer: Send + Sync {
+    fn settle(self: Box<Self>, compiled: &CompiledOperations, verified_indices: &[usize]);
+    fn settle_missing_operation_map(self: Box<Self>);
+}
+
+use worldrunner_render_gpu::submission::{FrameLease, Publications, SubmissionAuthority};
+use worldrunner_render_post::contracts::{
+    CompiledOperations, ContractError, RasterId, ResourceRegistry, ResourceUse, TypedOperation,
+};
+use worldrunner_render_post::{
+    AuthoredEntry, PassEntry, PassSlot, ProgramImports, ProgramSegment, ResourceRef,
+    encode_program_segment,
+};
+
+use crate::budget::Reservation;
+use crate::error::ProgramError;
+use crate::resources::Pins;
+
+#[cfg(feature = "unity")]
+mod terminal;
+#[cfg(feature = "unity")]
+mod terminal_path;
+#[cfg(feature = "unity")]
+pub(crate) use terminal::TerminalCheck;
+
+/// A checked export and the precise texture it names in the frame plan.
+pub(crate) struct Export {
+    pub(crate) resource: ResourceRef,
+    pub(crate) texture: wgpu::Texture,
+}
+
+/// The typed operations of one frame, awaiting admission on the frame that will run them.
+pub struct PendingOffscreen {
+    pub(crate) device: wgpu::Device,
+    pub(crate) authority: SubmissionAuthority,
+    pub(crate) lease: FrameLease,
+    pub(crate) registry: ResourceRegistry,
+    pub(crate) operations: Vec<TypedOperation>,
+    pub(crate) reads: Vec<ResourceUse>,
+    pub(crate) exports: Vec<Export>,
+    pub(crate) shares: Vec<Arc<Reservation>>,
+    #[cfg(feature = "unity")]
+    pub(crate) terminal: Option<Box<TerminalCheck>>,
+    #[cfg(feature = "unity")]
+    pub(crate) producer: Option<Box<dyn PendingProducer>>,
+    #[cfg(feature = "test-support")]
+    pub(crate) paired_identity: Option<paired_identity::IdentityToken>,
+    #[cfg(feature = "test-support")]
+    pub(crate) paired_identity_fault: bool,
+    #[cfg(feature = "test-support")]
+    pub(crate) original_roster: Option<paired_identity::OriginalOperationRoster>,
+}
+
+#[cfg(feature = "test-support")]
+mod paired_identity;
+
+#[cfg(feature = "test-support")]
+pub(crate) use paired_identity::OriginalOperationRoster;
+#[cfg(feature = "test-support")]
+pub use paired_identity::{AdmittedRosterEntry, OperationRosterMismatch, PendingOffscreenIdentity};
+
+/// Refusal of the observation carried by an otherwise valid packet.
+#[derive(Debug, thiserror::Error)]
+pub enum ObservationError {
+    #[error("offscreen operation map: {0}")]
+    Map(String),
+    #[error("{0}")]
+    Terminal(String),
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum AdmissionError {
+    #[error(transparent)]
+    Contract(#[from] ContractError),
+    #[error(transparent)]
+    Program(#[from] ProgramError),
+    #[error(transparent)]
+    Observation(#[from] ObservationError),
+}
+
+impl PendingOffscreen {
+    /// Whether the pending work exports `texture` itself as `resource`.
+    #[must_use]
+    pub fn exports_texture(&self, resource: ResourceRef, texture: &wgpu::Texture) -> bool {
+        self.exports
+            .iter()
+            .any(|export| export.resource == resource && export.texture == *texture)
+    }
+
+    /// Whether no pending export names this resource, regardless of version or subresource.
+    /// This test-support probe checks the packet before a caller withdraws another export.
+    #[cfg(feature = "test-support")]
+    #[must_use]
+    pub fn has_no_export_named(&self, name: &str) -> bool {
+        self.exports
+            .iter()
+            .all(|export| export.resource.name != name)
+    }
+
+    /// Checks the operations and later reads, then retains the arena and storage on `encoder`'s
+    /// frame until it completes. A failed contract check retains nothing on the frame.
+    ///
+    /// # Errors
+    /// Fails for invalid operations or reads, a failed observation check, a retired arena, or
+    /// an `encoder` that is not recording a frame of the producer's submission authority.
+    pub fn admit(
+        self,
+        encoder: &wgpu::CommandEncoder,
+    ) -> Result<AdmittedOffscreen, AdmissionError> {
+        let compiled = self.registry.compile_operations_with_reads(
+            &self.device,
+            &self.operations,
+            &self.reads,
+        )?;
+        #[cfg(feature = "unity")]
+        let ordinary_indices = self
+            .terminal
+            .map(|terminal| {
+                terminal.verify(&compiled)?;
+                Ok::<_, ObservationError>(terminal.original_to_admitted)
+            })
+            .transpose()?;
+        #[cfg(not(feature = "unity"))]
+        let ordinary_indices = None;
+        #[cfg(feature = "unity")]
+        let producer = self.producer;
+        let admitted = AdmittedOffscreen {
+            device: self.device,
+            compiled,
+            ordinary_indices,
+            registry: self.registry,
+            reads: self.reads,
+            lease: self.lease,
+            pins: Pins::new(&self.authority, self.shares),
+            #[cfg(feature = "test-support")]
+            paired_identity: self.paired_identity,
+            #[cfg(feature = "test-support")]
+            paired_identity_fault: self.paired_identity_fault,
+            #[cfg(feature = "test-support")]
+            original_roster: self.original_roster,
+        };
+        admitted.retain(encoder)?;
+        #[cfg(feature = "unity")]
+        if let Some(producer) = producer {
+            if let Some(indices) = admitted.ordinary_indices.as_deref() {
+                producer.settle(&admitted.compiled, indices);
+            } else {
+                producer.settle_missing_operation_map();
+            }
+        }
+        Ok(admitted)
+    }
+}
+
+/// Operations the contract accepted, held by a frame's retained arena. Only the code that
+/// builds a frame's operations makes one.
+pub struct AdmittedOffscreen {
+    device: wgpu::Device,
+    compiled: CompiledOperations,
+    ordinary_indices: Option<Vec<usize>>,
+    registry: ResourceRegistry,
+    reads: Vec<ResourceUse>,
+    lease: FrameLease,
+    pins: Pins,
+
+    #[cfg(feature = "test-support")]
+    paired_identity: Option<paired_identity::IdentityToken>,
+    #[cfg(feature = "test-support")]
+    paired_identity_fault: bool,
+    #[cfg(feature = "test-support")]
+    original_roster: Option<paired_identity::OriginalOperationRoster>,
+}
+
+impl std::fmt::Debug for AdmittedOffscreen {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AdmittedOffscreen").finish_non_exhaustive()
+    }
+}
+
+impl AdmittedOffscreen {
+    /// Ordered authored contributions. The original `RasterId` remains in each payload for
+    /// producer diagnostics; its execution identity is the authored entry's occurrence.
+    pub fn entries(&self) -> impl Iterator<Item = AuthoredEntry<'_>> {
+        self.compiled
+            .operations()
+            .iter()
+            .enumerate()
+            .map(|(index, operation)| AuthoredEntry::Program {
+                entry: PassEntry::nth(
+                    PassSlot::GameProgram,
+                    u32::try_from(index).expect("bounded operations"),
+                ),
+                operation,
+            })
+    }
+
+    pub fn imports(&self) -> ProgramImports<'_> {
+        ProgramImports {
+            registry: &self.registry,
+            final_reads: &self.reads,
+            original_packet: Some(&self.compiled),
+        }
+    }
+
+    /// The identity of each operation in producer order.
+    pub fn ids(&self) -> impl Iterator<Item = RasterId> + '_ {
+        self.compiled.ids()
+    }
+
+    /// The producer's verified ordinary-to-compiled positions on an observed packet.
+    /// Ordinary packets carry no observation map.
+    #[must_use]
+    pub fn ordinary_operation_indices(&self) -> Option<&[usize]> {
+        self.ordinary_indices.as_deref()
+    }
+
+    #[cfg(all(test, feature = "unity"))]
+    pub(crate) fn compiled(&self) -> &CompiledOperations {
+        &self.compiled
+    }
+
+    /// Makes the frame `encoder` records retain the arena and the storage of the operations.
+    /// Admission does this once; a consumer that encodes into a later frame does it again.
+    ///
+    /// # Errors
+    /// Fails with `Expired` when the arena has retired, with `ForeignAuthority` for a frame of
+    /// another authority and when `encoder` is not a frame being recorded.
+    pub fn retain(&self, encoder: &wgpu::CommandEncoder) -> Result<(), ProgramError> {
+        self.lease.check()?;
+        Publications::retain_lease(encoder, &self.lease)?;
+        self.pins.retain(encoder)
+    }
+
+    /// Records this admitted packet through the shared authored-entry compiler and loop.
+    pub fn encode_authored(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+    ) -> Result<(), worldrunner_render_post::FrameError> {
+        let entries: Vec<_> = self.entries().collect();
+        let segment = ProgramSegment::new(&entries, self.imports())?;
+        encode_program_segment(&self.device, encoder, segment)
+    }
+
+    /// Records and finishes this packet on its active recording, discarding it on any GPU
+    /// validation error before the caller can enqueue it.
+    pub fn prepare_authored(
+        &self,
+        mut frame: worldrunner_render_gpu::submission::RecordingFrame,
+    ) -> Result<worldrunner_render_gpu::submission::PreparedFrame, ProgramError> {
+        crate::runtime::guarded(&self.device, || {
+            self.encode_authored(&mut frame)?;
+            Ok(frame.finish())
+        })?
+    }
+}
+
+#[cfg(test)]
+mod auto_traits {
+    fn send_and_sync<T: Send + Sync>() {}
+
+    /// A frame's pending operations can move to the thread that admits them, with or without a
+    /// pending producer.
+    #[test]
+    fn pending_offscreen_is_send_and_sync() {
+        send_and_sync::<super::PendingOffscreen>();
+    }
+}

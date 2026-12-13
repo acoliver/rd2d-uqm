@@ -2,6 +2,7 @@
 
 use super::frame::{notify_present, PresentationBoundary};
 use super::live::*;
+use uqm_engine::threading::loop_timing::measure;
 
 fn run_loop(reset: bool, step: &mut InputLoop<'_, '_, '_, '_>) {
     let controls = step.input;
@@ -12,8 +13,10 @@ fn run_loop(reset: bool, step: &mut InputLoop<'_, '_, '_, '_>) {
     let renderer = step.cx.kernel.renderer.clone();
     (step.present)(&renderer, PresentationBoundary::LoopEntry);
     loop {
-        uqm_engine::host::process_async(&renderer);
-        uqm_engine::graphics::events::process_events(&renderer, controls);
+        measure("input.async", || uqm_engine::host::process_async(&renderer));
+        measure("input.events", || {
+            uqm_engine::graphics::events::process_events(&renderer, controls);
+        });
         if process_utility_keys(&renderer, controls) {
             step.cx
                 .world
@@ -23,9 +26,11 @@ fn run_loop(reset: bool, step: &mut InputLoop<'_, '_, '_, '_>) {
                 break;
             }
         }
-        super::yield_input_loop(|| {
-            uqm_engine::graphics::events::process_events(&renderer, controls);
-            uqm_engine::threading::yield_task();
+        measure("input.yield", || {
+            super::yield_input_loop(|| {
+                uqm_engine::graphics::events::process_events(&renderer, controls);
+                uqm_engine::threading::yield_task();
+            });
         });
         if step
             .input(uqm_engine::observe::InputView::BeforeUpdate)
@@ -34,7 +39,7 @@ fn run_loop(reset: bool, step: &mut InputLoop<'_, '_, '_, '_>) {
             break;
         }
         if step.frame.samples_controls_automatically() {
-            update_input_state(step.cx, controls);
+            measure("input.update", || update_input_state(step.cx, controls));
             let activity = step.cx.world.activity();
             if step
                 .input(uqm_engine::observe::InputView::AfterUpdate(activity))
@@ -44,9 +49,9 @@ fn run_loop(reset: bool, step: &mut InputLoop<'_, '_, '_, '_>) {
             }
             step.play_menu_sound();
         }
-        step.input_hook();
-        let keep = step.frame();
-        if !step.complete(keep) {
+        measure("input.hook", || step.input_hook());
+        let keep = measure("input.frame", || step.frame());
+        if !measure("input.complete", || step.complete(keep)) {
             break;
         }
     }
@@ -83,11 +88,13 @@ struct InputLoop<'a, 'b, 'c, 'd> {
 
 impl InputLoop<'_, '_, '_, '_> {
     fn input(&mut self, view: uqm_engine::observe::InputView) -> uqm_engine::observe::Injected {
-        let injected = self.frame.admit(self.cx, self.io, view);
-        if let Some(observer) = self.automation {
-            observer.complete_save_capture(self.cx);
-        }
-        injected
+        measure("input.admission", || {
+            let injected = self.frame.admit(self.cx, self.io, view);
+            if let Some(observer) = self.automation {
+                observer.complete_save_capture(self.cx);
+            }
+            injected
+        })
     }
 
     fn play_menu_sound(&mut self) {

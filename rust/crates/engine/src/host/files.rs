@@ -1,6 +1,57 @@
 //! Virtual paths and owned streams shared by native and replay file clients.
+use std::cell::Cell;
 use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+#[derive(Clone, Copy, Default)]
+pub(crate) struct FileReadTiming {
+    pub open: Duration,
+    pub host_open: Duration,
+    pub drain: Duration,
+}
+
+thread_local! {
+    static FILE_READS: Cell<FileReadTiming> = Cell::new(FileReadTiming::default());
+}
+
+impl FileReadTiming {
+    pub(crate) fn snapshot() -> Self {
+        FILE_READS.get()
+    }
+
+    pub(crate) fn accumulate_since(&mut self, before: Self) {
+        let now = Self::snapshot();
+        self.open += now.open - before.open;
+        self.host_open += now.host_open - before.host_open;
+        self.drain += now.drain - before.drain;
+    }
+}
+
+pub(crate) enum FileReadStage {
+    Open,
+    HostOpen,
+    Drain,
+}
+
+impl FileReadStage {
+    pub(crate) fn measure<T>(self, work: impl FnOnce() -> T) -> T {
+        if crate::threading::loop_timing::origin().is_none() {
+            return work();
+        }
+        let start = Instant::now();
+        let result = work();
+        let elapsed = start.elapsed();
+        let mut timing = FileReadTiming::snapshot();
+        *match self {
+            Self::Open => &mut timing.open,
+            Self::HostOpen => &mut timing.host_open,
+            Self::Drain => &mut timing.drain,
+        } += elapsed;
+        FILE_READS.set(timing);
+        result
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct FileStat {
@@ -27,7 +78,8 @@ pub trait Files {
 
     fn read(&self, path: &Path) -> io::Result<Vec<u8>> {
         let mut bytes = Vec::new();
-        self.open_read(path)?.read_to_end(&mut bytes)?;
+        let mut file = FileReadStage::Open.measure(|| self.open_read(path))?;
+        FileReadStage::Drain.measure(|| file.read_to_end(&mut bytes))?;
         Ok(bytes)
     }
 

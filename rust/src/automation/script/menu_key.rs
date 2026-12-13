@@ -11,6 +11,7 @@ use serde::Deserialize;
 ///
 /// | Variant | C enum constant | Index |
 /// |---------|-----------------|-------|
+/// | Exit    | `KEY_EXIT`      | 1     |
 /// | Debug   | `KEY_DEBUG`       | 3     |
 /// | Up      | `KEY_MENU_UP`     | 5     |
 /// | Down    | `KEY_MENU_DOWN`   | 6     |
@@ -27,6 +28,8 @@ use serde::Deserialize;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[repr(u8)]
 pub enum MenuKey {
+    /// Quits the game, triggering exit confirmation.
+    Exit = 1,
     Debug = 3,
     Up = 5,
     Down = 6,
@@ -41,7 +44,8 @@ pub enum MenuKey {
 
 impl MenuKey {
     /// All variants, in `controls.h` enum order.
-    pub const ALL: [MenuKey; 9] = [
+    pub const ALL: [MenuKey; 10] = [
+        MenuKey::Exit,
         MenuKey::Debug,
         MenuKey::Up,
         MenuKey::Down,
@@ -65,6 +69,7 @@ impl MenuKey {
     #[must_use]
     pub const fn name(self) -> &'static str {
         match self {
+            MenuKey::Exit => "exit",
             MenuKey::Debug => "debug",
             MenuKey::Up => "up",
             MenuKey::Down => "down",
@@ -84,6 +89,7 @@ impl MenuKey {
     #[must_use]
     pub fn from_name(name: &str) -> Option<MenuKey> {
         match name {
+            "exit" => Some(MenuKey::Exit),
             "debug" => Some(MenuKey::Debug),
             "up" => Some(MenuKey::Up),
             "down" => Some(MenuKey::Down),
@@ -102,6 +108,7 @@ impl MenuKey {
     #[must_use]
     pub const fn from_index(index: u8) -> Option<MenuKey> {
         match index {
+            1 => Some(MenuKey::Exit),
             3 => Some(MenuKey::Debug),
             5 => Some(MenuKey::Up),
             6 => Some(MenuKey::Down),
@@ -124,7 +131,7 @@ impl<'de> Deserialize<'de> for MenuKey {
         let name = String::deserialize(deserializer)?;
         MenuKey::from_name(&name).ok_or_else(|| {
             serde::de::Error::custom(format!(
-                "unknown menu key '{name}'; expected one of: debug, up, down, left, right, select, cancel, special, delete"
+                "unknown menu key '{name}'; expected one of: exit, debug, up, down, left, right, select, cancel, special, delete"
             ))
         })
     }

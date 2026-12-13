@@ -1,0 +1,282 @@
+use super::{Products, accumulation::Accumulation};
+use crate::renderer::{Renderer, game_screen::ViewMisses};
+use crate::retained::CaptureCompletion;
+use crate::retained::offscreen_slot::Settlement;
+use crate::{RetainedCaptureRecipe, RetainedHost, ViewerError};
+use std::time::Duration;
+use worldrunner_render_gpu::flight::CompletionTicket;
+use worldrunner_render_scene::{SceneView, Viewport};
+
+pub(in crate::renderer) struct Active {
+    id: u64,
+    frame: u64,
+    scene: Option<worldrunner_render_scene::draw::SceneStatistics>,
+    temporal_history_reset: crate::TemporalHistoryReset,
+    time: Duration,
+    view: SceneView,
+    size: Viewport,
+    recipe: RetainedCaptureRecipe,
+    sample: u32,
+    accumulation: Accumulation,
+    pending: Option<(Products, CompletionTicket)>,
+}
+impl Active {
+    pub(super) fn collect(&mut self, host: &mut RetainedHost) -> Result<bool, ViewerError> {
+        let Some((image, ticket)) = &mut self.pending else {
+            return Ok(false);
+        };
+        if !ticket.is_complete() {
+            return Ok(false);
+        }
+        let Some(products) = image.try_read()? else {
+            return Ok(false);
+        };
+        self.accumulation.add(&products);
+        self.pending = None;
+        self.sample += 1;
+        if self.sample != self.recipe.temporal_samples() {
+            return Ok(false);
+        }
+        let index = host
+            .captures
+            .waiting
+            .iter()
+            .position(|r| r.0 == self.id)
+            .expect("active request");
+        host.captures.waiting.remove(index);
+        Ok(true)
+    }
+    pub(super) fn finish(self, host: &mut RetainedHost) {
+        host.present_captured_pick(self.view.resolved_view());
+        host.captures.complete_recipe(
+            self.id,
+            &CaptureCompletion {
+                frame: self.frame,
+                time: self.time,
+                scene: self.scene.expect("submitted sample"),
+                temporal_history_reset: self.temporal_history_reset,
+            },
+            self.accumulation.finish(),
+        );
+    }
+}
+impl Renderer {
+    /// Returns None when ordinary frame execution should continue.
+    pub(in crate::renderer) fn render_recipe(
+        &mut self,
+        host: &mut RetainedHost,
+    ) -> Result<Option<bool>, ViewerError> {
+        if self.streaming.captures.active.is_none() {
+            match self.start_queued_recipe(host)? {
+                Some(true) => {}
+                Some(false) => return Ok(Some(false)),
+                None => return Ok(None),
+            }
+        }
+        self.submit_recipe_sample(host).map(Some)
+    }
+
+    fn start_queued_recipe(
+        &mut self,
+        host: &mut RetainedHost,
+    ) -> Result<Option<bool>, ViewerError> {
+        if !host.captures.has_waiting_accumulated_recipe() {
+            return Ok(None);
+        }
+        if host.offscreen.is_none() {
+            self.publish_retained(host)?;
+        }
+        let Some(view) = host.view()? else {
+            return Ok(Some(false));
+        };
+        let pages = self.retained_pages_ready(host, &view)?.pages_ready;
+        let request = host
+            .captures
+            .waiting
+            .iter()
+            .find(|r| host.capture_ready(r, pages));
+        let Some(&(id, _, _)) = request else {
+            return Ok(None);
+        };
+        let Some(recipe) = host
+            .captures
+            .recipes
+            .get(&id)
+            .filter(|r| r.accumulated())
+            .cloned()
+        else {
+            return Ok(None);
+        };
+        self.start_recipe(host, &view, id, recipe)?;
+        Ok(Some(true))
+    }
+
+    fn start_recipe(
+        &mut self,
+        host: &mut RetainedHost,
+        view: &SceneView,
+        id: u64,
+        recipe: RetainedCaptureRecipe,
+    ) -> Result<(), ViewerError> {
+        let pool = host.capture_pool_bytes();
+        host.captures
+            .resize_reservation(id, host.size(), pool)
+            .map_err(|error| ViewerError::Driver(error.to_string()))?;
+        let size = Viewport {
+            width: host.size()[0],
+            height: host.size()[1],
+        };
+        self.streaming.captures.active = Some(Active {
+            id,
+            frame: self.streaming.captures.next_frame(),
+            scene: None,
+            temporal_history_reset: crate::TemporalHistoryReset::None,
+            time: self.clock.time(),
+            view: *view,
+            size,
+            accumulation: Accumulation::new(size, &recipe),
+            recipe,
+            sample: 0,
+            pending: None,
+        });
+        Ok(())
+    }
+    fn submit_recipe_sample(&mut self, host: &mut RetainedHost) -> Result<bool, ViewerError> {
+        let active = self
+            .streaming
+            .captures
+            .active
+            .as_ref()
+            .expect("active recipe");
+        if active.pending.is_some() {
+            return Ok(false);
+        }
+        let id = active.id;
+        let factor = active.recipe.supersample();
+        let size = Viewport {
+            width: active.size.width * factor,
+            height: active.size.height * factor,
+        };
+        let _ = crate::presentation::Extents::for_device(
+            [size.width, size.height],
+            self.context.device(),
+        )?;
+        let view = active
+            .view
+            .with_raster_sample(size, active.recipe.jitter_offset(active.sample))?;
+        let time = active.recipe.subframe_time(active.time, active.sample);
+        let outputs = active.recipe.outputs().to_vec();
+        self.presentation
+            .resize_recipe(&self.context, size, active.recipe.native_rcas())?;
+        let Some(ready) = self.execution.acquire_capture(
+            &self.context,
+            [size.width, size.height],
+            self.presentation.output_format(),
+        )?
+        else {
+            return Ok(false);
+        };
+        self.apply_retained_shadow_policy(host)?;
+        let readiness = self.retained_pages_ready(host, &view)?;
+        let waits_pages =
+            !readiness.pages_ready && host.captures.waiting.iter().any(|r| r.0 == id && r.2);
+        let waits_geometry = host.captures.geometry.contains(&id) && !host.captures.geometry_ready;
+        if waits_pages || waits_geometry {
+            self.prepare_camera_history(host);
+            let submitted = self.warm_recipe_pages(host, &view, ready, readiness.misses)?;
+            if submitted {
+                self.submitted_camera_history(host);
+            }
+            return Ok(submitted);
+        }
+        self.resident.select_frame_slot(ready.admission.slot());
+        self.presentation
+            .scheduler
+            .select_frame_slot(ready.admission.slot());
+        self.frame_time = time;
+        self.presentation.scheduler.set_frame_time(time);
+        self.prepare_camera_history(host);
+        self.encode_recipe_sample(host, &view, ready, outputs.as_slice(), readiness.misses)
+    }
+    fn encode_recipe_sample(
+        &mut self,
+        host: &mut RetainedHost,
+        view: &SceneView,
+        ready: crate::renderer::execution::ReadyFrame,
+        outputs: &[crate::CaptureOutput],
+        misses: ViewMisses,
+    ) -> Result<bool, ViewerError> {
+        let mut image = Products::new(
+            self.context.device(),
+            &ready.frame.texture,
+            self.presentation.scheduler.targets().texture(),
+            outputs,
+            None,
+        )?;
+        let output = ready
+            .frame
+            .texture
+            .create_view(&wgpu::TextureViewDescriptor::default());
+        self.game_screen.offer(host.game_screen.as_ref());
+        let (offscreen, settlement) = host.offscreen.take();
+        let ticket = Settlement::finish(
+            settlement,
+            self.encode_frame(view, offscreen, &output, Some(&mut image), misses)
+                .and_then(|prepared| self.execution.submit_capture(ready, prepared)),
+        )?;
+        self.game_screen.submitted();
+        self.submitted_camera_history(host);
+        let temporal_history_reset = self.temporal_history_reset();
+        let frame = self.streaming.captures.next_frame();
+        self.streaming.captures.advance_frame();
+        let scene = self.scene_statistics();
+        let active = self
+            .streaming
+            .captures
+            .active
+            .as_mut()
+            .expect("active recipe");
+        if active.sample == 0 {
+            active.frame = frame;
+            active.scene = Some(scene);
+            active.temporal_history_reset = temporal_history_reset;
+        }
+        image.begin()?;
+        self.streaming
+            .captures
+            .active
+            .as_mut()
+            .expect("active recipe")
+            .pending = Some((image, ticket));
+        Ok(true)
+    }
+    fn warm_recipe_pages(
+        &mut self,
+        host: &mut RetainedHost,
+        view: &SceneView,
+        ready: crate::renderer::execution::ReadyFrame,
+        misses: ViewMisses,
+    ) -> Result<bool, ViewerError> {
+        self.resident.select_frame_slot(ready.admission.slot());
+        self.presentation
+            .scheduler
+            .select_frame_slot(ready.admission.slot());
+        let output = ready
+            .frame
+            .texture
+            .create_view(&wgpu::TextureViewDescriptor::default());
+        self.game_screen.offer(host.game_screen.as_ref());
+        let (offscreen, settlement) = host.offscreen.take();
+        Settlement::finish(
+            settlement,
+            self.encode_frame(view, offscreen, &output, None, misses)
+                .and_then(|prepared| self.execution.submit_capture(ready, prepared)),
+        )?;
+        self.game_screen.submitted();
+        self.streaming.captures.advance_frame();
+        Ok(true)
+    }
+}
+
+#[cfg(test)]
+mod tests;

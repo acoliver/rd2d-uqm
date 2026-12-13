@@ -1,0 +1,382 @@
+{
+  "version": 1,
+  "name": "super-melee-fleet-reload-v1",
+  "budgets": {
+    "max_input_ticks": 2500,
+    "max_presentations": 6500,
+    "max_wallclock_seconds": 210
+  },
+  "seed": 1437213463,
+  "steps": [
+    {
+      "action": "wait_for_main_menu_ready"
+    },
+    {
+      "action": "tap_menu_key",
+      "key": "down",
+      "value": 1,
+      "hold": 3,
+      "settle": 3
+    },
+    {
+      "action": "tap_menu_key",
+      "key": "down",
+      "value": 1,
+      "hold": 3,
+      "settle": 3
+    },
+    {
+      "action": "tap_menu_key",
+      "key": "select",
+      "value": 1,
+      "hold": 3,
+      "settle": 10
+    },
+    {
+      "action": "wait_input_ticks",
+      "count": 90
+    },
+    {
+      "action": "assert_activity",
+      "mask": 767,
+      "equals": 0
+    },
+    {
+      "action": "capture",
+      "label": "fleet-relaunch-default"
+    },
+    {
+      "action": "wait_input_ticks",
+      "count": 60
+    },
+    {
+      "action": "tap_menu_key",
+      "key": "cancel",
+      "value": 1,
+      "hold": 3,
+      "settle": 6
+    },
+    {
+      "action": "tap_menu_key",
+      "key": "right",
+      "value": 1,
+      "hold": 3,
+      "settle": 6
+    },
+    {
+      "action": "tap_menu_key",
+      "key": "delete",
+      "value": 1,
+      "hold": 3,
+      "settle": 6
+    },
+    {
+      "action": "tap_menu_key",
+      "key": "delete",
+      "value": 1,
+      "hold": 3,
+      "settle": 6
+    },
+    {
+      "action": "tap_menu_key",
+      "key": "delete",
+      "value": 1,
+      "hold": 3,
+      "settle": 6
+    },
+    {
+      "action": "tap_menu_key",
+      "key": "delete",
+      "value": 1,
+      "hold": 3,
+      "settle": 6
+    },
+    {
+      "action": "tap_menu_key",
+      "key": "delete",
+      "value": 1,
+      "hold": 3,
+      "settle": 6
+    },
+    {
+      "action": "tap_menu_key",
+      "key": "delete",
+      "value": 1,
+      "hold": 3,
+      "settle": 6
+    },
+    {
+      "action": "tap_menu_key",
+      "key": "delete",
+      "value": 1,
+      "hold": 3,
+      "settle": 6
+    },
+    {
+      "action": "tap_menu_key",
+      "key": "delete",
+      "value": 1,
+      "hold": 3,
+      "settle": 6
+    },
+    {
+      "action": "tap_menu_key",
+      "key": "delete",
+      "value": 1,
+      "hold": 3,
+      "settle": 6
+    },
+    {
+      "action": "tap_menu_key",
+      "key": "delete",
+      "value": 1,
+      "hold": 3,
+      "settle": 6
+    },
+    {
+      "action": "tap_menu_key",
+      "key": "delete",
+      "value": 1,
+      "hold": 3,
+      "settle": 6
+    },
+    {
+      "action": "tap_menu_key",
+      "key": "delete",
+      "value": 1,
+      "hold": 3,
+      "settle": 6
+    },
+    {
+      "action": "tap_menu_key",
+      "key": "delete",
+      "value": 1,
+      "hold": 3,
+      "settle": 6
+    },
+    {
+      "action": "tap_menu_key",
+      "key": "cancel",
+      "value": 1,
+      "hold": 3,
+      "settle": 6
+    },
+    {
+      "action": "tap_menu_key",
+      "key": "down",
+      "value": 1,
+      "hold": 3,
+      "settle": 6
+    },
+    {
+      "action": "tap_menu_key",
+      "key": "select",
+      "value": 1,
+      "hold": 3,
+      "settle": 6
+    },
+    {
+      "action": "tap_menu_key",
+      "key": "down",
+      "value": 1,
+      "hold": 3,
+      "settle": 6
+    },
+    {
+      "action": "tap_menu_key",
+      "key": "down",
+      "value": 1,
+      "hold": 3,
+      "settle": 6
+    },
+    {
+      "action": "tap_menu_key",
+      "key": "down",
+      "value": 1,
+      "hold": 3,
+      "settle": 6
+    },
+    {
+      "action": "tap_menu_key",
+      "key": "down",
+      "value": 1,
+      "hold": 3,
+      "settle": 6
+    },
+    {
+      "action": "tap_menu_key",
+      "key": "down",
+      "value": 1,
+      "hold": 3,
+      "settle": 6
+    },
+    {
+      "action": "tap_menu_key",
+      "key": "down",
+      "value": 1,
+      "hold": 3,
+      "settle": 6
+    },
+    {
+      "action": "tap_menu_key",
+      "key": "down",
+      "value": 1,
+      "hold": 3,
+      "settle": 6
+    },
+    {
+      "action": "tap_menu_key",
+      "key": "down",
+      "value": 1,
+      "hold": 3,
+      "settle": 6
+    },
+    {
+      "action": "tap_menu_key",
+      "key": "down",
+      "value": 1,
+      "hold": 3,
+      "settle": 6
+    },
+    {
+      "action": "tap_menu_key",
+      "key": "down",
+      "value": 1,
+      "hold": 3,
+      "settle": 6
+    },
+    {
+      "action": "tap_menu_key",
+      "key": "down",
+      "value": 1,
+      "hold": 3,
+      "settle": 6
+    },
+    {
+      "action": "tap_menu_key",
+      "key": "down",
+      "value": 1,
+      "hold": 3,
+      "settle": 6
+    },
+    {
+      "action": "tap_menu_key",
+      "key": "down",
+      "value": 1,
+      "hold": 3,
+      "settle": 6
+    },
+    {
+      "action": "tap_menu_key",
+      "key": "down",
+      "value": 1,
+      "hold": 3,
+      "settle": 6
+    },
+    {
+      "action": "tap_menu_key",
+      "key": "down",
+      "value": 1,
+      "hold": 3,
+      "settle": 6
+    },
+    {
+      "action": "capture",
+      "label": "fleet-browser-saved"
+    },
+    {
+      "action": "wait_input_ticks",
+      "count": 60
+    },
+    {
+      "action": "tap_menu_key",
+      "key": "select",
+      "value": 1,
+      "hold": 3,
+      "settle": 6
+    },
+    {
+      "action": "wait_input_ticks",
+      "count": 20
+    },
+    {
+      "action": "capture",
+      "label": "fleet-reloaded"
+    },
+    {
+      "action": "wait_input_ticks",
+      "count": 60
+    },
+    {
+      "action": "tap_menu_key",
+      "key": "up",
+      "value": 1,
+      "hold": 3,
+      "settle": 6
+    },
+    {
+      "action": "tap_menu_key",
+      "key": "select",
+      "value": 1,
+      "hold": 3,
+      "settle": 10
+    },
+    {
+      "action": "wait_input_ticks",
+      "count": 60
+    },
+    {
+      "action": "assert_activity",
+      "mask": 767,
+      "equals": 512
+    },
+    {
+      "action": "tap_player_key",
+      "key": "right",
+      "value": 1,
+      "hold": 3,
+      "settle": 6
+    },
+    {
+      "action": "tap_player_key",
+      "key": "weapon",
+      "value": 1,
+      "hold": 3,
+      "settle": 10
+    },
+    {
+      "action": "wait_input_ticks",
+      "count": 60
+    },
+    {
+      "action": "assert_battle_frames",
+      "minimum": 30
+    },
+    {
+      "action": "assert_state",
+      "all": [
+        {
+          "key": "battle:ships_p1",
+          "op": "eq",
+          "value": 2
+        },
+        {
+          "key": "battle:ships_p2",
+          "op": "eq",
+          "value": 1
+        }
+      ]
+    },
+    {
+      "action": "capture",
+      "label": "fleet-loaded-combat"
+    },
+    {
+      "action": "wait_input_ticks",
+      "count": 60
+    },
+    {
+      "action": "finish"
+    }
+  ]
+}

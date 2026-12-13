@@ -1,0 +1,728 @@
+//! CPU scene ownership and ordered edits for the shared native viewer.
+pub(crate) mod offscreen_slot;
+pub use offscreen_slot::{OffscreenOutcome, OffscreenReceipt};
+mod camera;
+#[cfg(test)]
+mod camera_tests;
+use crate::{ViewerError, ViewerOptions};
+pub use camera::{CameraContinuity, TemporalHistoryReset};
+use offscreen_slot::OffscreenSlot;
+use std::{collections::BTreeMap, time::Duration};
+use worldrunner_render_gpu::flight::CompletionTicket;
+use worldrunner_render_plan::{RenderScene, SceneCamera, SceneEffects, SceneObject};
+use worldrunner_render_program::offscreen::PendingOffscreen;
+use worldrunner_render_scene::{CameraPose, SceneView, Viewport};
+
+pub(crate) mod accessibility;
+mod audio;
+mod clipboard;
+#[cfg(test)]
+mod clipboard_tests;
+mod startup;
+pub use audio::{
+    AudioCommand, AudioError, AudioReply, AudioService, AudioServiceError, AudioStatus,
+    AudioUnavailable, BusConfig, ClipHandle, DuckingDetector, DuckingRule, EnvelopeMode,
+    ExistingVoices, PlaybackOptions, VoiceHandle,
+};
+mod timers;
+#[cfg(test)]
+#[path = "../../world-simulation/tests/ui_font/mod.rs"]
+mod ui_font;
+pub use timers::{MAX_HOST_TIMERS, TimerError, TimerHandle};
+mod work;
+pub use work::{
+    CancelToken, WorkCompletion, WorkFailure, WorkQueue, WorkQueueError, WorkSubmitError,
+    WorkTicket,
+};
+mod timing;
+pub use timing::{
+    FrameTiming, GpuTiming, GpuTimingUnavailable, PassEntry, PassId, PassSlot, PassTiming, StageId,
+};
+mod statistics;
+pub use statistics::{
+    CensusSnapshot, DrawCount, EffectEnabled, EffectStatistics, ObjectDraws, ObjectRecording,
+    PassExecution, PassInstallation, ReceiverBinding, ReceiverBindings, ResourceClass,
+    ResourceStatistics, RetainedFrameStatistics, SceneStatistics, ShadowStatistics, SsaoStatistics,
+    StagingStatistics, TerrainGeometryStatistics, TerrainLeafIdentity, TerrainPageStatistics,
+    TerrainStreamingStatistics, TextureTierPolicy, TierChoice,
+};
+mod decals;
+pub use decals::DecalUpdate;
+mod event_host;
+mod objects;
+pub(crate) mod resource_edits;
+pub use event_host::RetainedEventHost;
+mod windowless;
+pub use windowless::WindowlessRetained;
+#[cfg(test)]
+pub(crate) use windowless::tests::pages::layered_scene;
+mod input;
+pub use input::text::TextInput;
+pub use input::{
+    CursorError, CursorGrabMode, KeyCode, LogicalKey, MouseButton, NativeKeyCode, PhysicalKey,
+    WheelDelta, WindowControlError,
+};
+mod capture;
+pub(crate) use capture::{CaptureCompletion, Captures, ao_format_from_settings};
+pub use capture::{
+    CaptureJitter, CaptureOutput, CaptureRequestError, RetainedCaptureObservation,
+    RetainedCaptureOutcome, RetainedCaptureProducts, RetainedCaptureRecipe,
+};
+#[cfg(feature = "test-support")]
+pub use capture::{DisplayDiagnostic, DisplayDiagnosticError, DisplayDiagnosticSignature};
+pub(crate) mod readiness;
+pub(crate) mod session;
+pub(crate) use session::Session;
+#[cfg(test)]
+mod tests;
+
+#[cfg(test)]
+mod terrain_tests;
+
+#[cfg(test)]
+mod batch_tests;
+pub use worldrunner_render_plan::{ObjectId, PickHit};
+mod picking;
+pub use picking::RetainedPickHit;
+
+/// Ordered edits reference the latest accepted mesh and material tables.
+#[derive(Clone, Debug)]
+pub enum RetainedUpdate {
+    /// Replaces screen-space text without rebuilding scene resources. Empty plans clear it.
+    Ui(std::sync::Arc<worldrunner_render_scene::simulation::UiOverlay>),
+    Decal(DecalUpdate),
+    /// Shows one frame of a native 2D world: its sprite and glyph quads, drawn with the
+    /// contribution's own view over its clear colour. Textures and quads replace the previous
+    /// world frame together. From the generation that publishes it the host's view is the
+    /// frame's view, in place of the camera updates, which a world host does not use. The frame's
+    /// viewport must be the host's current size, its clear channels must be finite and in
+    /// `0..=1`, and the host must have no directional shadows.
+    World(std::sync::Arc<worldrunner_render_scene::simulation::WorldSceneContribution>),
+    Add {
+        id: ObjectId,
+        object: SceneObject,
+    },
+    Remove(ObjectId),
+    Replace {
+        id: ObjectId,
+        object: SceneObject,
+    },
+    /// Applies the edits in order as one atomic update: one validation pass, one
+    /// scene rebuild and one preparation slot, however many edits it holds.
+    /// Later edits see the effect of earlier ones, so the last edit to an ID wins
+    /// and an `Add` after a `Remove` of the same ID is accepted. If any edit is
+    /// invalid, the error names its index (`object edit N`) and the host is
+    /// unchanged. An empty batch is accepted without taking a slot.
+    Objects(Vec<SceneObjectEdit>),
+    /// Updates the camera while preserving temporal history.
+    Camera {
+        pose: CameraPose,
+        lens: SceneCamera,
+        convention: worldrunner_camera::ViewConvention,
+    },
+    /// Updates the camera and optionally changes native shadow reception atomically.
+    CameraWithShadowPolicy {
+        pose: CameraPose,
+        lens: SceneCamera,
+        convention: worldrunner_camera::ViewConvention,
+        continuity: CameraContinuity,
+        shadow_policy: Option<CameraShadowPolicy>,
+    },
+    /// A camera update that explicitly selects whether temporal history survives.
+    CameraWithContinuity {
+        continuity: CameraContinuity,
+        pose: CameraPose,
+        lens: SceneCamera,
+        convention: worldrunner_camera::ViewConvention,
+    },
+    /// Lighting and post settings, prepared before atomic frame publication.
+    /// Water, SSAO and SSR edits require an HDR frame profile.
+    Settings(Box<SceneEffects>),
+    /// Installs, replaces or removes terrain and its layered material source.
+    /// Preparation and publication use the same bounded queue as resource edits.
+    Terrain(Option<std::sync::Arc<worldrunner_render_plan::SceneTerrain>>),
+    /// Replace resource tables before adding or replacing objects that reference them.
+    /// Existing objects and terrain must remain valid against the new tables.
+    /// Textures requiring features absent from the initial device are rejected
+    /// during publication.
+    Resources {
+        resources: worldrunner_render_plan::SceneResources,
+        meshes: Vec<worldrunner_render_plan::SceneMesh>,
+    },
+    /// Adds textures, materials and meshes after the resident ones without rebuilding the scene.
+    /// The new items take the next handles in each table, and the new materials and later
+    /// objects may use old and new items alike. Validation covers only the new items; only
+    /// their bytes are prepared, admitted against the presentation budget and uploaded.
+    /// Items that depend on state shared by the whole scene (impostors, fade thresholds, terrain
+    /// contact, specular cubes) fail with `DrawError::NeedsRebuild` and change nothing.
+    AppendResources(worldrunner_render_plan::SceneAppend),
+    /// Gives one texture new contents. Handles, materials and objects stay as they are, and only
+    /// the materials that sample the texture are rebound.
+    ReplaceTexture {
+        handle: worldrunner_render_plan::TextureHandle,
+        texture: worldrunner_render_plan::SceneTexture,
+    },
+    /// Gives one mesh new contents. Handles and objects stay as they are.
+    ReplaceMesh {
+        handle: worldrunner_render_plan::MeshHandle,
+        mesh: worldrunner_render_plan::SceneMesh,
+    },
+}
+
+/// One object edit inside `RetainedUpdate::Objects`, with the semantics of the
+/// matching single-object `RetainedUpdate` variant.
+#[derive(Clone, Copy, Debug)]
+pub enum SceneObjectEdit {
+    Add { id: ObjectId, object: SceneObject },
+    Replace { id: ObjectId, object: SceneObject },
+    Remove(ObjectId),
+}
+
+/// Native retained directional-shadow reception for the existing resident scene.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CameraShadowPolicy {
+    Enabled,
+    Disabled,
+}
+
+/// Typed OS input, without application action mapping or GPU types.
+/// Key names are lowercase: characters as typed and named keys such as `arrowleft`, `space` and
+/// `escape`.
+#[derive(Clone, Debug, PartialEq)]
+pub enum RetainedInput {
+    Text(TextInput),
+    DisplayChanged {
+        scale_factor: f64,
+        physical_size: [u32; 2],
+    },
+    Key {
+        /// Lowercase name retained for held-key queries.
+        key: String,
+        /// Unmodified logical identity from the OS.
+        logical: LogicalKey,
+        physical: PhysicalKey,
+        pressed: bool,
+        repeat: bool,
+    },
+    /// Position in physical window pixels.
+    PointerMoved([f64; 2]),
+    /// Cancels active gestures before focus-loss releases are delivered.
+    PointerCancelled,
+    Button {
+        button: MouseButton,
+        pressed: bool,
+    },
+    Wheel(WheelDelta),
+    RawMotion([f64; 2]),
+    CursorEntered,
+    CursorLeft,
+    Focused(bool),
+    Occluded(bool),
+    Resized([u32; 2]),
+    SurfaceRecreated,
+    CloseRequested,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum RetainedEvent {
+    AudioFinished {
+        voice: VoiceHandle,
+    },
+    AudioStatusChanged {
+        status: AudioStatus,
+    },
+    /// Route through `UiRouter::accessibility_action`, then handle its ordinary `UiAction`s.
+    Accessibility(worldrunner_world_simulation::ui::UiAccessRequest),
+    /// CPU results are available. Drain caller-owned queues, even during presentation pauses.
+    WorkReady,
+    /// A host timer expired, including during presentation pauses.
+    Timer {
+        handle: TimerHandle,
+    },
+    /// Final notification, after every outstanding capture has been cancelled.
+    Shutdown,
+    Input(RetainedInput),
+    Capture {
+        id: u64,
+        generation: u64,
+        outcome: RetainedCaptureOutcome,
+    },
+    /// The update was submitted and presented, without a GPU-completion claim.
+    Presented {
+        frame: u64,
+    },
+    /// An ordinary desktop frame was submitted offscreen while the surface was occluded.
+    /// It updates frame statistics without changing what is displayed or pickable.
+    RenderedOffscreen {
+        frame: u64,
+    },
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct RetainedTick {
+    pub frame: u64,
+    pub elapsed: Duration,
+    pub dt: Duration,
+}
+
+/// Application callbacks run on the host calling thread. No GPU calls are needed.
+pub trait RetainedDriver {
+    fn update(&mut self, host: &mut RetainedHost, tick: &RetainedTick) -> Result<(), String>;
+    /// Overrides the configured clock for the next frame.
+    fn render_clock(&self) -> Option<crate::RenderClock> {
+        None
+    }
+    /// Delivered during presentation pauses too. Host controls apply before returning.
+    fn event(
+        &mut self,
+        _host: &mut RetainedEventHost<'_>,
+        _event: &RetainedEvent,
+    ) -> Result<(), String> {
+        Ok(())
+    }
+}
+
+/// CPU state is available without starting a display or GPU. Edits become visible
+/// in generation order on admitted frames. CPU preparation never waits on the event
+/// thread; GPU allocation/upload uses the existing renderer at publication.
+pub struct RetainedHost {
+    clipboard: clipboard::HostClipboard,
+    pub(crate) accessibility: accessibility::Accessibility,
+    picking: picking::Picking,
+    work: work::WorkServices,
+    timers: timers::Timers,
+    audio: AudioService,
+    pub(crate) gpu_timing: GpuTiming,
+    pub(crate) statistics: Option<RetainedFrameStatistics>,
+    pub(crate) captures: capture::Captures,
+    pub(crate) capture_pool: u64,
+    /// The player's queued offscreen work and its observable submission receipt.
+    pub(crate) offscreen: OffscreenSlot<PendingOffscreen, CompletionTicket>,
+    /// The game's screen the viewer shows in place of the stock scene, if the player offers one.
+    pub(crate) game_screen: Option<crate::GameScreen>,
+    /// The texture the player's runs of UI draws were drawn into, which the overlay shows.
+    pub(crate) ui_layers: Option<wgpu::Texture>,
+    /// The render textures of the player the UI draws read, which the overlay binds.
+    pub(crate) ui_targets: Vec<worldrunner_render_scene::simulation::UiTarget>,
+    pub(crate) scene: Option<RenderScene>,
+    pub(crate) initial_scene: Option<RenderScene>,
+    initial_content: Option<startup::Supplier>,
+    pub(crate) readiness: readiness::Readiness,
+    pub(crate) options: ViewerOptions,
+    objects: BTreeMap<ObjectId, SceneObject>,
+    /// `scene`'s object list predates edits to `objects`; see `materialize_objects`.
+    objects_stale: bool,
+    decals: BTreeMap<u64, worldrunner_render_plan::SceneDecal>,
+    input_state: input::InputState,
+    size: [u32; 2],
+    exit: bool,
+    pub(crate) occluded: bool,
+    pub(crate) keep_drawing_while_occluded: bool,
+    window_level: winit::window::WindowLevel,
+    #[cfg(test)]
+    pub(crate) texture_tier_memory_override: Option<u64>,
+}
+
+impl RetainedHost {
+    /// Effective startup options, including any selected-adapter frame decision.
+    pub fn options(&self) -> &ViewerOptions {
+        &self.options
+    }
+
+    /// Keeps the desktop window above ordinary windows for measurement runs.
+    /// Disabled by default.
+    #[must_use]
+    pub fn with_window_on_top(mut self, enabled: bool) -> Self {
+        self.window_level = if enabled {
+            winit::window::WindowLevel::AlwaysOnTop
+        } else {
+            winit::window::WindowLevel::Normal
+        };
+        self
+    }
+
+    /// Keeps updates and drawing active at nonzero extent even while the window is occluded.
+    /// Disabled by default. Occluded frames are submitted without native presentation.
+    pub fn set_keep_drawing_while_occluded(&mut self, enabled: bool) {
+        self.keep_drawing_while_occluded = enabled;
+    }
+
+    /// Selects shader time independently of CPU edit generations.
+    pub fn set_render_clock(&mut self, clock: crate::RenderClock) {
+        self.options.render_clock = clock;
+    }
+
+    pub fn objects(&self) -> impl Iterator<Item = (ObjectId, SceneObject)> + '_ {
+        self.objects.iter().map(|(&id, &object)| (id, object))
+    }
+
+    pub fn object(&self, id: ObjectId) -> Option<SceneObject> {
+        self.objects.get(&id).copied()
+    }
+    pub fn size(&self) -> [u32; 2] {
+        self.size
+    }
+    pub fn request_exit(&mut self) {
+        self.exit = true;
+    }
+
+    /// Invalid edits fail before changing CPU state or enqueuing GPU work.
+    pub fn apply(&mut self, update: RetainedUpdate) -> Result<(), ViewerError> {
+        self.require_initial_scene()?;
+        if self.preparations_in_flight() == self.readiness.limit {
+            return Err(ViewerError::BackPressure {
+                limit: self.readiness.limit,
+            });
+        }
+        if let RetainedUpdate::Settings(effects) = &update {
+            Self::validate_streamed_effects(effects)?;
+        }
+        if resource_edits::is_resource_edit(&update) {
+            return self.apply_resource_edit(update);
+        }
+        if let RetainedUpdate::Decal(edit) = &update {
+            return self.apply_decal(edit.clone());
+        }
+        if let Some(camera) = update.camera_update() {
+            Self::validate_camera(camera.pose, camera.lens, camera.convention)?;
+            if camera.shadow_policy == Some(CameraShadowPolicy::Enabled)
+                && self.options.shadows.is_none()
+            {
+                return Err(ViewerError::UnsupportedScene(
+                    "directional shadows require a shadowed retained scene",
+                ));
+            }
+            self.options.camera_convention = camera.convention;
+            self.options.pose = camera.pose;
+            self.options.camera = camera.lens;
+            self.enqueue(update, false);
+            return Ok(());
+        }
+        if let RetainedUpdate::Terrain(terrain) = &update {
+            self.materialize_objects()?;
+            let scene = self
+                .scene()
+                .with_terrain(terrain.clone())
+                .map_err(|error| ViewerError::Driver(error.to_string()))?;
+            crate::validate(&scene, &self.options)?;
+            self.scene = Some(scene);
+            self.enqueue(update, true);
+            return Ok(());
+        }
+        if matches!(&update, RetainedUpdate::Ui(_)) {
+            self.enqueue(update, false);
+            return Ok(());
+        }
+        if let RetainedUpdate::World(frame) = &update {
+            self.validate_world(frame)?;
+            self.enqueue(update, false);
+            return Ok(());
+        }
+        self.apply_scene_update(update)
+    }
+
+    /// A world frame draws in the plain resident at the host's size, over a clear colour.
+    fn validate_world(
+        &self,
+        frame: &worldrunner_render_scene::simulation::WorldSceneContribution,
+    ) -> Result<(), ViewerError> {
+        if self.options.shadows.is_some() {
+            return Err(ViewerError::UnsupportedScene(
+                "a world frame with directional shadows",
+            ));
+        }
+        let size = Viewport {
+            width: self.size[0],
+            height: self.size[1],
+        };
+        if frame.view.viewport() != size {
+            return Err(ViewerError::InvalidOptions(
+                "a world frame's view must match the host size",
+            ));
+        }
+        if frame
+            .clear
+            .iter()
+            .any(|value| !value.is_finite() || !(0.0..=1.0).contains(value))
+        {
+            return Err(ViewerError::InvalidOptions(
+                "a world frame's clear channels must be finite and in 0..=1",
+            ));
+        }
+        Ok(())
+    }
+
+    fn apply_scene_update(&mut self, update: RetainedUpdate) -> Result<(), ViewerError> {
+        if matches!(&update, RetainedUpdate::Objects(edits) if edits.is_empty()) {
+            return Ok(());
+        }
+        let single = |edit| [edit];
+        let edited = match &update {
+            RetainedUpdate::Objects(edits) => {
+                Some(self.edit_objects(edits).map_err(|(index, error)| {
+                    ViewerError::Driver(format!("object edit {index}: {error}"))
+                }))
+            }
+            RetainedUpdate::Add { id, object } => Some(
+                self.edit_objects(&single(SceneObjectEdit::Add {
+                    id: *id,
+                    object: *object,
+                }))
+                .map_err(|(_, error)| error),
+            ),
+            RetainedUpdate::Remove(id) => Some(
+                self.edit_objects(&single(SceneObjectEdit::Remove(*id)))
+                    .map_err(|(_, error)| error),
+            ),
+            RetainedUpdate::Replace { id, object } => Some(
+                self.edit_objects(&single(SceneObjectEdit::Replace {
+                    id: *id,
+                    object: *object,
+                }))
+                .map_err(|(_, error)| error),
+            ),
+            _ => None,
+        };
+        if let Some(edited) = edited {
+            edited?;
+            self.enqueue(update, false);
+            return Ok(());
+        }
+        self.apply_scene_replacement(update)
+    }
+
+    /// Settings and resource updates, which read or replace the whole scene.
+    fn apply_scene_replacement(&mut self, update: RetainedUpdate) -> Result<(), ViewerError> {
+        self.materialize_objects()?;
+        let mut effects = self.scene().effects().cloned();
+        let mut replacement = None;
+        let rebuild = match &update {
+            RetainedUpdate::Settings(next) => {
+                let rebuild = readiness::resource_settings_changed(self.scene().effects(), next);
+                effects = Some(*next.clone());
+                rebuild
+            }
+            RetainedUpdate::Resources {
+                resources: next,
+                meshes: next_meshes,
+            } => {
+                replacement = Some((next.clone(), next_meshes.clone()));
+                true
+            }
+            _ => unreachable!("object, camera, terrain and decal updates are accepted earlier"),
+        };
+        let scene = self.edited_scene(replacement, &self.objects, effects)?;
+        worldrunner_render_scene::draw::validate_decal_materials(&scene)?;
+        self.scene = Some(scene);
+        self.enqueue(update, rebuild);
+        Ok(())
+    }
+
+    fn edited_scene(
+        &self,
+        replacement: Option<(
+            worldrunner_render_plan::SceneResources,
+            Vec<worldrunner_render_plan::SceneMesh>,
+        )>,
+        objects: &BTreeMap<ObjectId, SceneObject>,
+        effects: Option<SceneEffects>,
+    ) -> Result<RenderScene, ViewerError> {
+        if let Some((resources, meshes)) = replacement {
+            let scene = self.snapshot(resources, meshes, objects, effects)?;
+            crate::validate(&scene, &self.options)?;
+            Ok(scene)
+        } else {
+            self.scene()
+                .with_objects_and_effects(objects.values().copied().collect(), effects)
+                .map_err(|error| ViewerError::Driver(error.to_string()))
+        }
+    }
+
+    fn validate_camera(
+        pose: CameraPose,
+        lens: SceneCamera,
+        convention: worldrunner_camera::ViewConvention,
+    ) -> Result<(), ViewerError> {
+        SceneView::with_convention(
+            pose,
+            lens,
+            Viewport {
+                width: 1,
+                height: 1,
+            },
+            convention,
+        )?;
+        Ok(())
+    }
+
+    fn validate_object(&self, object: SceneObject) -> Result<(), ViewerError> {
+        object
+            .transform()
+            .validate()
+            .map_err(worldrunner_render_scene::draw::InstanceError::from)?;
+        if object.mesh().raw() as usize >= self.scene().geometry().meshes().len()
+            || object.material().raw() as usize >= self.scene().resources().materials().len()
+        {
+            return Err(ViewerError::Driver(
+                "object references a nonresident resource".into(),
+            ));
+        }
+        worldrunner_render_scene::draw::validate_object_placement(self.scene(), object)
+            .map_err(worldrunner_render_scene::draw::InstanceError::from)?;
+        Ok(())
+    }
+
+    /// Returns transitions to deliver in order. Focus loss first cancels gestures, then
+    /// releases keys in physical-key order and buttons in button order before the focus event.
+    /// Repeated focus loss never repeats a release.
+    pub fn input(&mut self, input: RetainedInput) -> Vec<RetainedInput> {
+        if let RetainedInput::Resized(size) = &input {
+            if self.input_state.surface_extent == Some(*size) {
+                return Vec::new();
+            }
+            self.input_state.surface_extent = Some(*size);
+        }
+        let mut events = self.input_state.accept(&input);
+        if let RetainedInput::Resized(physical_size) = &input {
+            events.push(RetainedInput::DisplayChanged {
+                scale_factor: self.scale_factor(),
+                physical_size: *physical_size,
+            });
+        }
+        match &input {
+            RetainedInput::Resized(size) => self.size = *size,
+            RetainedInput::DisplayChanged {
+                scale_factor,
+                physical_size,
+            } => {
+                self.input_state.text.scale = *scale_factor;
+                self.size = *physical_size;
+            }
+            RetainedInput::Focused(false) => {
+                self.input_state.text.area = None;
+                self.apply_text_input_area();
+            }
+            RetainedInput::Occluded(value) => self.occluded = *value,
+            RetainedInput::CloseRequested => self.exit = true,
+            _ => {}
+        }
+        events.push(input);
+        events
+    }
+
+    pub(crate) fn visibility_allows_drawing(&self) -> bool {
+        !self.occluded || self.keep_drawing_while_occluded
+    }
+
+    /// Whether a staged scene has nonzero extent and visibility allows drawing.
+    pub(crate) fn has_view_extent(&self) -> bool {
+        self.initial_scene.is_some() && !self.size.contains(&0) && self.visibility_allows_drawing()
+    }
+
+    pub fn view(&self) -> Result<Option<SceneView>, ViewerError> {
+        if !self.has_view_extent() {
+            return Ok(None);
+        }
+        if let Some(view) = self.readiness.world_view {
+            return Ok(Some(view));
+        }
+        Ok(Some(SceneView::with_convention(
+            self.readiness.camera.0,
+            self.readiness.camera.1,
+            Viewport {
+                width: self.size[0],
+                height: self.size[1],
+            },
+            self.readiness.camera.2,
+        )?))
+    }
+
+    /// Hands the player's offscreen work for the next frame the viewer renders. That frame admits
+    /// it on its own recording and places each operation before its first scene pass, in the same submission, so its
+    /// render textures are written before the scene samples them. A later call replaces work no
+    /// frame took. The returned receipt reports replacement, refusal, cancellation or the exact
+    /// completion ticket for the submission that enqueued the offer. The operations must come from
+    /// a runtime on the device the window draws on, such as one [`crate::SharedGpu::device`] made.
+    pub fn offer_program_entries(&mut self, operations: PendingOffscreen) -> OffscreenReceipt {
+        self.offscreen.offer(operations).into_public()
+    }
+
+    /// Offers the game's own screen, or withdraws it with `None`, for the frames the viewer renders
+    /// next. While a screen with contents is offered a frame shows it in place of the stock scene
+    /// and the UI draws over it, with no copy through the CPU. A screen has contents once an
+    /// earlier frame that carried operations exporting this texture as [`crate::GAME_SCREEN`] was
+    /// submitted (an export of another texture under that name does not publish the offered screen),
+    /// or when the offer says submitted work wrote it (see [`crate::GameScreen::new`]). Until then,
+    /// and in a frame whose operations do not reach the viewer, the stock scene shows. Offering a
+    /// different texture, such as the one a resize makes, starts without contents. A capture of
+    /// frame attachments the stock scene writes, such as depth and normals, is refused with
+    /// [`crate::ViewerError::UnsupportedScene`] while the screen can replace that scene.
+    pub fn show_game_screen(&mut self, screen: Option<crate::GameScreen>) {
+        self.game_screen = screen;
+    }
+
+    /// Offers the texture that holds the runs of UI draws the player drew with a game's shader,
+    /// or withdraws it with `None`. The UI overlay shows each run of it at the sort position of the
+    /// run's first draw (see [`UiOverlay::from_presentation`]), over the screen and the scene. The
+    /// texture is a single-sample `Rgba8UnormSrgb` texture the viewer can sample, its rows bottom
+    /// first as a render texture's are. A texture nothing wrote is transparent. Until the host
+    /// offers one, the overlay's runs are transparent too.
+    ///
+    /// # Errors
+    /// Fails by name when the texture is not such a texture; the previous offer stays.
+    ///
+    /// [`UiOverlay::from_presentation`]: worldrunner_render_scene::simulation::UiOverlay::from_presentation
+    pub fn show_ui_layers(&mut self, layers: Option<wgpu::Texture>) -> Result<(), ViewerError> {
+        if let Some(texture) = &layers {
+            crate::game_screen::require_render_texture(
+                texture,
+                "UI layers that are not a single-sample sampled Rgba8UnormSrgb texture",
+            )?;
+        }
+        self.ui_layers = layers;
+        Ok(())
+    }
+
+    /// Offers the device textures of the render textures the UI draws read, replacing the earlier
+    /// offer. The overlay binds them for the frames the viewer renders next: a texture of an id
+    /// the overlay reads is sampled after the frame's own offscreen operations, in the same
+    /// submission, so what those wrote is what the UI shows. An id with no offered texture, or
+    /// whose texture has no storage yet, draws as transparent black, and a texture no longer
+    /// offered is let go of when the next frame stages the overlay again.
+    pub fn show_ui_textures(
+        &mut self,
+        targets: Vec<worldrunner_render_scene::simulation::UiTarget>,
+    ) {
+        self.ui_targets = targets;
+    }
+
+    /// Runs once on the main thread, on the event loop `start` made and on the device it made, if
+    /// it made one, which another user such as a player's offscreen work may share. A start that
+    /// made no device leaves the viewer to make its own. The window's surface is checked against
+    /// that device's adapter when it is made.
+    ///
+    /// # Errors
+    /// Fails with [`ViewerError::SharedSurface`] when the adapter cannot present to the window, or
+    /// with a missing-feature error when the scene needs a feature the device lacks.
+    pub fn run(
+        self,
+        start: crate::ViewerStart,
+        driver: &mut impl RetainedDriver,
+    ) -> Result<(), ViewerError> {
+        self.run_with_activity(
+            driver,
+            crate::activity::ActivityGuard::begin,
+            |host, driver| crate::app::run_retained(host, driver, start),
+        )
+    }
+
+    pub(crate) fn run_with_activity<G>(
+        self,
+        driver: &mut dyn RetainedDriver,
+        begin: impl FnOnce(&str) -> G,
+        run: impl FnOnce(Self, &mut dyn RetainedDriver) -> Result<(), ViewerError>,
+    ) -> Result<(), ViewerError> {
+        let _activity = begin(self.options.activity_reason.as_ref());
+        run(self, driver)
+    }
+}

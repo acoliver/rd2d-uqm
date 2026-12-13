@@ -26,6 +26,8 @@ pub mod stderr;
 pub use uqm_process_support::os::clock;
 #[cfg(unix)]
 pub use uqm_process_support::os::descriptor;
+#[cfg(target_os = "linux")]
+pub mod directory_watch;
 #[cfg(unix)]
 pub mod fd;
 #[cfg(unix)]

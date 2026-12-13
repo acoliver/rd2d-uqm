@@ -47,7 +47,7 @@ use crate::automation::{
         scheduler_reduce, ActionPhase, CaptureGeneration, EffectPlan, SchedulerConfig,
         SchedulerEvent, SchedulerState, TerminalOutcome,
     },
-    script::{Action, ActivityAssertion, ValidatedScript},
+    script::{Action, ActivityAssertion, PlayerSlot, ValidatedScript},
     ship_element, ship_resources,
     trace::{ActivityEvidence, ReadinessEvidence, SeedApplication, SeedDomain, TraceRecord},
     trace_event::{Event, Semantic},
@@ -75,6 +75,8 @@ use uqm_engine::{battle::Cx, graphics::presented_frame::PresentedFrame, StoryKey
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct PendingPlayerInput {
+    /// The zero-based local player the write targeted.
+    player: usize,
     index: i32,
     value: i32,
 }
@@ -329,24 +331,36 @@ pub struct AutomationObserver {
     run: Run,
     orbit_exit_phase: AtomicU64,
     pub(crate) battle: super::battle_observer::BattleObservation,
+    /// Opt-in battle tick/gate sampling from UQM_MELEE_BATTLE_TRACE=1.
+    pub(super) battle_trace_enabled: bool,
     /// Mutable inner state.
     inner: Mutex<CoordInner>,
 }
 
 impl AutomationObserver {
-    fn prepare_player_input(&self, index: i32, value: i32) -> Option<PendingPlayerInput> {
-        self.inject_player_key(index, value)
+    /// Inject a scripted player input for one local player (0-based) and
+    /// record what production state must show at the next observation.
+    fn prepare_player_input(
+        &self,
+        player: usize,
+        index: i32,
+        value: i32,
+    ) -> Option<PendingPlayerInput> {
+        self.inject_player_key(player, index, value)
             .then_some(PendingPlayerInput {
+                player,
                 index,
                 value: i32::from(value != 0),
             })
     }
 
-    fn read_player_input_state(&self, index: i32) -> Option<(i32, i32)> {
+    /// Read the current/pulsed pair for one player's key through that
+    /// player's bound control template.
+    fn read_player_input_state(&self, player: usize, index: i32) -> Option<(i32, i32)> {
         let index = usize::try_from(index)
             .ok()
             .filter(|index| *index < uqm_engine::input::frames::FLIGHT_KEYS)?;
-        let template = self.input.player_controls()[0] as usize;
+        let template = self.input.player_controls()[player] as usize;
         Some((
             self.input.current().key[template][index],
             self.input.pulsed().key[template][index],
@@ -416,11 +430,24 @@ impl AutomationObserver {
 
         let watchdog_limits = Self::watchdog_limits(&budgets);
 
+        #[cfg(target_os = "macos")]
+        let host_before = (std::env::var("UQM_WINDOW_STREAM_CLOCK").as_deref() == Ok("1")
+            && !uqm_engine::host::is_replay())
+        .then(uqm_platform::macos::uptime_raw_ns)
+        .flatten();
         let now = Instant::now();
+        #[cfg(target_os = "macos")]
+        if let Some(before) = host_before {
+            if let Some(after) = uqm_platform::macos::uptime_raw_ns() {
+                eprintln!("UQM_WINDOW_STREAM_CLOCK: before_ns={before} after_ns={after}");
+            }
+        }
+        uqm_engine::threading::loop_timing::start_trace(now);
 
         let parity = Self::create_parity(&output_root);
         let parity_failed = Self::trace_initialization_failed(&parity, "parity");
         let native_trace_failed = Self::trace_initialization_failed(&native_trace, "native");
+        let battle_trace_enabled = std::env::var("UQM_MELEE_BATTLE_TRACE").as_deref() == Ok("1");
         let inner = CoordInner::new(now, PendingStartScene::new(start_scene), actions.first());
         let coord = AutomationObserver {
             ui: Default::default(),
@@ -447,6 +474,7 @@ impl AutomationObserver {
             run: Run::default(),
             orbit_exit_phase: AtomicU64::new(0),
             battle: Default::default(),
+            battle_trace_enabled,
             inner: Mutex::new(inner),
         };
 
@@ -604,7 +632,7 @@ impl AutomationObserver {
         };
 
         match observe_player_input_with(pending.injection, |index| {
-            self.read_player_input_state(index)
+            self.read_player_input_state(pending.injection.player, index)
         }) {
             PlayerInputObservation::Matched { current, pulsed } => {
                 self.write_semantic(
@@ -1238,7 +1266,7 @@ impl AutomationObserver {
                 PlayerKey::Escape => controls.escape,
                 _ => false,
             };
-            if !self.inject_player_key(i32::from(key.index()), i32::from(pressed)) {
+            if !self.inject_player_key(PlayerSlot::One.index(), i32::from(key.index()), i32::from(pressed)) {
                 self.reject_input(inner, "fight_samatra", -1, -1);
                 return event;
             }
@@ -1280,7 +1308,7 @@ impl AutomationObserver {
             }
         }
         for index in 0..7 {
-            if !self.inject_player_key(index, 0) {
+            if !self.inject_player_key(PlayerSlot::One.index(), index, 0) {
                 self.reject_input(inner, "fight_encounter", index, 0);
                 return event;
             }
@@ -1336,6 +1364,7 @@ impl AutomationObserver {
         }
         for index in 0..7 {
             if !self.inject_player_key(
+                PlayerSlot::One.index(),
                 index,
                 i32::from(
                     escape
@@ -1420,7 +1449,7 @@ impl AutomationObserver {
             PlayerKey::Special,
             PlayerKey::Escape,
         ] {
-            if !self.inject_player_key(i32::from(key.index()), 0) {
+            if !self.inject_player_key(PlayerSlot::One.index(), i32::from(key.index()), 0) {
                 self.reject_input(inner, "fly_to_star", -1, -1);
                 return event;
             }
@@ -2432,6 +2461,16 @@ impl AutomationObserver {
                 .map_err(|error| format!("cannot finalize parity journal: {error}"))?;
         }
         self.publish_final_trace()?;
+        if let Some(report) = uqm_engine::threading::loop_timing::take_presentation_source_report()?
+        {
+            crate::automation::artifact::write_durable(
+                &self.output_root,
+                "presentation-source",
+                "log",
+                report.as_bytes(),
+            )
+            .map_err(|error| format!("cannot publish presentation source report: {error}"))?;
+        }
         self.publish_teardown(terminal, game_result, status)?;
         Ok(status)
     }
@@ -2491,7 +2530,9 @@ impl AutomationObserver {
             (PlayerKey::Weapon, control.weapon),
         ]
         .into_iter()
-        .all(|(key, active)| self.inject_player_key(i32::from(key.index()), i32::from(active)))
+        .all(|(key, active)| {
+            self.inject_player_key(PlayerSlot::One.index(), i32::from(key.index()), i32::from(active))
+        })
     }
 
     fn set_navigation_controls(
@@ -2505,7 +2546,11 @@ impl AutomationObserver {
             (PlayerKey::Left, control.left),
             (PlayerKey::Right, control.right),
         ] {
-            if !self.inject_player_key(i32::from(key.index()), i32::from(active)) {
+            if !self.inject_player_key(
+                PlayerSlot::One.index(),
+                i32::from(key.index()),
+                i32::from(active),
+            ) {
                 return false;
             }
         }
@@ -2546,13 +2591,13 @@ impl AutomationObserver {
                 return false;
             }
         }
-        if let Some((key, value)) = effects.write_player_key {
-            if !self.queue_player_input_observation(inner, key, i32::from(value)) {
+        if let Some((key, player, value)) = effects.write_player_key {
+            if !self.queue_player_input_observation(inner, key, player, i32::from(value)) {
                 return false;
             }
         }
-        if let Some(key) = effects.release_player_key {
-            if !self.queue_player_input_observation(inner, key, 0) {
+        if let Some((key, player)) = effects.release_player_key {
+            if !self.queue_player_input_observation(inner, key, player, 0) {
                 return false;
             }
         }
@@ -2583,12 +2628,14 @@ impl AutomationObserver {
         &self,
         inner: &mut CoordInner,
         key: crate::automation::script::PlayerKey,
+        player: PlayerSlot,
         value: i32,
     ) -> bool {
         if self.reject_unobserved_player_input(inner) {
             return false;
         }
-        let Some(injection) = self.prepare_player_input(i32::from(key.index()), value) else {
+        let Some(injection) = self.prepare_player_input(player.index(), i32::from(key.index()), value)
+        else {
             self.reject_input(inner, "player", i32::from(key.index()), value);
             return false;
         };
@@ -3243,7 +3290,11 @@ mod tests {
 
     #[test]
     fn post_update_observation_accepts_and_rejects_without_a_presentation() {
-        let press = PendingPlayerInput { index: 4, value: 1 };
+        let press = PendingPlayerInput {
+            player: PlayerSlot::One.index(),
+            index: 4,
+            value: 1,
+        };
         assert_eq!(
             observe_player_input_with(press, |_| Some((1, 1))),
             PlayerInputObservation::Matched {
@@ -3258,7 +3309,11 @@ mod tests {
                 pulsed: 0,
             }
         );
-        let release = PendingPlayerInput { index: 4, value: 0 };
+        let release = PendingPlayerInput {
+            player: PlayerSlot::One.index(),
+            index: 4,
+            value: 0,
+        };
         assert_eq!(
             observe_player_input_with(release, |_| Some((0, 0))),
             PlayerInputObservation::Matched {

@@ -287,15 +287,22 @@ pub struct TapMenuKeyStep {
     pub hold: u64,
     pub settle: u64,
 }
-/// A `set_player_key` step writes a gameplay control for player one.
+/// A `set_player_key` step writes a gameplay control for one local player.
+///
+/// `player` is 1 or 2 and defaults to 1, the player the flagship is flown
+/// by, so scripts that omit it are unchanged.
 #[derive(Debug, Clone, Copy, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct SetPlayerKeyStep {
     pub key: PlayerKey,
     pub value: u8,
+    #[serde(default, skip_serializing_if = "PlayerSlot::is_one")]
+    pub player: PlayerSlot,
 }
 
 /// A `tap_player_key` step sustains a gameplay control, releases it, and settles.
+///
+/// `player` is 1 or 2 and defaults to 1; see [`SetPlayerKeyStep::player`].
 #[derive(Debug, Clone, Copy, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct TapPlayerKeyStep {
@@ -303,6 +310,54 @@ pub struct TapPlayerKeyStep {
     pub value: u8,
     pub hold: u64,
     pub settle: u64,
+    #[serde(default, skip_serializing_if = "PlayerSlot::is_one")]
+    pub player: PlayerSlot,
+}
+
+/// The local player a scripted player-key step writes.
+#[derive(Debug, Clone, Copy, Default, Deserialize, Serialize, PartialEq, Eq, Hash)]
+#[serde(try_from = "u8", into = "u8")]
+pub enum PlayerSlot {
+    #[default]
+    One,
+    Two,
+}
+
+impl PlayerSlot {
+    fn is_one(&self) -> bool {
+        *self == Self::One
+    }
+
+    /// The zero-based player index used by `InputControls::set_player_key`
+    /// and the player control templates.
+    #[must_use]
+    pub const fn index(self) -> usize {
+        match self {
+            Self::One => 0,
+            Self::Two => 1,
+        }
+    }
+}
+
+impl TryFrom<u8> for PlayerSlot {
+    type Error = &'static str;
+
+    fn try_from(player: u8) -> Result<Self, Self::Error> {
+        match player {
+            1 => Ok(Self::One),
+            2 => Ok(Self::Two),
+            _ => Err("player must be 1 or 2"),
+        }
+    }
+}
+
+impl From<PlayerSlot> for u8 {
+    fn from(player: PlayerSlot) -> Self {
+        match player {
+            PlayerSlot::One => 1,
+            PlayerSlot::Two => 2,
+        }
+    }
 }
 
 /// A `capture` step: capture the logical surface and publish under `label`.
@@ -2792,6 +2847,7 @@ mod tests {
 
     #[test]
     fn menu_key_variants_indices_match_controls_h() {
+        assert_eq!(MenuKey::Exit.index(), 1);
         assert_eq!(MenuKey::Up.index(), 5);
         assert_eq!(MenuKey::Down.index(), 6);
         assert_eq!(MenuKey::Left.index(), 7);
@@ -2822,6 +2878,7 @@ mod tests {
     #[test]
     fn menu_key_rejects_numeric_or_out_of_range_indices() {
         assert_eq!(MenuKey::from_index(0), None);
+        assert_eq!(MenuKey::from_index(2), None);
         assert_eq!(MenuKey::from_index(4), None);
         assert_eq!(MenuKey::from_index(12), None);
         assert_eq!(MenuKey::from_index(17), None);
@@ -3009,6 +3066,27 @@ mod tests {
     }
 
     #[test]
+    fn player_key_step_accepts_only_players_one_and_two() {
+        let legacy = serde_json::json!({"key": "weapon", "value": 1});
+        let action: SetPlayerKeyStep = serde_json::from_value(legacy.clone()).unwrap();
+        assert_eq!(action.player, PlayerSlot::One);
+        assert_eq!(serde_json::to_value(action).unwrap(), legacy);
+
+        for (player, expected) in [(1, PlayerSlot::One), (2, PlayerSlot::Two)] {
+            let action: TapPlayerKeyStep = serde_json::from_value(serde_json::json!({
+                "key": "weapon", "value": 1, "hold": 3, "settle": 6, "player": player,
+            }))
+            .unwrap();
+            assert_eq!(action.player, expected);
+        }
+
+        for player in [0, 3] {
+            let invalid = serde_json::json!({"key": "weapon", "value": 1, "player": player});
+            assert!(serde_json::from_value::<SetPlayerKeyStep>(invalid).is_err());
+        }
+    }
+
+    #[test]
     fn accepts_sustained_player_control_input() {
         let txt = r#"{"version":1,"name":"x","budgets":{"max_input_ticks":20,"max_presentations":1,"max_wallclock_seconds":1},"steps":[{"action":"tap_player_key","key":"thrust","value":1,"hold":10,"settle":1},{"action":"finish"}]}"#;
         let doc = parse_script(txt.as_bytes(), p()).unwrap();
@@ -3019,7 +3097,8 @@ mod tests {
                 key: PlayerKey::Thrust,
                 value: 1,
                 hold: 10,
-                settle: 1
+                settle: 1,
+                player: PlayerSlot::One
             })
         ));
     }
@@ -3441,7 +3520,7 @@ mod tests {
         // The player fights while it waits: weapon held down, released after.
         let fires = |value: u8| {
             script.steps().iter().position(|a| {
-                matches!(a, Action::SetPlayerKey(SetPlayerKeyStep { key: PlayerKey::Weapon, value: v }) if *v == value)
+                matches!(a, Action::SetPlayerKey(SetPlayerKeyStep { key: PlayerKey::Weapon, value: v, .. }) if *v == value)
             })
         };
         assert!(fires(1).unwrap() < loss && loss < fires(0).unwrap());

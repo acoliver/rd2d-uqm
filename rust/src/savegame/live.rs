@@ -113,11 +113,15 @@ mod profile_tests {
             "../../tests/fixtures/savegame/legacy-save.00"
         ))
         .unwrap();
+        // The flagship carries 19 Radioactive (element 6) and nothing else.
+        const CARGO: [u16; 8] = [0, 0, 0, 0, 0, 0, 19, 0];
         for (profile, year, crew) in [(&profiles[0], 2156, 17), (&profiles[1], 2158, 29)] {
             seed.summary.year_index = year;
             seed.global.clock.year_index = year;
             seed.global.current_activity = 3;
             seed.summary.sis.crew_enlisted = crew;
+            seed.summary.sis.total_element_mass = 19;
+            seed.summary.sis.element_amounts = CARGO;
             profile.slots().write(0, &seed).unwrap();
         }
         let originals = profiles
@@ -133,10 +137,20 @@ mod profile_tests {
             game.world.data.flagship.crew_enlisted += 1;
             let service = game.kernel.save_slots();
             let mut cx = Cx::new(&mut battles[index], &mut game.world, &mut game.kernel);
-            service.save(&mut cx, None, 1, c"profile capture").unwrap();
+            let preview = service.save(&mut cx, None, 1, c"profile capture").unwrap();
             let written = profiles[index].slots().read(1).unwrap();
             assert_eq!(written.summary.year_index, year);
             assert_eq!(written.summary.sis.crew_enlisted, crew + 1);
+            assert_eq!(
+                written.summary.sis.total_element_mass,
+                preview.sis.total_element_mass
+            );
+            assert_eq!(
+                written.summary.sis.element_amounts,
+                preview.sis.element_amounts
+            );
+            assert_eq!(preview.sis.total_element_mass, 19);
+            assert_eq!(preview.sis.element_amounts, CARGO);
             let bytes = std::fs::read(profiles[index].host("uqmsave.01")).unwrap();
             if let Some(expected) = &captures[index] {
                 assert_eq!(&bytes, expected);

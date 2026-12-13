@@ -191,6 +191,7 @@ impl GameThreadPacer {
 
 pub mod linked {
     use super::{sleep_for, sleep_until, PacingEnv};
+    use crate::threading::loop_timing::measure;
     use std::time::Duration;
 
     use crate::graphics::renderer::Renderer;
@@ -203,12 +204,14 @@ pub mod linked {
 
     impl PacingEnv for GameThread<'_> {
         fn process_async(&mut self) {
-            crate::host::process_async(self.renderer);
+            measure("pace.async", || crate::host::process_async(self.renderer));
         }
 
         fn pump_and_flush(&mut self) {
-            crate::graphics::events::process_events(self.renderer, self.input);
-            self.renderer.flush();
+            measure("pace.events", || {
+                crate::graphics::events::process_events(self.renderer, self.input);
+            });
+            measure("pace.flush", || self.renderer.flush_for_pacing());
         }
 
         fn now_ticks(&self) -> u32 {
@@ -220,7 +223,9 @@ pub mod linked {
         }
 
         fn sleep_ms(&mut self, ms: u32) {
-            crate::host::sleep_precise(Duration::from_millis(u64::from(ms)));
+            measure("pace.sleep", || {
+                crate::host::sleep_precise(Duration::from_millis(u64::from(ms)));
+            });
         }
 
         fn monotonic_us(&self) -> u64 {

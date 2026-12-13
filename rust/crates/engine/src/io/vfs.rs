@@ -6,7 +6,7 @@
 //! virtual path they were opened with, so a handle stays usable after the
 //! mount it came from is removed.
 
-use crate::host::{File, FileStat, FileStream, Files};
+use crate::host::{File, FileReadStage, FileStat, FileStream, Files};
 use crate::io::zip_reader::{Disk, ZipEntryReader, ZipIndex};
 use parking_lot::Mutex;
 use std::collections::BTreeSet;
@@ -446,7 +446,7 @@ impl Files for Dir {
     fn open_read(&self, path: &Path) -> io::Result<FileStream> {
         let table = self.table.snapshot();
         if self.host {
-            return table.disk.open_read(&normalize(&self.path, path));
+            return table.open_host_read(&normalize(&self.path, path));
         }
         table.open_at(
             &self.path,
@@ -617,7 +617,7 @@ impl MountTable {
                 Backing::Archive(index) => index
                     .open_entry(&suffix.to_string_lossy())
                     .map(FileStream::new),
-                Backing::Directory => self.disk.open_read(&confine(&mount.root, suffix)),
+                Backing::Directory => self.open_host_read(&confine(&mount.root, suffix)),
             };
             match opened {
                 Ok(file) => return Ok(file),
@@ -642,7 +642,11 @@ impl MountTable {
         if covered || !retained {
             return Err(last_missing.unwrap_or_else(|| io::Error::from(io::ErrorKind::NotFound)));
         }
-        self.disk.open_read(&normalize(host, path))
+        self.open_host_read(&normalize(host, path))
+    }
+
+    fn open_host_read(&self, path: &Path) -> io::Result<FileStream> {
+        FileReadStage::HostOpen.measure(|| self.disk.open_read(path))
     }
 
     fn write_path(&self, virtual_path: &Path) -> io::Result<PathBuf> {

@@ -2,6 +2,7 @@
 
 pub mod affinity;
 mod game_thread;
+pub mod loop_timing;
 pub mod pacing;
 pub use game_thread::{init_game_thread, uninit_game_thread, yield_task};
 

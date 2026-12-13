@@ -30,11 +30,27 @@ impl AutomationObserver {
                 .pkunk_rebirth
                 .observe(self.battle.frames.current(), tick);
         }
+        if self.battle_trace_enabled {
+            self.emit_battle_trace_event("tick", tick);
+        }
         self.trace_native_battle(Some(*tick), None);
     }
 
     pub(crate) fn trace_replacement_gate(&self, gate: &ReplacementGate) {
+        if self.battle_trace_enabled {
+            self.emit_battle_trace_event("replacement_gate", gate);
+        }
         self.trace_native_battle(None, Some(*gate));
+    }
+
+    fn emit_battle_trace_event(&self, kind: &str, state: &impl serde::Serialize) {
+        let evidence = serde_json::json!({
+            "kind": kind,
+            "frame": self.battle.frames.current(),
+            "elapsed_ms": self.elapsed_ms(),
+            "state": state,
+        });
+        eprintln!("UQM_BATTLE_TRACE: {evidence}");
     }
 
     fn trace_native_battle(&self, tick: Option<BattleTick>, gate: Option<ReplacementGate>) {

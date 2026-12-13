@@ -11,12 +11,14 @@ use super::font::{Font, LoadedFont};
 use super::geometry::HotSpot;
 use super::image::Image;
 use super::renderer::Renderer;
-use crate::host::{FileStream, Files};
-use crate::io::Dir;
+use crate::host::{FileReadTiming, FileStream, Files};
+use crate::io::{zip_reader::ZipReadTiming, Dir};
 use crate::resource::FileError;
+use crate::threading::loop_timing;
 use std::ffi::CStr;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::Path;
+use std::time::{Duration, Instant};
 
 /// One animation line: `file transparent colormap hotx hoty`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -133,13 +135,74 @@ fn glyph_index(name: &[u8]) -> Option<u32> {
     (index <= 65535).then_some(index)
 }
 
+#[derive(Default)]
+struct ImageTiming {
+    read: Duration,
+    decode: Duration,
+    zip: ZipReadTiming,
+    file: FileReadTiming,
+}
+
+fn accumulate<T>(elapsed: Option<&mut Duration>, work: impl FnOnce() -> T) -> T {
+    let Some(elapsed) = elapsed else {
+        return work();
+    };
+    let start = Instant::now();
+    let result = work();
+    *elapsed += start.elapsed();
+    result
+}
+
+struct CelTiming {
+    origin: Instant,
+    start: Instant,
+    image: ImageTiming,
+    install: Duration,
+}
+
+impl CelTiming {
+    fn start() -> Option<Self> {
+        Some(Self {
+            origin: loop_timing::origin()?,
+            start: Instant::now(),
+            image: ImageTiming::default(),
+            install: Duration::ZERO,
+        })
+    }
+
+    fn log(self, path: &str, images: usize) {
+        let total = self.start.elapsed();
+        if total >= loop_timing::SLOW {
+            eprintln!("UQM_CEL_TIMING: start_us={} duration_us={} image_read_us={} png_decode_us={} install_us={} images={images} zip_entries={} zip_open_index_us={} zip_inflate_validate_us={} file_open_us={} host_open_us={} file_drain_us={} path={path:?}",
+                self.start.duration_since(self.origin).as_micros(), total.as_micros(),
+                self.image.read.as_micros(), self.image.decode.as_micros(), self.install.as_micros(),
+                self.image.zip.entries, self.image.zip.open_index.as_micros(),
+                self.image.zip.inflate_validate.as_micros(), self.image.file.open.as_micros(),
+                self.image.file.host_open.as_micros(), self.image.file.drain.as_micros());
+        }
+    }
+}
+
 /// C: `TFB_DrawCanvas_LoadFromFile`: decode an image file of `files`.
-fn load_image(files: &dyn Files, name: &[u8]) -> Result<Decoded, FileError> {
+fn load_image(
+    files: &dyn Files,
+    name: &[u8],
+    mut timing: Option<&mut ImageTiming>,
+) -> Result<Decoded, FileError> {
     let path = String::from_utf8_lossy(name);
-    let bytes = files
-        .read(Path::new(path.as_ref()))
-        .map_err(|error| FileError::at(path.as_ref(), error))?;
-    png::decode(&bytes).map_err(|error| FileError::at(path.as_ref(), error))
+    let before = timing
+        .as_ref()
+        .map(|_| (ZipReadTiming::snapshot(), FileReadTiming::snapshot()));
+    let bytes = accumulate(timing.as_mut().map(|t| &mut t.read), || {
+        files.read(Path::new(path.as_ref()))
+    });
+    if let Some((timing, (zip, file))) = timing.as_mut().zip(before) {
+        timing.zip.accumulate_since(zip);
+        timing.file.accumulate_since(file);
+    }
+    let bytes = bytes.map_err(|error| FileError::at(path.as_ref(), error))?;
+    accumulate(timing.map(|t| &mut t.decode), || png::decode(&bytes))
+        .map_err(|error| FileError::at(path.as_ref(), error))
 }
 
 /// C: `get_cel_data`: load the animation `path`, whose stream is `stream`
@@ -151,6 +214,7 @@ pub(crate) fn load_cel(
     length: u32,
     path: &[u8],
 ) -> Result<LoadedDrawable, FileError> {
+    let mut timing = CelTiming::start();
     let mut position = stream.position();
     let (parent, name, prefix) = path_parts(path);
     let mut header = [0u8; 4];
@@ -192,7 +256,11 @@ pub(crate) fn load_cel(
             log::warn!("get_cel_data: invalid animation entry");
             break;
         };
-        match load_image(files.as_ref(), &[prefix, &name].concat()) {
+        match load_image(
+            files.as_ref(),
+            &[prefix, &name].concat(),
+            timing.as_mut().map(|t| &mut t.image),
+        ) {
             Ok(image) => images.push((image, ani)),
             Err(error) => {
                 log::warn!("get_cel_data: {error}");
@@ -208,22 +276,28 @@ pub(crate) fn load_cel(
         return Err(failure
             .unwrap_or_else(|| FileError::invalid(path_name.as_ref(), "animation has no images")));
     }
-    let drawable = renderer.with(|g| {
-        let drawable = g.alloc_drawable(images.len() as u16, WANT_PIXMAP);
-        for (index, (mut decoded, ani)) in images.into_iter().enumerate() {
-            decoded.apply_transparency(ani.transparent);
-            let mut image = Image::new(decoded.into_display_canvas());
-            image.colormap_index = ani.colormap;
-            let bounds = image.extent;
-            let image = g.images.insert(image);
-            let frame = g.frame_mut(FrameId::new(drawable, index as u16));
-            frame.kind = FrameKind::Rom;
-            frame.hot_spot = HotSpot::new(ani.hot_x as i16, ani.hot_y as i16);
-            frame.bounds = bounds;
-            frame.image = Some(image);
-        }
-        drawable
+    let count = images.len();
+    let drawable = accumulate(timing.as_mut().map(|t| &mut t.install), || {
+        renderer.with(|g| {
+            let drawable = g.alloc_drawable(images.len() as u16, WANT_PIXMAP);
+            for (index, (mut decoded, ani)) in images.into_iter().enumerate() {
+                decoded.apply_transparency(ani.transparent);
+                let mut image = Image::new(decoded.into_display_canvas());
+                image.colormap_index = ani.colormap;
+                let bounds = image.extent;
+                let image = g.images.insert(image);
+                let frame = g.frame_mut(FrameId::new(drawable, index as u16));
+                frame.kind = FrameKind::Rom;
+                frame.hot_spot = HotSpot::new(ani.hot_x as i16, ani.hot_y as i16);
+                frame.bounds = bounds;
+                frame.image = Some(image);
+            }
+            drawable
+        })
     });
+    if let Some(timing) = timing {
+        timing.log(path_name.as_ref(), count);
+    }
     Ok(LoadedDrawable::adopt(renderer, drawable))
 }
 
@@ -269,6 +343,7 @@ pub(crate) fn load_font(
         let decoded = match load_image(
             &content,
             directory.join(&name).as_os_str().as_encoded_bytes(),
+            None,
         ) {
             Ok(decoded) => decoded,
             Err(error) => {

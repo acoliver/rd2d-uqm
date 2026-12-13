@@ -62,6 +62,7 @@ pub mod live {
     use uqm_engine::graphics::geometry::Color;
     use uqm_engine::input_port::frames::{KEY_MENU_CANCEL, KEY_MENU_SELECT};
     use uqm_engine::sound::heart_ffi::wait_for_sound_end;
+    use uqm_engine::threading::loop_timing::measure;
     use uqm_engine::world::activity::activity_flags::{CHECK_ABORT, IN_BATTLE};
     fn by_index(
         cx: &mut uqm_engine::battle::Cx<'_>,
@@ -205,18 +206,22 @@ pub mod live {
             state.initialized = true;
             return 1;
         }
-        for p in &mut state.player {
-            if p.selecting && !p.done {
-                p.highlight
-                    .as_mut()
-                    .unwrap_or_else(|| panic!("selecting player highlight"))
-                    .process();
+        measure("melee.picker.highlight", || {
+            for p in &mut state.player {
+                if p.selecting && !p.done {
+                    p.highlight
+                        .as_mut()
+                        .unwrap_or_else(|| panic!("selecting player highlight"))
+                        .process();
+                }
             }
-        }
-        let cx = driver.context();
-        cx.kernel.input_runtime().sleep(cx, 840 / 120);
+        });
+        measure("melee.picker.pace", || {
+            let cx = driver.context();
+            cx.kernel.input_runtime().sleep(cx, 840 / 120);
+        });
         let net = state.net.unwrap_or_else(|| panic!("missing net"));
-        net.poll(driver);
+        measure("melee.picker.net_poll", || net.poll(driver));
         let mut abort =
             !net.all_connected() || driver.context().world.activity() & CHECK_ABORT != 0;
         let mut done = true;
@@ -228,19 +233,21 @@ pub mod live {
                 let context = context
                     .as_ref()
                     .unwrap_or_else(|| panic!("missing player input"));
-                if !poll_player_selection(driver, input, state, context, net) {
+                if !measure("melee.picker.selection", || {
+                    poll_player_selection(driver, input, state, context, net)
+                }) {
                     abort = true;
                     break;
                 }
                 let p = &mut state.player[player];
                 if p.done {
-                    p.highlight = None;
+                    measure("melee.picker.clear_highlight", || p.highlight = None);
                 } else {
                     done = false;
                 }
             }
         }
-        net.flush(driver);
+        measure("melee.picker.net_flush", || net.flush(driver));
         if abort {
             for p in &mut state.player {
                 if p.selecting {
@@ -631,15 +638,21 @@ pub mod live {
                 observer: observer.as_mut(),
             };
             let mut driver = Driver::battle(cx, &mut io);
-            let mut ok = net.negotiate(true, NetState::SelectShip, &mut driver);
+            let mut ok = measure("melee.picker.select_ready", || {
+                net.negotiate(true, NetState::SelectShip, &mut driver)
+            });
             input.set_default_menu_repeat(input.now().0);
-            driver.run_input(|frame| {
-                let inputs = frame.context().kernel.player_input.clone();
-                choose(frame, input, &mut state, &inputs) != 0
+            measure("melee.picker.input_loop", || {
+                driver.run_input(|frame| {
+                    let inputs = frame.context().kernel.player_input.clone();
+                    choose(frame, input, &mut state, &inputs) != 0
+                });
             });
             let mut ships = [None; 2];
             {
-                wait_for_sound_end(&driver.context().kernel.renderer, 0);
+                measure("melee.picker.sound_wait", || {
+                    wait_for_sound_end(&driver.context().kernel.renderer, 0);
+                });
                 for (player, p) in state.player.iter_mut().enumerate() {
                     if !p.selecting {
                         continue;
@@ -654,7 +667,9 @@ pub mod live {
             };
             let picked = ok;
             if picked {
-                ok = net.negotiate(true, NetState::InterBattle, &mut driver);
+                ok = measure("melee.picker.interbattle_ready", || {
+                    net.negotiate(true, NetState::InterBattle, &mut driver)
+                });
             }
             net.finish_selection(picked);
             if !ok {

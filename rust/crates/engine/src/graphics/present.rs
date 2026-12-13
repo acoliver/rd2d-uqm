@@ -7,10 +7,14 @@ use super::presentation_diagnostics::PresentationSample;
 use super::presented_frame::PresentedFrame;
 use super::renderer::Renderer;
 use super::state::{VideoMode, GFXFLAGS_FULLSCREEN};
-use crate::host::Display;
+use crate::host::{Display, TailSpriteBatch};
+use crate::threading::loop_timing::{begin_presentation_source, measure, TailCheckpoint};
 #[cfg(test)]
 #[path = "present_tests.rs"]
 mod callback_tests;
+#[path = "window_frame_marker.rs"]
+mod window_frame_marker;
+use window_frame_marker::WindowFrameMarker;
 
 /// Watches the frames the display shows (automation and replay capture).
 pub trait PresentObserver {
@@ -28,6 +32,7 @@ pub trait PresentObserver {
 pub(crate) struct Presentation {
     pub display: Box<dyn Display>,
     pub observer: Option<Box<dyn PresentObserver>>,
+    pub marker: Option<WindowFrameMarker>,
 }
 
 /// C: the `TFB_REDRAW_*` values passed to `TFB_SwapBuffers`.
@@ -39,10 +44,57 @@ pub enum Redraw {
     Yes = 3,
 }
 
+#[derive(Clone, Copy)]
+pub enum PresentationSource {
+    Direct,
+    Flush,
+    PacingFlush,
+    Commit,
+    InputLoopEntry,
+    InputLoopComplete,
+}
+
+impl PresentationSource {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Direct => "direct",
+            Self::Flush => "flush",
+            Self::PacingFlush => "pacing_flush",
+            Self::Commit => "commit",
+            Self::InputLoopEntry => "input_loop_entry",
+            Self::InputLoopComplete => "input_loop_complete",
+        }
+    }
+}
+
 impl Renderer {
     /// C: `TFB_SwapBuffers`: compose the main screen, a running transition,
     /// the fade and the system box, and show them when anything changed.
     pub fn swap_buffers(&self, redraw: Redraw) {
+        self.swap_buffers_from(redraw, PresentationSource::Direct);
+    }
+
+    pub(super) fn swap_buffers_from(&self, redraw: Redraw, source: PresentationSource) {
+        self.swap_buffers_with_tail(redraw, source, None);
+    }
+
+    pub(super) fn swap_buffers_with_tail(
+        &self,
+        redraw: Redraw,
+        source: PresentationSource,
+        sprite_tail: Option<TailSpriteBatch>,
+    ) {
+        measure("render.swap", || {
+            self.swap_buffers_inner(redraw, source, sprite_tail.as_ref())
+        });
+    }
+
+    fn swap_buffers_inner(
+        &self,
+        redraw: Redraw,
+        source: PresentationSource,
+        sprite_tail: Option<&TailSpriteBatch>,
+    ) {
         let mut observer = self.with(|g| {
             g.display
                 .as_mut()
@@ -56,23 +108,79 @@ impl Renderer {
             return;
         }
         let fade = self.fade_amount();
-        if let Some((mut presentation, committed)) = self.prepare_frame(redraw, fade) {
-            let frame = presentation
-                .display
-                .present(&committed.view(), &mut |count, samples| {
-                    observer
-                        .as_mut()
-                        .and_then(|observer| observer.capture(count, samples))
+        let prepared = measure("render.prepare", || self.prepare_frame(redraw, fade));
+        let mut tail = None;
+        if let Some((mut presentation, committed)) = prepared {
+            let frame = measure("render.display", || {
+                let mut view = committed.view();
+                let expected = presentation.marker.as_mut().map(|marker| {
+                    let (attempt, layer) = marker.next();
+                    view.layers.push(layer);
+                    attempt
                 });
+                let sprite_tail = sprite_tail.filter(|_| {
+                    observer.is_none()
+                        && expected.is_none()
+                        && view.fade == 255
+                        && view.transition == 255
+                        && matches!(
+                            view.layers.as_slice(),
+                            [crate::host::Layer::Screen {
+                                screen: 0,
+                                alpha: 255,
+                                rect: None,
+                                ..
+                            }]
+                        )
+                });
+                let mut capture = |count, samples: &[PresentationSample]| {
+                    tail = begin_presentation_source(count, source.label());
+                    if let Some(expected) = expected {
+                        assert_eq!(count, expected, "window marker and display count diverged");
+                    }
+                    let generation = measure("render.capture_observer", || {
+                        observer
+                            .as_mut()
+                            .and_then(|observer| observer.capture(count, samples))
+                    });
+                    if let Some(tail) = &mut tail {
+                        tail.mark(TailCheckpoint::CaptureDone);
+                    }
+                    generation
+                };
+                let frame = match sprite_tail {
+                    Some(batch) => presentation.display.present_with_tail_sprite_batch(
+                        &view,
+                        batch,
+                        &mut capture,
+                    ),
+                    None => presentation.display.present(&view, &mut capture),
+                };
+                if let Some(tail) = &mut tail {
+                    tail.mark(TailCheckpoint::DisplayDone);
+                }
+                frame
+            });
             self.with(|g| {
                 assert!(g.display.is_none(), "display replaced during presentation");
                 g.display = Some(presentation);
             });
+            if let Some(tail) = &mut tail {
+                tail.mark(TailCheckpoint::DisplayRestored);
+            }
             if let Some(observer) = observer.as_mut() {
-                observer.presented(self, frame);
+                measure("render.present_observer", || {
+                    observer.presented(self, frame)
+                });
+            }
+            if let Some(tail) = &mut tail {
+                tail.mark(TailCheckpoint::ObserverDone);
             }
         }
         self.restore_observer(observer);
+        if let Some(tail) = tail {
+            tail.finish();
+        }
     }
 
     fn prepare_frame(&self, redraw: Redraw, fade: i32) -> Option<(Presentation, CommittedFrame)> {
@@ -176,6 +284,7 @@ impl Renderer {
             Some(Presentation {
                 display,
                 observer: options.observer,
+                marker: WindowFrameMarker::enabled(),
             }),
         );
         Ok(())
@@ -311,6 +420,7 @@ mod tests {
             Some(Presentation {
                 display: Box::new(Recorder(shown.clone())),
                 observer: None,
+                marker: None,
             }),
         );
         renderer.swap_buffers(Redraw::No);
@@ -340,6 +450,7 @@ mod tests {
             Some(Presentation {
                 display: Box::new(Recorder(shown.clone())),
                 observer: None,
+                marker: None,
             }),
         );
         let display = LoadedDrawable::display(&renderer, 0);

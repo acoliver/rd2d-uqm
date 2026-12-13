@@ -1,0 +1,309 @@
+use super::{Renderer, game_screen::ViewMisses, readback::Capture};
+mod accumulation;
+pub(super) mod advanced;
+#[cfg(all(test, feature = "test-support"))]
+mod paired_pending;
+#[cfg(all(test, feature = "test-support"))]
+pub(crate) use paired_pending::ExpectedPending;
+mod products;
+use crate::retained::CaptureCompletion;
+#[cfg(feature = "test-support")]
+use crate::{DisplayDiagnostic, DisplayDiagnosticError, DisplayDiagnosticSignature};
+use crate::{RetainedCaptureProducts, RetainedHost, ViewerError};
+#[cfg(all(test, feature = "test-support", target_os = "linux"))]
+pub(super) use products::DisplayRoute;
+pub(super) use products::Products;
+use worldrunner_render_gpu::flight::CompletionTicket;
+
+struct Pending {
+    id: u64,
+    generation: u64,
+    completion: CaptureCompletion,
+    ticket: CompletionTicket,
+    image: Products,
+    #[cfg(feature = "test-support")]
+    display_points: Option<[[u32; 2]; 2]>,
+}
+
+impl Pending {
+    fn deliver(&self, host: &mut RetainedHost, products: RetainedCaptureProducts) {
+        if !host.captures.accepts_result(self.id) {
+            // Cancellation delivery must not publish a second result.
+            return;
+        }
+        if host.captures.recipes.contains_key(&self.id) {
+            host.captures
+                .complete_recipe(self.id, &self.completion, products);
+            return;
+        }
+        let image = products.srgb8.expect("plain capture");
+        #[cfg(feature = "test-support")]
+        if let Some(display) = &self.image.display {
+            display.observe_delivery(&self.ticket);
+        }
+        #[cfg(feature = "test-support")]
+        let display_diagnostic = self.display_points.map(|points| {
+            let result = self
+                .image
+                .display
+                .as_ref()
+                .expect("plain capture")
+                .srgb8_extent()
+                .ok_or(DisplayDiagnosticError::UnsupportedFormat)
+                .and_then(|extent| DisplayDiagnosticSignature::sample(extent, points, &image));
+            DisplayDiagnostic::new(
+                self.id,
+                self.generation,
+                self.completion.frame,
+                &self.ticket,
+                result,
+            )
+        });
+        host.captures.complete(
+            self.id,
+            self.generation,
+            &self.completion,
+            image,
+            #[cfg(feature = "test-support")]
+            display_diagnostic,
+        );
+    }
+}
+
+/// A retained capture the next frame takes, and the terrain its view still lacks.
+#[derive(Default)]
+pub(super) struct HostCapture {
+    pub(super) request: Option<(u64, Products)>,
+    pub(super) misses: ViewMisses,
+}
+
+impl Renderer {
+    pub(super) fn prepare_host_capture(
+        &mut self,
+        host: Option<&mut RetainedHost>,
+        view: &worldrunner_render_scene::SceneView,
+        output: &wgpu::Texture,
+    ) -> Result<HostCapture, ViewerError> {
+        let Some(host) = host else {
+            return Ok(HostCapture::default());
+        };
+        let readiness = self.retained_pages_ready(host, view)?;
+        let request = self.streaming.captures.prepare(
+            self.context.device(),
+            host,
+            output,
+            &self.presentation.scheduler,
+            readiness.pages_ready,
+        )?;
+        if let Some((id, _)) = &request {
+            self.reject_stale_attachments(host, *id)?;
+        }
+        Ok(HostCapture {
+            request,
+            misses: readiness.misses,
+        })
+    }
+}
+
+#[derive(Default)]
+pub(super) struct Captures {
+    pending: Vec<Pending>,
+    spare: Vec<Capture>,
+    frame: u64,
+    pub(super) active: Option<advanced::Active>,
+}
+impl Captures {
+    pub(super) fn next_frame(&self) -> u64 {
+        self.frame
+    }
+    pub(super) fn advance_frame(&mut self) {
+        self.frame = self
+            .frame
+            .checked_add(1)
+            .expect("render frame identity overflow");
+    }
+    pub(super) fn is_pending(&self) -> bool {
+        !self.pending.is_empty() || self.active.is_some()
+    }
+
+    #[cfg(all(test, feature = "test-support", target_os = "linux"))]
+    pub(super) fn startup_untouched(&self) -> bool {
+        self.pending.is_empty() && self.spare.is_empty() && self.frame == 0 && self.active.is_none()
+    }
+
+    pub(super) fn prepare(
+        &mut self,
+        device: &wgpu::Device,
+        host: &mut RetainedHost,
+        texture: &wgpu::Texture,
+        scheduler: &worldrunner_render_scene::compositor::ConfiguredFrameRenderer,
+        pages_ready: bool,
+    ) -> Result<Option<(u64, Products)>, ViewerError> {
+        if self.pending.len() == 3 {
+            return Ok(None);
+        }
+        let Some(&(id, _, _)) = host.captures.waiting.iter().find(|r| {
+            host.capture_ready(r, pages_ready)
+                && !host
+                    .captures
+                    .recipes
+                    .get(&r.0)
+                    .is_some_and(crate::RetainedCaptureRecipe::accumulated)
+        }) else {
+            return Ok(None);
+        };
+        let scene = scheduler.targets().texture();
+        let pool = host.capture_pool_bytes();
+        host.captures
+            .resize_reservation(
+                id,
+                [
+                    texture.width().max(scene.width()),
+                    texture.height().max(scene.height()),
+                ],
+                pool,
+            )
+            .map_err(|error| ViewerError::Driver(error.to_string()))?;
+        let outputs = host
+            .captures
+            .recipes
+            .get(&id)
+            .map_or(&[crate::CaptureOutput::Srgb8][..], |recipe| {
+                recipe.outputs()
+            });
+        let mut image = Products::new(device, texture, scene, outputs, self.spare.pop())?;
+        image.features(device, scheduler, outputs)?;
+        Ok(Some((id, image)))
+    }
+
+    pub(super) fn submitted(
+        &mut self,
+        host: &mut RetainedHost,
+        image: Option<(u64, Products)>,
+        ticket: CompletionTicket,
+        completion: &CaptureCompletion,
+    ) -> Result<(), ViewerError> {
+        self.advance_frame();
+        if let Some((id, mut image)) = image {
+            let index = host
+                .captures
+                .waiting
+                .iter()
+                .position(|r| r.0 == id)
+                .expect("capture request");
+            let (_, generation, _) = host
+                .captures
+                .waiting
+                .remove(index)
+                .expect("capture request");
+            #[cfg(feature = "test-support")]
+            let display_points = host.captures.take_display_diagnostic(id);
+            image.begin()?;
+            self.pending.push(Pending {
+                id,
+                generation,
+                completion: *completion,
+                ticket,
+                image,
+                #[cfg(feature = "test-support")]
+                display_points,
+            });
+        }
+        Ok(())
+    }
+
+    pub(super) fn collect(&mut self, host: &mut RetainedHost) -> Result<(), ViewerError> {
+        if host.captures.waiting.is_empty() && self.active.is_some() {
+            self.active = None;
+            return Ok(());
+        }
+        if let Some(active) = &mut self.active
+            && active.collect(host)?
+        {
+            self.active
+                .take()
+                .expect("completed accumulation")
+                .finish(host);
+        }
+        let mut index = 0;
+        while index < self.pending.len() {
+            let pending = &mut self.pending[index];
+            if pending.ticket.is_complete()
+                && let Some(image) = pending.image.try_read()?
+            {
+                let pending = self.pending.remove(index);
+                pending.deliver(host, image);
+                // The map and GPU ticket have both finished before slot reuse.
+                if self.spare.len() < 3
+                    && let Some(display) = pending.image.display
+                {
+                    self.spare.push(display);
+                }
+            } else {
+                index += 1;
+            }
+        }
+        Ok(())
+    }
+}
+
+pub(super) struct Encoding<'a> {
+    pub(super) device: &'a wgpu::Device,
+    pub(super) resident: &'a super::Resident,
+    pub(super) presentation: &'a crate::presentation::Presentation,
+}
+
+impl Encoding<'_> {
+    pub(super) fn encode(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        output: &wgpu::TextureView,
+        retained: Option<&mut Products>,
+        fitted: bool,
+    ) -> Result<(), ViewerError> {
+        if let Some(retained) = retained {
+            if !fitted {
+                retained.replay(
+                    self.device,
+                    encoder,
+                    self.resident,
+                    &self.presentation.scheduler,
+                )?;
+            }
+            retained.encode(
+                encoder,
+                output.texture(),
+                self.presentation.scheduler.targets().texture(),
+            )?;
+        }
+        Ok(())
+    }
+}
+
+impl Renderer {
+    pub(crate) fn drain(&self) -> Result<(), ViewerError> {
+        self.context
+            .device()
+            .poll(wgpu::PollType::Wait {
+                submission_index: None,
+                timeout: Some(std::time::Duration::from_secs(30)),
+            })
+            .map_err(|error| ViewerError::Gpu(error.to_string()))?;
+        self.check_errors()
+    }
+}
+
+#[cfg(test)]
+mod tests;
+
+#[cfg(test)]
+mod feature_tests;
+
+#[cfg(test)]
+mod specular_tests;
+
+#[cfg(test)]
+mod lighting_term_tests;
+
+#[cfg(test)]
+mod screen_tests;

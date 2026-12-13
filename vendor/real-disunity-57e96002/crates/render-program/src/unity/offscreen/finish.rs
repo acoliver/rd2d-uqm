@@ -1,0 +1,439 @@
+//! Turning planned steps into typed operations once the constants buffers exist: creating the
+//! bind groups and the checked draws.
+
+use std::collections::HashMap;
+
+use worldrunner_render_post::contracts::{
+    AccessMode, AllocationKey, BufferBinding, BufferBindingKind, BufferUse, BufferUseKind,
+    CheckedBindings, CheckedDraw, ContractError, FullscreenVertices, RasterPass, TypedOperation,
+    TypedWork, VertexStream,
+};
+
+use crate::draw::VertexInput;
+use crate::packet::{PipelineRequest, TargetSignature, VertexLayout, with_pipeline_descriptor};
+use crate::primitive::Primitive;
+use crate::program::GraphicsProgram;
+use crate::runtime::ProgramRuntime;
+use crate::state::{ColorState, RenderState};
+
+use super::blit_steps::BlitStep;
+use super::error::OffscreenError;
+use super::plan::DrawPlan;
+use super::resample::ResampleStep;
+use super::steps::{BufferReads, CameraDraw, Step, push_buffer_use};
+use super::tracker::Tracker;
+
+/// The state turning steps into operations needs, borrowed from the offscreen state.
+pub(super) struct Finish<'a> {
+    pub(super) runtime: &'a mut ProgramRuntime,
+    pub(super) tracker: &'a mut Tracker,
+    pub(super) draws: &'a mut HashMap<blake3::Hash, CheckedDraw>,
+    /// The constants buffers in the registry, one for each chunk of the frame's constants.
+    pub(super) constants: Vec<AllocationKey>,
+}
+
+impl Finish<'_> {
+    pub(super) fn operations(
+        &mut self,
+        steps: Vec<Step>,
+    ) -> Result<Vec<TypedOperation>, OffscreenError> {
+        steps
+            .into_iter()
+            .map(|step| match step {
+                Step::Ready(operation) => Ok(operation),
+                Step::Camera { id, pass, draws } => self.camera(id, pass, &draws),
+                Step::Blit(blit) => self.blit(blit),
+                Step::Resample(resample) => self.resample(&resample),
+            })
+            .collect()
+    }
+
+    fn camera(
+        &mut self,
+        id: worldrunner_render_post::contracts::RasterId,
+        pass: RasterPass,
+        draws: &[CameraDraw],
+    ) -> Result<TypedOperation, OffscreenError> {
+        let mut reads = BufferReads::default();
+        let mut checked = Vec::new();
+        for draw in draws {
+            let (bindings, uses) = self.bind(&draw.plan)?;
+            checked.push(self.checked_draw(draw, bindings)?);
+            for usage in uses
+                .iter()
+                .chain(&draw.vertices.uses)
+                .chain(&draw.index_use)
+            {
+                reads.add(usage);
+            }
+        }
+        let mut operation = TypedOperation::new(
+            id,
+            TypedWork::Draws {
+                pass,
+                draws: checked,
+            },
+        );
+        operation.buffers = reads.finish(self.tracker)?;
+        Ok(operation)
+    }
+
+    /// The bind group of each descriptor set of the plan's program, and the reads they make of
+    /// the constants buffers and of the structured buffers.
+    fn bind(
+        &mut self,
+        plan: &DrawPlan,
+    ) -> Result<(Vec<CheckedBindings>, Vec<BufferUse>), OffscreenError> {
+        let slots = plan.entry.program.layout().slots();
+        let sets = slots.iter().map(|slot| slot.set + 1).max().unwrap_or(0);
+        let device = self.runtime.device().clone();
+        let mut groups = Vec::new();
+        let mut uses = Vec::new();
+        for set in 0..sets {
+            let textures: Vec<_> = plan
+                .textures
+                .iter()
+                .filter(|(s, _)| *s == set)
+                .map(|(_, binding)| binding.clone())
+                .collect();
+            let samplers: Vec<_> = plan
+                .samplers
+                .iter()
+                .filter(|(s, _)| *s == set)
+                .map(|(_, binding)| binding.clone())
+                .collect();
+            let mut buffers = Vec::new();
+            for constant in plan.constants.iter().filter(|c| c.set == set) {
+                let key = *self
+                    .constants
+                    .get(constant.chunk)
+                    .ok_or(ContractError::Pipeline)?;
+                let view = self.tracker.buffer_view(
+                    key,
+                    constant.offset..constant.offset + constant.len,
+                    1,
+                )?;
+                uses.push(BufferUse::read(view.clone(), BufferUseKind::Uniform));
+                buffers.push(BufferBinding {
+                    binding: constant.binding,
+                    visibility: constant.visibility,
+                    view,
+                    kind: BufferBindingKind::Uniform,
+                    dynamic_offset: None,
+                });
+            }
+            for storage in plan.storage.iter().filter(|s| s.set == set) {
+                uses.push(BufferUse::read(
+                    storage.view.clone(),
+                    BufferUseKind::Storage,
+                ));
+                buffers.push(BufferBinding {
+                    binding: storage.binding,
+                    visibility: storage.visibility,
+                    view: storage.view.clone(),
+                    kind: BufferBindingKind::Storage(AccessMode::Read),
+                    dynamic_offset: None,
+                });
+            }
+            let registry = &self.tracker.registry;
+            let built = self.runtime.guarded(|| {
+                CheckedBindings::build_with_resources(
+                    &device, registry, &textures, &buffers, &samplers,
+                )
+            })?;
+            groups.push(built?);
+        }
+        Ok((groups, uses))
+    }
+
+    /// A draw of the camera's program: a rebinding of the pipeline an earlier draw made when its
+    /// layouts agree, else a new pipeline.
+    ///
+    /// The draw's stencil reference is its own: pipelines are keyed without it, and the draw sets
+    /// it on the pass before it draws, so draws of one pipeline may each write another value.
+    fn checked_draw(
+        &mut self,
+        draw: &CameraDraw,
+        bindings: Vec<CheckedBindings>,
+    ) -> Result<CheckedDraw, OffscreenError> {
+        let program = &draw.plan.entry.program;
+        let mut state = draw
+            .plan
+            .state
+            .neutral_with_stencil(draw.front_face, draw.signature.has_stencil());
+        if draw.raster.coverage_alpha {
+            coverage_alpha(&mut state);
+        }
+        if draw.topology.is_triangles() {
+            // A depth bias is drawn for triangles only, and the pass's own state has none.
+            if let Some(depth) = state.depth.as_mut() {
+                depth.bias = draw.raster.bias;
+            }
+        }
+        let reference = state.stencil.as_ref().map(|stencil| stencil.reference);
+        if let Some(stencil) = state.stencil.as_mut() {
+            stencil.reference = 0;
+        }
+        let layouts = vertex_layouts(&draw.vertices.inputs);
+        let colors = draw_colors(draw.signature, &state, &draw.plan.entry.color_outputs)?;
+        let request = PipelineRequest {
+            program,
+            state: &state,
+            layouts: &layouts,
+            signature: draw.signature,
+            colors: &colors,
+            // Only a procedural draw names a topology other than a list, and it reads no indices.
+            primitive: Primitive::new(draw.topology, None),
+        };
+        request.check_color_outputs()?;
+        let key = request.key();
+        let checked = self.pipeline_draw(&request, key, draw, bindings)?;
+        let checked = match reference {
+            Some(reference) => checked.with_stencil_reference(reference),
+            None => checked,
+        };
+        let checked = match draw.raster.viewport {
+            Some(rect) => checked.with_viewport(rect),
+            None => checked,
+        };
+        Ok(match draw.raster.scissor {
+            Some(rect) => checked.with_scissor(rect),
+            None => checked,
+        })
+    }
+
+    /// The draw of `request`, from the pipeline of `key` if an earlier draw made it.
+    fn pipeline_draw(
+        &mut self,
+        request: &PipelineRequest<'_>,
+        key: blake3::Hash,
+        draw: &CameraDraw,
+        bindings: Vec<CheckedBindings>,
+    ) -> Result<CheckedDraw, OffscreenError> {
+        let program = request.program;
+        if let Some(prototype) = self.draws.get(&key) {
+            match prototype.rebind(bindings.clone(), draw.geometry.clone()) {
+                Ok(rebound) => return Ok(rebound),
+                Err(ContractError::Pipeline) => {}
+                Err(error) => return Err(error.into()),
+            }
+        }
+        let modules = self.runtime.program_modules(program)?;
+        let device = self.runtime.device().clone();
+        let created =
+            with_pipeline_descriptor(request, &modules, &program.gpu.pipeline, |descriptor| {
+                self.runtime.guarded(|| {
+                    CheckedDraw::with_geometry(&device, descriptor, bindings, draw.geometry.clone())
+                })
+            })??;
+        self.draws.insert(key, created.clone());
+        Ok(created)
+    }
+
+    /// The pipeline of a blit, whose layout is made of the bind groups the blit binds.
+    fn blit_pipeline(
+        &mut self,
+        blit: &BlitStep,
+        bindings: &[CheckedBindings],
+    ) -> Result<wgpu::RenderPipeline, OffscreenError> {
+        let color = blit.colors[0]
+            .as_ref()
+            .map_or(wgpu::TextureFormat::Rgba8Unorm, |c| c.view.format());
+        let state = blit.plan.state.neutral(wgpu::FrontFace::Ccw);
+        self.fullscreen_pipeline(
+            &blit.plan.entry.program,
+            (&state, color),
+            &blit.vertices.inputs,
+            bindings,
+        )
+    }
+
+    /// The pipeline of a program drawn over a color target of `color` format, with a layout made
+    /// of the bind groups it binds.
+    fn fullscreen_pipeline(
+        &mut self,
+        program: &GraphicsProgram,
+        (state, color): (&RenderState, wgpu::TextureFormat),
+        vertex_inputs: &[VertexInput],
+        bindings: &[CheckedBindings],
+    ) -> Result<wgpu::RenderPipeline, OffscreenError> {
+        let device = self.runtime.device().clone();
+        let layouts: Vec<_> = bindings.iter().map(|group| Some(group.layout())).collect();
+        let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            bind_group_layouts: &layouts,
+            ..Default::default()
+        });
+        let signature = TargetSignature::new(&[color], None, 1)?;
+        let layouts = vertex_layouts(vertex_inputs);
+        let colors = colors_of(signature, state)?;
+        let request = PipelineRequest {
+            program,
+            state,
+            layouts: &layouts,
+            signature,
+            colors: &colors,
+            primitive: Primitive::TRIANGLE_LIST,
+        };
+        request.check_color_outputs()?;
+        let modules = self.runtime.program_modules(program)?;
+        Ok(with_pipeline_descriptor(
+            &request,
+            &modules,
+            &layout,
+            |descriptor| {
+                self.runtime
+                    .guarded(|| device.create_render_pipeline(descriptor))
+            },
+        )?)
+    }
+
+    /// The draw of a resample: the source bound as a texture and a sampler, three vertices from
+    /// the shader and no buffers.
+    fn resample(&mut self, step: &ResampleStep) -> Result<TypedOperation, OffscreenError> {
+        let device = self.runtime.device().clone();
+        let registry = &self.tracker.registry;
+        let built = self.runtime.guarded(|| {
+            CheckedBindings::build_with_resources(
+                &device,
+                registry,
+                std::slice::from_ref(&step.texture),
+                &[],
+                std::slice::from_ref(&step.sampler),
+            )
+        })?;
+        let bindings = vec![built?];
+        let state = RenderState::fullscreen();
+        let color = step.color.view.format();
+        let pipeline = self.fullscreen_pipeline(&step.program, (&state, color), &[], &bindings)?;
+        let pass = RasterPass {
+            id: step.id,
+            colors: vec![Some(step.color.clone())],
+            depth: None,
+            uses: step.uses.clone(),
+            bindings,
+        };
+        Ok(TypedOperation::new(
+            step.id,
+            TypedWork::Fullscreen {
+                pass,
+                pipeline,
+                vertices: None,
+            },
+        ))
+    }
+
+    fn blit(&mut self, blit: BlitStep) -> Result<TypedOperation, OffscreenError> {
+        let (bindings, mut buffers) = self.bind(&blit.plan)?;
+        let pipeline = self.blit_pipeline(&blit, &bindings)?;
+        let streams = blit
+            .vertices
+            .views
+            .iter()
+            .zip(&blit.vertices.inputs)
+            .map(|(view, input)| VertexStream {
+                view: view.clone(),
+                stride: input.stride,
+                extent: input.attributes[0].format.size(),
+            })
+            .collect();
+        for usage in &blit.vertices.uses {
+            push_buffer_use(&mut buffers, usage.clone());
+        }
+        let pass = RasterPass {
+            id: blit.id,
+            colors: blit.colors,
+            depth: None,
+            uses: blit.plan.texture_uses.clone(),
+            bindings,
+        };
+        let mut operation = TypedOperation::new(
+            blit.id,
+            TypedWork::Fullscreen {
+                pass,
+                pipeline,
+                vertices: Some(FullscreenVertices {
+                    streams,
+                    count: blit.count,
+                }),
+            },
+        );
+        operation.buffers = buffers;
+        Ok(operation)
+    }
+}
+
+/// How the pipeline reads each vertex buffer of a draw.
+fn vertex_layouts(inputs: &[VertexInput]) -> Vec<VertexLayout<'_>> {
+    inputs
+        .iter()
+        .map(|input| VertexLayout {
+            stride: input.stride,
+            step: input.step,
+            attributes: &input.attributes,
+        })
+        .collect()
+}
+
+/// The colour state of each colour attachment of `signature`: one for a colour pass, none for a
+/// depth-only pass. The state may name stencil, which the pipeline checks against the pass.
+fn colors_of(
+    signature: TargetSignature,
+    state: &RenderState,
+) -> Result<Vec<ColorState>, OffscreenError> {
+    if signature.color().is_none() {
+        return Ok(Vec::new());
+    }
+    Ok(state.check_targets(1, signature.samples())?)
+}
+
+/// The colour state of each colour attachment of a draw whose fragment stage writes the colour
+/// locations `outputs`: the pass's state for an attachment the stage writes, and an empty write
+/// mask for one it does not. wgpu builds a pipeline whose written target has no fragment output at
+/// its location and the attachment then gets undefined values, while an empty mask leaves it as it
+/// was, which is what Unity does with a render target a shader has no output for. An output with
+/// no attachment is dropped by wgpu. `PipelineRequest::check_color_outputs` holds the result to
+/// that rule. The state may name stencil, which the pipeline checks against the pass.
+fn draw_colors(
+    signature: TargetSignature,
+    state: &RenderState,
+    outputs: &[u32],
+) -> Result<Vec<ColorState>, OffscreenError> {
+    let Some(written) = colors_of(signature, state)?.first().copied() else {
+        return Ok(Vec::new());
+    };
+    let unwritten = ColorState {
+        blend: None,
+        write_mask: wgpu::ColorWrites::empty(),
+    };
+    Ok((0..)
+        .zip(signature.colors())
+        .map(|(location, _)| {
+            if outputs.contains(&location) {
+                written
+            } else {
+                unwritten
+            }
+        })
+        .collect())
+}
+
+/// Makes the alpha channel of a source alpha blend the coverage of what is drawn: where the pass
+/// blends the colour by the source alpha and its complement, the alpha channel blends by one and
+/// the complement. Any other blend keeps its alpha.
+fn coverage_alpha(state: &mut RenderState) {
+    for color in state.colors.iter_mut().flatten() {
+        let Some(blend) = color.blend.as_mut() else {
+            continue;
+        };
+        let over = blend.color.operation == wgpu::BlendOperation::Add
+            && blend.color.src_factor == wgpu::BlendFactor::SrcAlpha
+            && blend.color.dst_factor == wgpu::BlendFactor::OneMinusSrcAlpha;
+        if over {
+            blend.alpha = wgpu::BlendComponent {
+                src_factor: wgpu::BlendFactor::One,
+                dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha,
+                operation: wgpu::BlendOperation::Add,
+            };
+        }
+    }
+}

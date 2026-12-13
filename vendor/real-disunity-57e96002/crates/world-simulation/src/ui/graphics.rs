@@ -1,0 +1,225 @@
+//! The quads of the meshes canvas renderers submit, ready for the presentation.
+//! Corners are in the same space as a text glyph's: screen pixels on a screen-space canvas,
+//! native world points otherwise.
+use crate::presentation::SpriteLighting;
+use crate::presentation::extraction::{
+    SpriteQuad, WorldRenderPlan, camera_admits, selected_camera, ui_corners,
+};
+use crate::ui::clip::{CanvasClip, Clipped};
+use crate::ui::group::{effective_alpha, groups_by_object};
+use crate::ui::{CanvasRenderer, RectLayout, UiLayout, UiMaterial, UiTexture};
+use crate::{ComponentDesc, ObjectHandle, World, WorldError};
+use std::collections::BTreeMap;
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct UiGraphicQuad {
+    pub corners: [[f32; 3]; 4],
+    /// As `SpriteQuad::uv_rect`.
+    pub uv_rect: [f32; 4],
+    /// The renderer's colour times the quad's vertex colour times the inherited alpha.
+    pub color: [f32; 4],
+    /// The extra texture coordinates of each corner, in the order of `corners`.
+    pub extra_uv: [super::UiExtraUv; 4],
+}
+
+/// What one canvas renderer draws.
+#[derive(Clone, Debug, PartialEq)]
+pub struct UiGraphic {
+    pub object: ObjectHandle,
+    pub canvas: ObjectHandle,
+    pub overlay: bool,
+    pub sorting_layer: i32,
+    pub sorting_order: i32,
+    /// The texture the quads sample, or none for plain colour. A `Target` is kept when the world
+    /// no longer holds it; the player decides what a missing render texture draws.
+    pub texture: Option<UiTexture>,
+    /// The game's own material of the renderer, or none when the engine draws the graphic with its
+    /// own look: no material, a destroyed one, or one whose shader has no source or is the
+    /// engine's UI shader.
+    pub material: Option<UiMaterial>,
+    pub quads: Vec<UiGraphicQuad>,
+    /// Unpaired triangle-list vertices in the same drawn space as quads.
+    pub triangles: Vec<[super::UiVertex; 3]>,
+}
+
+/// The graphics of every canvas renderer that is drawn, in hierarchy order: depth first, siblings
+/// in the order the world lists them, roots in object order. A renderer is drawn when its object
+/// has a rectangle in `layout` (so it is active under an enabled canvas), it is not culled, it
+/// has a mesh, and the alpha it inherits is above zero.
+pub fn extract_graphics(world: &World, layout: &UiLayout) -> Result<Vec<UiGraphic>, WorldError> {
+    let groups = groups_by_object(world.published_components());
+    let camera = selected_camera(world, world.published_components())?.map(|(_, camera)| camera);
+    let rects: BTreeMap<ObjectHandle, &RectLayout> =
+        layout.rects.iter().map(|r| (r.object, r)).collect();
+    let order = hierarchy_order(world)?;
+    let roots = root_canvases(world)?;
+    let mut found = Vec::new();
+    for component in world.published_components() {
+        let ComponentDesc::CanvasRenderer(renderer) = &component.desc else {
+            continue;
+        };
+        let Some(rect) = rects.get(&component.object) else {
+            continue;
+        };
+        let alpha = renderer.alpha * effective_alpha(world, &groups, component.object)?;
+        let overlay = rect.on_screen();
+        if renderer.flags.cull
+            || alpha <= 0.
+            || (!overlay && !camera_admits(world, camera, component.object)?)
+        {
+            continue;
+        }
+        let clip = renderer.clip_rect.and_then(|clip| {
+            let root = rects.get(roots.get(&rect.canvas)?)?;
+            CanvasClip::new(clip, root.local_to_world)
+        });
+        let material = UiMaterial::of(world, renderer.world_material);
+        if let Some(graphic) = graphic(renderer, rect, (overlay, alpha, clip), material) {
+            let at = order.get(&component.object).copied().unwrap_or(usize::MAX);
+            found.push((at, graphic));
+        }
+    }
+    found.sort_by_key(|(at, _)| *at);
+    Ok(found.into_iter().map(|(_, graphic)| graphic).collect())
+}
+
+fn graphic(
+    renderer: &CanvasRenderer,
+    rect: &RectLayout,
+    (overlay, alpha, clip): (bool, f32, Option<CanvasClip>),
+    material: Option<UiMaterial>,
+) -> Option<UiGraphic> {
+    let found = renderer.geometry.as_ref()?.quads();
+    let tint = [
+        renderer.color[0],
+        renderer.color[1],
+        renderer.color[2],
+        renderer.color[3] * alpha,
+    ];
+    let quads = found
+        .quads
+        .iter()
+        .filter_map(|quad| {
+            let world = quad
+                .positions
+                .map(|p| rect.local_to_world.transform_point3(glam::Vec3::from(p)));
+            let (world, uv_rect, extra_uv) = match clip.map_or(Clipped::Whole, |c| {
+                c.clip(world, quad.uv_rect, quad.extra_uv)
+            }) {
+                Clipped::Whole => (world, quad.uv_rect, quad.extra_uv),
+                Clipped::Outside => return None,
+                Clipped::Cut(world, uv_rect, extra_uv) => (world, uv_rect, extra_uv),
+            };
+            Some(UiGraphicQuad {
+                corners: world.map(|p| rect.drawn_world_point(p).to_array()),
+                uv_rect,
+                color: std::array::from_fn(|i| tint[i] * quad.color[i]),
+                extra_uv,
+            })
+        })
+        .collect();
+    Some(UiGraphic {
+        object: rect.object,
+        canvas: rect.canvas,
+        overlay,
+        sorting_layer: rect.sorting_layer,
+        sorting_order: rect.sorting_order,
+        texture: renderer.graphic_texture,
+        material,
+        quads,
+        triangles: found
+            .triangles
+            .into_iter()
+            .map(|vertices| {
+                vertices.map(|mut v| {
+                    v.position = rect.drawn_point(glam::Vec3::from(v.position)).to_array();
+                    v.color = std::array::from_fn(|i| tint[i] * v.color[i]);
+                    v
+                })
+            })
+            .collect(),
+    })
+}
+
+/// The topmost canvas above (or at) each canvas object: the canvas whose space clip rectangles
+/// are measured in.
+pub(super) fn root_canvases(
+    world: &World,
+) -> Result<BTreeMap<ObjectHandle, ObjectHandle>, WorldError> {
+    let canvases: Vec<ObjectHandle> = world
+        .published_components()
+        .filter(|c| matches!(c.desc, ComponentDesc::Canvas(_)))
+        .map(|c| c.object)
+        .collect();
+    let mut roots = BTreeMap::new();
+    for &canvas in &canvases {
+        let mut root = canvas;
+        let mut current = world.parent(canvas)?;
+        while let Some(node) = current {
+            if canvases.contains(&node) {
+                root = node;
+            }
+            current = world.parent(node)?;
+        }
+        roots.insert(canvas, root);
+    }
+    Ok(roots)
+}
+
+/// Each object's place in a depth-first walk of the hierarchy.
+fn hierarchy_order(world: &World) -> Result<BTreeMap<ObjectHandle, usize>, WorldError> {
+    let mut order = BTreeMap::new();
+    for object in world.published_objects() {
+        if world.parent(object)?.is_some() {
+            continue;
+        }
+        for node in world.subtree(object)? {
+            order.insert(node, order.len());
+        }
+    }
+    Ok(order)
+}
+
+/// Adds the quads of `graphics` to the frame, in the order given. The frame sorts its quads
+/// stably by overlay, layer and order, so quads with equal keys keep the hierarchy order
+/// `extract_graphics` returns. Call it before `append_ui_from` to draw the quads under the
+/// engine's own text of the same sorting key.
+pub fn append_graphics(
+    plan: &mut WorldRenderPlan,
+    graphics: Vec<UiGraphic>,
+) -> Result<(), worldrunner_camera::ViewError> {
+    // A game's material has no path that draws it yet, and the plain quad would show it as white.
+    for mut graphic in graphics.into_iter().filter(|g| g.material.is_none()) {
+        let texture = match graphic.texture {
+            None => None,
+            Some(UiTexture::Image(id)) => Some(id),
+            // Sprite quads sample stored images; a render texture reaches the screen through the
+            // overlay draw list only.
+            Some(UiTexture::Coverage(_) | UiTexture::Target(_)) => continue,
+        };
+        for triangle in &graphic.triangles {
+            let [a, b, c] = *triangle;
+            graphic.quads.push(UiGraphicQuad {
+                corners: [a.position, b.position, c.position, c.position],
+                uv_rect: [a.uv[0], 1. - c.uv[1], c.uv[0], 1. - a.uv[1]],
+                color: a.color,
+                extra_uv: [a.extra_uv, b.extra_uv, c.extra_uv, c.extra_uv],
+            });
+        }
+        for quad in graphic.quads {
+            plan.quads.push(SpriteQuad {
+                lighting: SpriteLighting::Unlit,
+                overlay: graphic.overlay,
+                corners: ui_corners(plan.camera.as_ref(), quad.corners, graphic.overlay)?,
+                uv_rect: quad.uv_rect,
+                color: quad.color,
+                texture,
+                sorting_layer: graphic.sorting_layer,
+                sorting_order: graphic.sorting_order,
+            });
+        }
+    }
+    plan.quads
+        .sort_by_key(|q| (q.overlay, q.sorting_layer, q.sorting_order));
+    Ok(())
+}

@@ -83,6 +83,7 @@ pub(crate) mod engine {
     use uqm_content::ships::native::normalize_facing;
     use uqm_engine::battle::input::NUM_PLAYERS;
     use uqm_engine::battle::{Cx, ElementId, ShipId};
+    use uqm_engine::threading::loop_timing::measure;
 
     pub use uqm_engine::battle::hooks::animation_preprocess;
 
@@ -202,6 +203,16 @@ pub(crate) mod engine {
                 }
                 if !played {
                     cx.process_ship_sound(ship, 0, e);
+                } else if cx.desc(ship).stats.characteristics.weapon_energy_cost == 0 {
+                    // Free primaries have no energy debit to prove that a weapon was linked.
+                    log::debug!(
+                        target: "uqm_melee_primary",
+                        "UQM_PRIMARY_LINKED: {} {} {} {}",
+                        ship.side(),
+                        ship.slot(),
+                        ship.generation(),
+                        cx.ship(ship).species_id,
+                    );
                 }
             }
             cx.ship_state_mut(ship).weapon_counter =
@@ -234,10 +245,16 @@ pub(crate) mod engine {
     }
 
     pub fn spawn_ship(cx: &mut Cx<'_>, ship: ShipId) -> bool {
-        let Some(descriptor) = load_battle_descriptor(cx, ship) else {
+        let Some(descriptor) = measure("battle.spawn_descriptor", || {
+            load_battle_descriptor(cx, ship)
+        }) else {
             return false;
         };
         cx.attach_descriptor(ship, descriptor);
+        measure("battle.spawn_placement", || place_ship(cx, ship))
+    }
+
+    fn place_ship(cx: &mut Cx<'_>, ship: ShipId) -> bool {
         cx.ship_state_mut(ship).input = 0;
         cx.ship_state_mut(ship).status = 0;
         cx.ship_state_mut(ship).old_status = 0;
@@ -340,14 +357,22 @@ pub(crate) mod engine {
             let Some(ships) = get_initial_melee_star_ships(cx, runtime.input()) else {
                 return false;
             };
-            for rank in 0..NUM_PLAYERS as u16 {
-                let player = cx.kernel.player_order(rank);
-                let ship = ships[player as usize]
-                    .unwrap_or_else(|| panic!("successful picker returned no initial ship"));
-                if !spawn_ship(cx, ship) {
-                    return false;
+            return measure("battle.initial_spawn", || {
+                for rank in 0..NUM_PLAYERS as u16 {
+                    let player = cx.kernel.player_order(rank);
+                    let ship = ships[player as usize]
+                        .unwrap_or_else(|| panic!("successful picker returned no initial ship"));
+                    let stage = if player == 0 {
+                        "battle.initial_spawn_p1"
+                    } else {
+                        "battle.initial_spawn_p2"
+                    };
+                    if !measure(stage, || spawn_ship(cx, ship)) {
+                        return false;
+                    }
                 }
-            }
+                true
+            });
         } else {
             for player in (0..NUM_PLAYERS as u16).rev() {
                 if !next_star_ship(cx, None, player) {

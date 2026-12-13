@@ -20,6 +20,7 @@ pub enum PlaybackState {
     Playing,
     Paused,
     Finished,
+    DecodeFailed,
 }
 
 #[derive(Debug)]
@@ -82,7 +83,7 @@ impl VideoPlayer {
 
     pub fn play(&mut self) {
         match self.state {
-            PlaybackState::Stopped | PlaybackState::Finished => {
+            PlaybackState::Stopped | PlaybackState::Finished | PlaybackState::DecodeFailed => {
                 self.current_frame = 0;
                 self.last_rendered_frame = None;
                 self.pause_duration = 0.0;
@@ -137,7 +138,7 @@ impl VideoPlayer {
     }
 
     /// Advances playback and (if due) renders the next frame through `blit`.
-    /// Returns `true` while still playing, `false` when finished/stopped.
+    /// Returns `true` while playing or paused, `false` when playback ends.
     pub fn process_frame(&mut self, blit: &mut dyn FnMut(&VideoFrame, i32, i32)) -> bool {
         if self.state != PlaybackState::Playing {
             return self.state == PlaybackState::Paused;
@@ -180,7 +181,7 @@ impl VideoPlayer {
         let frame = match self.decoder.decode_frame(self.current_frame) {
             Ok(f) => f,
             Err(_) => {
-                self.state = PlaybackState::Finished;
+                self.state = PlaybackState::DecodeFailed;
                 return false;
             }
         };
@@ -231,7 +232,7 @@ impl VideoPlayer {
                     self.current_frame as f32 / DUCK_FPS
                 }
             }
-            PlaybackState::Finished => self.decoder.duration(),
+            PlaybackState::Finished | PlaybackState::DecodeFailed => self.decoder.duration(),
         }
     }
 }

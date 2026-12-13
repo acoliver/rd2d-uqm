@@ -1,0 +1,49 @@
+[package]
+name = "worldrunner-render-scene"
+description = "Pathless wgpu renderer driven solely by a governed RenderScene"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+# This crate deliberately depends on no asset, catalog, package or filesystem
+# crate. Everything it draws arrives as an already-validated `RenderScene`, so
+# the absence of those dependencies is what makes "pathless" a checked property
+# rather than a claim: there is no API in scope through which a path could be
+# resolved.
+[features]
+test-support = ["worldrunner-render-gpu/test-support", "worldrunner-render-post/test-support"]
+
+[dependencies]
+worldrunner-camera = { path = "../camera" }
+worldrunner-render-gpu = { path = "../render-gpu" }
+worldrunner-render-post = { path = "../render-post" }
+worldrunner-render-program = { path = "../render-program" }
+worldrunner-render-lighting = { path = "../render-lighting" }
+glam.workspace = true
+half = "2.7.1"
+worldrunner-render-plan = { path = "../render-plan" }
+worldrunner-world-simulation = { path = "../world-simulation", features = ["ui"] }
+thiserror.workspace = true
+worldrunner-render-shadow = { path = "../render-shadow" }
+worldrunner-texture = { path = "../texture" }
+wgpu.workspace = true
+pollster.workspace = true
+
+# Only for tests: naga is the shader front end wgpu itself uses, so validating
+# the WGSL here fails a build rather than a frame on a machine with a GPU.
+[dev-dependencies]
+wgpu = { workspace = true, features = ["noop"] }
+worldrunner-render-scene = { path = ".", features = ["test-support"] }
+worldrunner-render-gpu = { path = "../render-gpu", features = ["test-support"] }
+worldrunner-render-plan = { path = "../render-plan", features = ["simulation"] }
+# `spv-out` turns the WGSL of a synthetic player program into the SPIR-V a player ships.
+naga = { version = "30.0.0", features = ["wgsl-in", "spv-out"] }
+worldrunner-unity-serialized = { path = "../unity-serialized" }
+# The player program frame tests build Unity records, which only the adapter converts, and the
+# offscreen frame test builds synthetic player shaders.
+worldrunner-render-program = { path = "../render-program", features = ["unity", "test-support"] }
+
+[lints]
+workspace = true

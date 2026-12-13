@@ -12,6 +12,7 @@ use super::canvas::{self, Canvas, PixelFormat, PixelRect};
 use super::colormap::ColorMap;
 use super::font::Glyph;
 use super::geometry::{Color, DrawMode, Extent, HotSpot, Point, Rect};
+use crate::host::SpriteStamp;
 use std::sync::Arc;
 
 pub type ImageRef = Handle<Image>;
@@ -282,6 +283,53 @@ impl Placement {
     }
 }
 
+fn install_palette(image: &mut Image, cmap: Option<&ColorMap>) {
+    if let Some(cmap) = cmap {
+        if image.normal.is_indexed() && image.colormap_version != cmap.version {
+            image.normal.set_palette(&cmap.palette);
+        }
+    }
+}
+
+/// Snapshot an image only if the batch can apply the same transfer as `draw`.
+pub(crate) fn snapshot_sprite(
+    images: &mut Arena<Image>,
+    id: &ImageRef,
+    place: Placement,
+    cmap: Option<&ColorMap>,
+    mode: DrawMode,
+    dst: &Canvas,
+) -> Option<SpriteStamp> {
+    if mode.kind != DRAW_REPLACE
+        || (place.scale != 0 && place.scale != GSCALE_IDENTITY)
+        || dst.format() != PixelFormat::Rgbx
+    {
+        return None;
+    }
+    let mut image = images.get_mut(id);
+    let source = &image.normal;
+    if source.format().has_alpha()
+        || source.alpha_mod() != 255
+        || source.width() <= 0
+        || source.height() <= 0
+        || i64::from(source.width()) * i64::from(source.height())
+            > i64::from(dst.width()) * i64::from(dst.height())
+    {
+        return None;
+    }
+
+    install_palette(&mut image, cmap);
+    let stamp = SpriteStamp {
+        source: image.normal.clone(),
+        origin: [
+            place.x - i32::from(image.normal_hs.x),
+            place.y - i32::from(image.normal_hs.y),
+        ],
+    };
+    image.take_colormap(cmap);
+    Some(stamp)
+}
+
 /// C: `TFB_DrawCanvas_Image`.
 pub(crate) fn draw(
     images: &mut Arena<Image>,
@@ -297,21 +345,7 @@ pub(crate) fn draw(
         scale,
         scale_mode,
     } = place;
-    let changed = |image: &Image| {
-        cmap.as_ref()
-            .is_some_and(|c| image.colormap_version != c.version)
-    };
-    {
-        let mut image = images.get_mut(id);
-        // only install the new palette if it changed
-        if image.normal.is_indexed() && changed(&image) {
-            let palette = cmap
-                .as_ref()
-                .map(|c| c.palette)
-                .unwrap_or_else(|| unreachable!());
-            image.normal.set_palette(&palette);
-        }
-    }
+    install_palette(&mut images.get_mut(id), cmap.as_deref());
     let scaled = scale != 0 && scale != GSCALE_IDENTITY;
     if scaled {
         prepare_scale(images, id, scale, scale_mode, cmap.as_deref());
@@ -768,6 +802,41 @@ pub(crate) fn draw_rect(dst: &mut Canvas, rect: Rect, mut color: Color, mut mode
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn unkeyed_index_zero_survives_a_clipped_sprite_snapshot() {
+        let mut images = Arena::new();
+        let mut source = Canvas::new(PixelFormat::Indexed, 3, 1);
+        source.indexes_mut().copy_from_slice(&[1, 0, 1]);
+        source.set_palette_colors(0, &[Color::rgb(255, 0, 0), Color::rgb(0, 0, 255)]);
+        source.set_transparent_index(-1);
+        let mut image = Image::new(source);
+        image.normal_hs = HotSpot::new(1, 0);
+        let id = images.insert(image);
+        let mut reference = Canvas::new(PixelFormat::Rgbx, 3, 1);
+        let mut target = reference.clone();
+        let place = Placement::at(0, 0);
+
+        let stamp = snapshot_sprite(&mut images, &id, place, None, DrawMode::REPLACE, &target)
+            .expect("unkeyed indexed stamp");
+        assert_eq!(stamp.source.color_key(), None);
+        assert_eq!(stamp.origin, [-1, 0]);
+        draw(
+            &mut images,
+            &id,
+            place,
+            None,
+            DrawMode::REPLACE,
+            &mut reference,
+        );
+
+        // The batch must retain the pixels sampled before the source changes.
+        images.get_mut(&id).canvas_mut().indexes_mut()[1] = 1;
+        let mut rect = PixelRect::new(stamp.origin[0], stamp.origin[1], 0, 0);
+        canvas::blit(&stamp.source, None, &mut target, Some(&mut rect));
+        assert_eq!(target.words(), &[0xff00_0000, 0x0000_ff00, 0]);
+        assert_eq!(target.words(), reference.words());
+    }
 
     #[test]
     fn mipmap_retains_live_pixels_after_its_original_holder_drops() {

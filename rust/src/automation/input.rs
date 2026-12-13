@@ -24,12 +24,13 @@ use crate::automation::trace::{RecordKind, TraceRecord};
 /// The scriptable menu key indices from `controls.h`.
 ///
 /// These match the C enum values:
-/// `KEY_MENU_UP=5, KEY_MENU_DOWN=6, KEY_MENU_LEFT=7, KEY_MENU_RIGHT=8,
-/// KEY_MENU_SELECT=9, KEY_MENU_CANCEL=10, KEY_MENU_DELETE=18`.
+/// `KEY_EXIT=1, KEY_DEBUG=3, KEY_MENU_UP=5, KEY_MENU_DOWN=6,
+/// KEY_MENU_LEFT=7, KEY_MENU_RIGHT=8, KEY_MENU_SELECT=9,
+/// KEY_MENU_CANCEL=10, KEY_MENU_DELETE=18`.
 ///
 /// @plan PLAN-20260723-RUNTIME-AUTOMATION.P06
 /// @requirement REQ-SCRIPT-005, REQ-INJECT-003
-pub const MENU_KEY_INDICES: [u8; 9] = [5, 6, 7, 8, 9, 10, 18, 3, 11];
+pub const MENU_KEY_INDICES: [u8; 10] = [5, 6, 7, 8, 9, 10, 18, 3, 11, 1];
 
 /// Total number of menu keys (from `NUM_MENU_KEYS` in controls.h).
 pub const NUM_MENU_KEYS: u8 = 24;
@@ -38,6 +39,7 @@ pub const NUM_MENU_KEYS: u8 = 24;
 #[must_use]
 pub fn menu_key_to_index(key: MenuKey) -> u8 {
     match key {
+        MenuKey::Exit => MENU_KEY_INDICES[9],
         MenuKey::Debug => MENU_KEY_INDICES[7],
         MenuKey::Up => MENU_KEY_INDICES[0],
         MenuKey::Down => MENU_KEY_INDICES[1],
@@ -326,6 +328,7 @@ mod tests {
 
     #[test]
     fn menu_key_indices_match_controls_h() {
+        assert_eq!(menu_key_to_index(MenuKey::Exit), 1);
         assert_eq!(menu_key_to_index(MenuKey::Up), 5);
         assert_eq!(menu_key_to_index(MenuKey::Down), 6);
         assert_eq!(menu_key_to_index(MenuKey::Left), 7);

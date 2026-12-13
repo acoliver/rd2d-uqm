@@ -117,13 +117,37 @@ impl LoadedVideo {
             speech,
         }
         .install();
-        Ok(VideoPlayback { movie })
+        Ok(VideoPlayback {
+            movie,
+            blitted_frames: std::cell::Cell::new(0),
+            last_visible_seconds: std::cell::Cell::new(None),
+            naturally_completed: std::cell::Cell::new(false),
+        })
     }
 }
 
 /// This token owns its movie. A superseded token cannot address its replacement.
 pub struct VideoPlayback {
     movie: Rc<RefCell<Movie>>,
+    blitted_frames: std::cell::Cell<u64>,
+    last_visible_seconds: std::cell::Cell<Option<f32>>,
+    naturally_completed: std::cell::Cell<bool>,
+}
+
+fn frame_intersects_canvas(
+    frame: &super::VideoFrame,
+    x: i32,
+    y: i32,
+    canvas: &crate::graphics::canvas::Canvas,
+) -> bool {
+    frame.width > 0
+        && frame.height > 0
+        && canvas.width() > 0
+        && canvas.height() > 0
+        && x < canvas.width()
+        && y < canvas.height()
+        && i64::from(x) + i64::from(frame.width) > 0
+        && i64::from(y) + i64::from(frame.height) > 0
 }
 
 impl VideoPlayback {
@@ -138,11 +162,19 @@ impl VideoPlayback {
     /// DUK movies retain the existing no-seek contract.
     pub fn seek(&self, _position: u32) {}
 
+    /// True once the movie reached PlaybackState::Finished rather than being
+    /// skipped, stopped, or failed. Read before dropping the playback.
+    pub fn naturally_completed(&self) -> bool {
+        self.naturally_completed.get()
+    }
+
     pub fn process_frame(&self, renderer: &crate::graphics::renderer::Renderer) -> bool {
         use crate::graphics::{dcq::Screen, present};
         if !renderer.initialized() {
+            log::debug!("video terminal reason=renderer_uninitialized");
             return false;
         }
+        let observe = log::log_enabled!(log::Level::Debug);
         // Frame publication may enter another game loop. Do not hold the movie borrow there.
         let playing = {
             let mut movie = self.movie.borrow_mut();
@@ -150,11 +182,45 @@ impl VideoPlayback {
                 return false;
             };
             let playing = player.process_frame(&mut |frame, x, y| {
-                renderer.draw_on_screen(Screen::Main, |canvas| {
-                    super::player::blit_frame(canvas, frame, x, y)
-                })
+                let blitted = renderer.draw_on_screen(Screen::Main, |canvas| {
+                    super::player::blit_frame(canvas, frame, x, y);
+                    observe && frame_intersects_canvas(frame, x, y, canvas)
+                });
+                if blitted {
+                    let count = self.blitted_frames.get() + 1;
+                    self.blitted_frames.set(count);
+                    self.last_visible_seconds.set(Some(frame.timestamp));
+                    let event = match count {
+                        1 => Some("blit_first"),
+                        8 => Some("blit_progress"),
+                        n if n.is_multiple_of(300) => Some("blit_progress"),
+                        _ => None,
+                    };
+                    if let Some(event) = event {
+                        log::debug!(
+                            "video {event} blitted_frames={count} size={}x{} frame_seconds={:.3}",
+                            frame.width,
+                            frame.height,
+                            frame.timestamp,
+                        );
+                    }
+                }
             });
             if !playing {
+                let reason = match player.state() {
+                    super::player::PlaybackState::Finished => {
+                        self.naturally_completed.set(true);
+                        "finished"
+                    }
+                    super::player::PlaybackState::DecodeFailed => "decode_error",
+                    super::player::PlaybackState::Stopped => "stopped",
+                    _ => "unknown",
+                };
+                log::debug!(
+                    "video terminal reason={reason} blitted_frames={} last_visible_seconds={:?}",
+                    self.blitted_frames.get(),
+                    self.last_visible_seconds.get(),
+                );
                 movie.stop();
             }
             playing

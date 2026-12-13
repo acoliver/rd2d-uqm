@@ -24,6 +24,7 @@ pub fn native_net() -> Box<dyn Net> {
 
 mod files;
 pub use files::{File, FileStat, FileStream, Files, ReplaceError, ReplaceStage};
+pub(crate) use files::{FileReadStage, FileReadTiming};
 
 pub mod clock;
 mod display;
@@ -37,7 +38,7 @@ pub use fallback::queue_input;
 mod platform;
 mod system;
 pub use clock::Clock;
-pub use display::{Display, Layer, PresentFrame};
+pub use display::{Display, Layer, PresentFrame, SpriteStamp, TailSpriteBatch};
 pub use event::HostEvent;
 #[cfg(any(test, feature = "test-support"))]
 pub use platform::install_test;

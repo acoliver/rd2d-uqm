@@ -1,0 +1,484 @@
+#[cfg(test)]
+mod audio_tests;
+#[cfg(test)]
+pub(crate) mod drop_tests;
+#[cfg(test)]
+mod lifecycle_tests;
+#[cfg(all(test, feature = "test-support"))]
+#[path = "session/paired_delivery/event.rs"]
+mod paired_delivery_event;
+#[cfg(all(test, feature = "test-support", target_os = "linux"))]
+#[path = "session/paired_delivery/original.rs"]
+mod paired_delivery_original;
+#[cfg(test)]
+pub(crate) mod pointer_tests;
+#[cfg(test)]
+mod tests;
+#[cfg(test)]
+mod text_tests;
+#[cfg(test)]
+mod timer_tests;
+#[cfg(test)]
+mod window_control_tests;
+#[cfg(test)]
+mod window_level_tests;
+#[cfg(test)]
+mod work_tests;
+
+#[cfg(all(test, feature = "test-support", target_os = "linux"))]
+use crate::renderer::{ExpectedPending, HostDispatch, OriginalGuard};
+use crate::{
+    RetainedDriver, RetainedEvent, RetainedHost, RetainedInput, RetainedTick, ViewerError,
+    app::Content,
+    renderer::{FrameOutput, Renderer},
+};
+use std::time::Instant;
+use winit::event::{DeviceEvent, DeviceId, MouseButton, Touch, TouchPhase, WindowEvent};
+use worldrunner_render_scene::Viewport;
+
+#[cfg(all(test, feature = "test-support", target_os = "linux"))]
+pub(crate) struct PairedArm {
+    expected: ExpectedPending,
+    original: Option<OriginalGuard>,
+}
+
+#[cfg(all(test, feature = "test-support", target_os = "linux"))]
+impl From<ExpectedPending> for PairedArm {
+    fn from(expected: ExpectedPending) -> Self {
+        Self {
+            expected,
+            original: None,
+        }
+    }
+}
+
+#[cfg(all(test, feature = "test-support", target_os = "linux"))]
+impl From<(ExpectedPending, OriginalGuard)> for PairedArm {
+    fn from((expected, original): (ExpectedPending, OriginalGuard)) -> Self {
+        Self {
+            expected,
+            original: Some(original),
+        }
+    }
+}
+
+pub(crate) struct Session<'a> {
+    pub(super) host: RetainedHost,
+    driver: &'a mut dyn RetainedDriver,
+    start: Instant,
+    previous: Instant,
+    pub(super) frame: u64,
+    pending: bool,
+    failure: Option<String>,
+    closed: bool,
+    #[cfg(all(test, feature = "test-support", target_os = "linux"))]
+    paired_delivery: paired_delivery_original::Delivery,
+    #[cfg(all(test, feature = "test-support", target_os = "linux"))]
+    paired_original: Option<OriginalGuard>,
+    primary_touch: Option<(DeviceId, u64)>,
+}
+
+impl<'a> Session<'a> {
+    #[cfg(all(test, feature = "test-support", target_os = "linux"))]
+    pub(crate) fn windowless_startup_untouched(&self) -> bool {
+        let host = &self.host;
+        self.frame == 0
+            && !self.pending
+            && self.failure.is_none()
+            && !self.closed
+            && !host.exit
+            && host.statistics.is_none()
+            && host.readiness.accepted == 0
+            && host.readiness.ready == 0
+            && host.readiness.published == 0
+            && host.readiness.queue.is_empty()
+            && host.readiness.world_view.is_none()
+            && !host.readiness.page_wait
+            && !host.readiness.geometry_wait
+            && host.captures.startup_untouched()
+            && host.initial_scene.is_some()
+            && host.scene.is_some()
+            && host.initial_content.is_none()
+            && !host.objects_stale
+            && matches!(
+                self.paired_delivery.dispatch_state(),
+                HostDispatch::Ordinary
+            )
+            && self.paired_original.is_none()
+            && host.offscreen.is_none()
+            && host.game_screen.is_none()
+    }
+
+    pub fn new(host: RetainedHost, driver: &'a mut dyn RetainedDriver) -> Self {
+        let start = host.timer_now();
+        Self {
+            host,
+            driver,
+            start,
+            previous: start,
+            frame: 0,
+            pending: false,
+            failure: None,
+            closed: false,
+            #[cfg(all(test, feature = "test-support", target_os = "linux"))]
+            paired_delivery: paired_delivery_original::Delivery::new(),
+            #[cfg(all(test, feature = "test-support", target_os = "linux"))]
+            paired_original: None,
+            primary_touch: None,
+        }
+    }
+
+    fn set_window_controls(&mut self, window: std::sync::Arc<dyn super::input::WindowControls>) {
+        self.host.input_state.window = super::input::WindowControlTarget::Native(window);
+    }
+
+    pub(super) fn input(&mut self, input: RetainedInput) {
+        if matches!(input, RetainedInput::Focused(false)) {
+            self.primary_touch = None;
+        }
+        for input in self.host.input(input) {
+            if let Err(error) = self.notify(&RetainedEvent::Input(input)) {
+                self.failure = Some(error);
+                break;
+            }
+        }
+    }
+
+    fn touch(&mut self, touch: &Touch) {
+        let id = (touch.device_id, touch.id);
+        let button = |pressed| RetainedInput::Button {
+            button: MouseButton::Left,
+            pressed,
+        };
+        let position = RetainedInput::PointerMoved([touch.location.x, touch.location.y]);
+        if touch.phase == TouchPhase::Started && self.primary_touch.is_none() {
+            self.primary_touch = Some(id);
+            self.input(position);
+            self.input(button(true));
+        } else if self.primary_touch == Some(id) {
+            match touch.phase {
+                TouchPhase::Moved => self.input(position),
+                TouchPhase::Ended | TouchPhase::Cancelled => {
+                    self.primary_touch = None;
+                    self.input(if touch.phase == TouchPhase::Ended {
+                        position
+                    } else {
+                        RetainedInput::PointerCancelled
+                    });
+                    self.input(button(false));
+                }
+                TouchPhase::Started => {}
+            }
+        }
+    }
+    fn committed_key_text(&mut self, text: Option<&str>, pressed: bool) {
+        if !self.host.command_modifier_held()
+            && !self.host.input_state.text.composing
+            && let Some(input) = super::input::text::keyboard_text(text, pressed)
+        {
+            self.input(input);
+        }
+    }
+
+    fn notify(&mut self, event: &RetainedEvent) -> Result<(), String> {
+        #[cfg(all(test, feature = "test-support", target_os = "linux"))]
+        self.paired_delivery.observe(event);
+        self.driver.event(
+            &mut super::RetainedEventHost {
+                host: &mut self.host,
+            },
+            event,
+        )
+    }
+
+    #[cfg(all(test, feature = "test-support", target_os = "linux"))]
+    pub(crate) fn paired_delivery_arm(&mut self, arm: impl Into<PairedArm>) -> Result<(), ()> {
+        let PairedArm { expected, original } = arm.into();
+        self.paired_original = None;
+        self.paired_delivery.arm(expected)?;
+        self.paired_original = original;
+        Ok(())
+    }
+
+    #[cfg(all(test, feature = "test-support", target_os = "linux"))]
+    pub(crate) fn paired_delivery_unlock(
+        &mut self,
+        expected: &crate::renderer::ExpectedPending,
+    ) -> Result<(), ()> {
+        self.paired_delivery.unlock(expected)
+    }
+
+    #[cfg(all(test, feature = "test-support", target_os = "linux"))]
+    pub(crate) fn paired_delivery_finish(&self) -> bool {
+        self.paired_delivery.finish()
+    }
+
+    fn notifications(&mut self) -> Result<(), ViewerError> {
+        while let Some(event) = self.host.captures.take_event() {
+            self.notify(&event).map_err(ViewerError::Driver)?;
+        }
+        Ok(())
+    }
+
+    fn tick(&mut self) -> Result<(), ViewerError> {
+        let now = self.host.timer_now();
+        let tick = RetainedTick {
+            frame: self.frame,
+            elapsed: now - self.start,
+            dt: now - self.previous,
+        };
+        self.driver
+            .update(&mut self.host, &tick)
+            .map_err(ViewerError::Driver)?;
+        self.previous = now;
+        self.pending = true;
+        Ok(())
+    }
+}
+
+impl Content for Session<'_> {
+    fn accessibility(&mut self) -> Option<&mut super::accessibility::Accessibility> {
+        Some(&mut self.host.accessibility)
+    }
+    fn accessibility_action(&mut self, request: worldrunner_world_simulation::ui::UiAccessRequest) {
+        if let Err(error) = self.notify(&RetainedEvent::Accessibility(request)) {
+            self.failure = Some(error);
+        }
+    }
+    fn set_work_waker(&mut self, waker: std::sync::Arc<dyn Fn() + Send + Sync>) {
+        self.host.work.set_waker(waker);
+    }
+    fn next_wakeup(&self) -> Option<Instant> {
+        if self.host.exit {
+            return None;
+        }
+        self.host
+            .timers
+            .next_deadline()
+            .into_iter()
+            .chain(self.host.audio.next_wakeup())
+            .min()
+    }
+    fn host_ready(&mut self) -> Result<(), ViewerError> {
+        if self.host.exit {
+            return Ok(());
+        }
+        while let Some(event) = self.host.audio.take_event() {
+            self.notify(&event).map_err(ViewerError::Driver)?;
+            if self.host.exit {
+                return Ok(());
+            }
+        }
+        let now = self.host.timer_now();
+        let due = self.host.timers.due(now);
+        if self.host.work.take_ready() {
+            self.notify(&RetainedEvent::WorkReady)
+                .map_err(ViewerError::Driver)?;
+        }
+        for generation in due {
+            if self.host.exit {
+                break;
+            }
+            if let Some(handle) = self
+                .host
+                .timers
+                .fire(generation, now)
+                .map_err(|error| ViewerError::Driver(error.to_string()))?
+            {
+                self.notify(&RetainedEvent::Timer { handle })
+                    .map_err(ViewerError::Driver)?;
+            }
+        }
+        Ok(())
+    }
+    fn poll(&mut self, renderer: &mut Renderer) -> Result<bool, ViewerError> {
+        let pending = renderer.collect_retained(&mut self.host)?;
+        self.notifications()?;
+        Ok(pending)
+    }
+    fn shutdown(&mut self) -> Result<(), ViewerError> {
+        if self.closed {
+            return Ok(());
+        }
+        self.closed = true;
+        self.host.exit = true;
+        self.host.offscreen.close();
+        self.host.timers.shutdown();
+        self.host.audio.shutdown();
+        self.host.work.shutdown();
+        self.host.captures.cancel();
+        let mut failure = self.failure.take();
+        while let Some(event) = self.host.captures.take_event() {
+            let result = self.notify(&event);
+            if failure.is_none() {
+                failure = result.err();
+            }
+        }
+        let result = self.notify(&RetainedEvent::Shutdown);
+        if let Some(error) = failure {
+            return Err(ViewerError::Driver(error));
+        }
+        result.map_err(ViewerError::Driver)
+    }
+    fn title(&self) -> &str {
+        &self.host.options.title
+    }
+    fn window_size_unit(&self) -> crate::WindowSizeUnit {
+        self.host.options.window_size_unit
+    }
+    fn window_mode(&self) -> crate::WindowMode {
+        self.host.options.window_mode
+    }
+    fn window_on_top(&self) -> bool {
+        self.host.window_level == winit::window::WindowLevel::AlwaysOnTop
+    }
+    fn size(&self) -> [u32; 2] {
+        self.host.options.size
+    }
+    fn cadence(&self) -> crate::PresentationCadence {
+        self.host.options.cadence
+    }
+    fn window_ready(&mut self, window: std::sync::Arc<winit::window::Window>) {
+        let size = window.inner_size();
+        let scale_factor = window.scale_factor();
+        self.set_window_controls(window);
+        self.host.native_clipboard();
+        self.host.apply_text_input_area();
+        self.input(RetainedInput::DisplayChanged {
+            scale_factor,
+            physical_size: [size.width, size.height],
+        });
+    }
+    #[cfg(target_os = "android")]
+    fn window_detached(&mut self) {
+        self.host.input_state.window = super::input::WindowControlTarget::Pending;
+    }
+
+    fn device_event(&mut self, event: &DeviceEvent) {
+        if let DeviceEvent::MouseMotion { delta } = event {
+            self.input(RetainedInput::RawMotion([delta.0, delta.1]));
+        }
+    }
+    fn host(&mut self) -> &mut RetainedHost {
+        &mut self.host
+    }
+    fn exit_requested(&self) -> bool {
+        self.host.exit
+    }
+    fn take_failure(&mut self) -> Option<ViewerError> {
+        self.failure.take().map(ViewerError::Driver)
+    }
+    fn surface_size(&mut self, size: [u32; 2]) {
+        self.input(RetainedInput::Resized(size));
+    }
+    fn event(&mut self, event: &WindowEvent, _viewport: Option<Viewport>) {
+        if let WindowEvent::Touch(touch) = event {
+            self.touch(touch);
+            return;
+        }
+        if let WindowEvent::ScaleFactorChanged { scale_factor, .. } = event {
+            let size = self
+                .host
+                .input_state
+                .window
+                .native()
+                .expect("native scale event requires window")
+                .inner_size();
+            self.input(RetainedInput::DisplayChanged {
+                scale_factor: *scale_factor,
+                physical_size: [size.width, size.height],
+            });
+        }
+        if let Some(input) = super::input::window_input(event) {
+            self.input(input);
+        }
+        if let WindowEvent::KeyboardInput { event, .. } = event {
+            self.committed_key_text(
+                event.text.as_deref(),
+                event.state == winit::event::ElementState::Pressed,
+            );
+        }
+    }
+    fn redraw(&mut self, renderer: &mut Renderer) -> Result<bool, ViewerError> {
+        if let Some(error) = self.failure.take() {
+            return Err(ViewerError::Driver(error));
+        }
+        if !self.pending {
+            self.tick()?;
+        }
+        let clock = self
+            .driver
+            .render_clock()
+            .unwrap_or(self.host.options.render_clock);
+        renderer.set_clock(clock);
+        #[cfg(all(test, feature = "test-support", target_os = "linux"))]
+        let frame_drawn = {
+            let original = self.paired_original.take();
+            let frame_drawn = match (self.paired_delivery.dispatch_state(), original.as_ref()) {
+                (HostDispatch::Guarded(expected), Some(original)) => {
+                    original.check_deadline()?;
+                    let guarded = (expected.expectation(), original);
+                    renderer.render_retained_paired_delivery(
+                        &mut self.host,
+                        HostDispatch::Guarded(&guarded),
+                    )?
+                }
+                (HostDispatch::Guarded(_), None) => {
+                    return Err(ViewerError::Driver(
+                        "paired delivery lock has no armed original guard".into(),
+                    ));
+                }
+                (dispatch, _) => {
+                    renderer.render_retained_paired_delivery(&mut self.host, dispatch)?
+                }
+            };
+            if frame_drawn.is_none() {
+                self.paired_original = original;
+            }
+            frame_drawn
+        };
+        #[cfg(not(all(test, feature = "test-support", target_os = "linux")))]
+        let frame_drawn = renderer.render_retained(&mut self.host)?;
+        if let Some(output) = frame_drawn {
+            self.frame = renderer.submitted_frame();
+            self.host.statistics = Some(super::RetainedFrameStatistics {
+                frame: self.frame,
+                generation: self.host.readiness.published,
+                scene: renderer.take_statistics(),
+                temporal_history_reset: renderer.temporal_history_reset(),
+                presentation_budget_bytes: renderer.presentation_budget_bytes(),
+                capture_pool_bytes: renderer.capture_pool_bytes(),
+                resident_bytes: renderer.resident_bytes(),
+                texture_tier: renderer.texture_tier(),
+                upload_staging: renderer.upload_staging(),
+            });
+            let frame = self.frame;
+            let event = match output {
+                FrameOutput::Presented => RetainedEvent::Presented { frame },
+                FrameOutput::Offscreen => RetainedEvent::RenderedOffscreen { frame },
+            };
+            self.notify(&event).map_err(ViewerError::Driver)?;
+            self.frame += 1;
+            self.pending = false;
+        }
+        self.notifications()?;
+        if renderer.take_surface_recreated() {
+            self.input(RetainedInput::SurfaceRecreated);
+        }
+        Ok(self.host.exit)
+    }
+}
+
+impl Drop for Session<'_> {
+    fn drop(&mut self) {
+        if let Err(error) = self.shutdown() {
+            report_shutdown_error("retained session", &error);
+        }
+    }
+}
+
+pub(super) fn report_shutdown_error(context: &str, error: &ViewerError) {
+    use std::io::Write;
+    // Stderr is the crate's diagnostic channel; an I/O failure must not panic in Drop.
+    let _ = writeln!(std::io::stderr(), "{context} shutdown failed: {error}");
+}

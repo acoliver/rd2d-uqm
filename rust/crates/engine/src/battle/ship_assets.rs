@@ -2,6 +2,7 @@
 use crate::battle::{frames::FrameArray, record::*, RaceDesc};
 use crate::graphics::drawable::{FrameId, LoadedDrawable};
 use crate::strings::owned_table::LoadedTextTable;
+use crate::threading::loop_timing::measure;
 
 #[derive(Debug)]
 pub struct ShipAssets {
@@ -164,10 +165,14 @@ impl RaceDesc {
         trace: &Sink,
         battle: bool,
     ) -> Result<bool, crate::resource::AssetLoadError> {
-        let catalog = self.initialize_catalog(renderer, content);
+        let catalog = measure("battle.ship_catalog", || {
+            self.initialize_catalog(renderer, content)
+        });
         let mut combat = CombatAssets::default();
         let loaded = if battle {
-            self.initialize_combat(renderer, content, trace, &mut combat)
+            measure("battle.ship_combat_assets", || {
+                self.initialize_combat(renderer, content, trace, &mut combat)
+            })
         } else {
             Ok(true)
         };
@@ -214,17 +219,32 @@ impl RaceDesc {
     ) -> Result<bool, crate::resource::AssetLoadError> {
         let resources = self.raw.resources;
         let data = &mut self.raw.ship_data;
-        let Some(ship) = load_animation_set(renderer, content, trace, resources.ship)? else {
+        let Some(ship) = measure("battle.ship_hull_animation", || {
+            load_animation_set(renderer, content, trace, resources.ship)
+        })?
+        else {
             return Ok(false);
         };
         data.ship = ship.clone();
         combat.animations[2] = ship;
-        for (keys, view, owner) in [
-            (resources.weapon, &mut data.weapon, 1),
-            (resources.special, &mut data.special, 0),
+        for (stage, keys, view, owner) in [
+            (
+                "battle.ship_weapon_animation",
+                resources.weapon,
+                &mut data.weapon,
+                1,
+            ),
+            (
+                "battle.ship_special_animation",
+                resources.special,
+                &mut data.special,
+                0,
+            ),
         ] {
             if keys[0].is_some() {
-                let Some(loaded) = load_animation_set(renderer, content, trace, keys)? else {
+                let Some(loaded) =
+                    measure(stage, || load_animation_set(renderer, content, trace, keys))?
+                else {
                     return Ok(false);
                 };
                 *view = loaded.clone();
@@ -244,23 +264,23 @@ impl RaceDesc {
         let resources = self.raw.resources;
         let data = &mut self.raw.ship_data;
         if let Some(key) = resources.captain {
-            combat.captain = crate::battle::frames::load_graphic(renderer, content, key)?;
+            combat.captain = measure("battle.ship_captain_graphic", || {
+                crate::battle::frames::load_graphic(renderer, content, key)
+            })?;
             data.captain_control.background = combat.captain;
         }
         if let Some(key) = resources.victory {
             let music = combat
                 .victory
-                .insert(crate::sound::resource_types::LoadedMusic::load(
-                    content, key,
-                )?);
+                .insert(measure("battle.ship_victory_music", || {
+                    crate::sound::resource_types::LoadedMusic::load(content, key)
+                })?);
             data.victory_ditty = music.identity().cast();
         }
         if let Some(key) = resources.sounds {
-            let bank = combat
-                .sounds
-                .insert(crate::sound::owned_bank::LoadedSoundBank::load(
-                    content, key,
-                )?);
+            let bank = combat.sounds.insert(measure("battle.ship_sound_bank", || {
+                crate::sound::owned_bank::LoadedSoundBank::load(content, key)
+            })?);
             data.ship_sounds = Some(bank.entry_ref(0));
         }
         Ok(())

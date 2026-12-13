@@ -11,6 +11,18 @@ pub mod sandbox;
 
 pub use directory_watch::DirectoryWatch;
 
+/// Darwin uptime in the same time domain as CoreMedia's host clock.
+pub fn uptime_raw_ns() -> Option<u64> {
+    let mut stamp = libc::timespec { tv_sec: 0, tv_nsec: 0 };
+    // SAFETY: clock_gettime writes one timespec to this live, aligned pointer.
+    if unsafe { libc::clock_gettime(libc::CLOCK_UPTIME_RAW, &mut stamp) } != 0 {
+        return None;
+    }
+    let seconds = u64::try_from(stamp.tv_sec).ok()?;
+    let nanos = u64::try_from(stamp.tv_nsec).ok()?;
+    seconds.checked_mul(1_000_000_000)?.checked_add(nanos)
+}
+
 type CfArrayRef = *const c_void;
 type CfDictionaryRef = *const c_void;
 type CfTypeRef = *const c_void;

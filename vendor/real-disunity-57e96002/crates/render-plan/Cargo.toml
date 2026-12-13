@@ -1,0 +1,26 @@
+[package]
+name = "worldrunner-render-plan"
+description = "GPU-free CPU render scene model with validated geometry, materials, textures, effects and terrain"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[features]
+default = []
+simulation = ["dep:worldrunner-world-simulation"]
+
+[dependencies]
+worldrunner-camera = { path = "../camera" }
+glam.workspace = true
+worldrunner-world-simulation = { path = "../world-simulation", optional = true }
+serde.workspace = true
+serde_json.workspace = true
+worldrunner-material = { path = "../material" }
+worldrunner-texture = { path = "../texture" }
+worldrunner-world-schema = { path = "../world-schema" }
+thiserror.workspace = true
+
+[lints]
+workspace = true

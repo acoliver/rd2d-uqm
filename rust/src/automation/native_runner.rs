@@ -1,4 +1,17 @@
 mod directories;
+#[cfg(any(target_os = "linux", test))]
+mod x11;
+#[cfg(any(target_os = "linux", test))]
+mod x11_finish;
+#[cfg(any(target_os = "linux", test))]
+mod x11_launch;
+mod x11_receipt;
+#[cfg(any(target_os = "linux", test))]
+mod x11_setup;
+#[cfg(target_os = "linux")]
+mod x11_supervise;
+#[cfg(any(target_os = "linux", test))]
+mod x11_transaction;
 use super::native_addons;
 use directories::{create_run_directories, RunDirectories};
 
@@ -657,6 +670,40 @@ pub fn entry_with_arguments(arguments: &[String]) -> Result<(), String> {
             println!("{}", evidence_root.join("native-acceptance.json").display());
             Ok(())
         }
+        #[cfg(target_os = "linux")]
+        [_, command, route, output, runtime_contract] if command == "prepare-x11" => {
+            let runtime_contract = serde_json::from_str(runtime_contract)
+                .map_err(|error| format!("parse X11 runtime contract: {error}"))?;
+            let config = x11_setup::prepare(
+                Path::new(route),
+                Path::new(output),
+                runtime_contract,
+            )?;
+            println!("{}", config.display());
+            Ok(())
+        }
+        #[cfg(target_os = "linux")]
+        [_, command, executable, sha256, content, config_dir, root] if command == "run-x11" => {
+            let launch = x11_launch::PreparedLaunch::admit(x11_launch::RunInputs {
+                executable: Path::new(executable),
+                expected_sha256: sha256,
+                content: Path::new(content),
+                config_dir: Path::new(config_dir),
+                root: Path::new(root),
+            })?;
+            launch.run_with(|child, outer_deadline| {
+                x11_supervise::supervise(child, x11_supervise::SuperviseInputs {
+                    plan: &launch.plan,
+                    config: &launch.config,
+                    automation: &launch.automation,
+                    receipts: &launch.receipts,
+                    trace_limit: launch.config.runtime_contract.inventory_limits.member_bytes,
+                    outer_deadline,
+                })
+            })?;
+            println!("{}", Path::new(root).join("x11-exit.json").display());
+            Ok(())
+        }
         [_, command, manifest] if command == "validate-internal-consistency" => {
             let path = Path::new(manifest);
             let root = path
@@ -668,7 +715,11 @@ pub fn entry_with_arguments(arguments: &[String]) -> Result<(), String> {
             validate_native_acceptance_bundle(root, &manifest)
                 .map_err(|error| format!("validate manifest: {error:?}"))
         }
-        _ => Err("usage: uqm-native-acceptance <run EXECUTABLE CONTENT SCRIPT EVIDENCE_ROOT EXECUTABLE_LENGTH EXECUTABLE_SHA256 RUNTIME_CONTRACT ACCEPTANCE_POLICY LINKED_BUILD_PROOF LINKED_BUILD_MEMBER_LIMIT|validate-internal-consistency MANIFEST>".to_string()),
+        _ => Err(concat!(
+            "usage: uqm-native-acceptance <run EXECUTABLE CONTENT SCRIPT EVIDENCE_ROOT EXECUTABLE_LENGTH EXECUTABLE_SHA256 RUNTIME_CONTRACT ACCEPTANCE_POLICY LINKED_BUILD_PROOF LINKED_BUILD_MEMBER_LIMIT",
+            "|prepare-x11 ROUTE ROOT RUNTIME_CONTRACT|run-x11 EXECUTABLE SHA256 CONTENT CONFIG_DIR ROOT (Linux only)",
+            "|validate-internal-consistency MANIFEST>"
+        ).to_string()),
     }
 }
 
@@ -727,51 +778,15 @@ struct NativeObservationSession {
 
 impl NativeObservationSession {
     fn pending_checkpoints(&mut self, state: &NativeWindowChildState) -> io::Result<Vec<usize>> {
-        let Some(plan) = self.proof.checkpoint_plan() else {
-            return Ok(Vec::new());
-        };
-        if state.semantic.trace_record_count == 0 {
-            return Ok(Vec::new());
-        }
-        let bytes = read_regular_file_nofollow_bounded(&self.trace_path, self.trace_limit)
-            .map_err(io::Error::other)?;
-        // The candidate still owns the writable journal. Verify the bytes as
-        // observed now; a previous digest alone cannot rule out an in-place rewrite.
-        let prefix = match &state.trace_prefix {
-            Some(claim) => claim
-                .verify(&bytes)
-                .ok_or_else(|| io::Error::other("native trace prefix commitment mismatch"))?,
-            None => &bytes,
-        };
-        let count = usize::try_from(state.semantic.trace_record_count).map_err(io::Error::other)?;
-        let verified = self
-            .trace_cursor
-            .verify_prefix(
-                prefix,
-                &PrefixClaim {
-                    count,
-                    plan,
-                    semantic: &state.semantic,
-                    handled_checkpoints: self.checkpoint_count,
-                },
-            )
-            .map_err(prefix_error)?;
-        if verified.committed < self.checkpoint_count {
-            return Err(io::Error::other("native committed checkpoints regressed"));
-        }
-        if verified
-            .new_marker_frames
-            .iter()
-            .any(|frame| *frame != Some(state.committed_presentation))
-        {
-            return Err(io::Error::other(
-                "native checkpoint missed its committed presentation",
-            ));
-        }
-        Ok(plan.checkpoints[self.checkpoint_count..verified.committed]
-            .iter()
-            .map(|item| item.action_index)
-            .collect())
+        verify_checkpoint_prefix(
+            &mut self.trace_cursor,
+            &self.trace_path,
+            self.trace_limit,
+            self.proof.checkpoint_plan(),
+            state,
+            self.checkpoint_count,
+            CheckpointPolicy::PermissivePrefix,
+        )
     }
 
     fn acknowledge_publication(&mut self, state: &NativeWindowChildState) -> io::Result<()> {
@@ -3380,6 +3395,154 @@ fn copy_failure_cleanup(destination: &Path, failure: String) -> Result<(), Strin
     }
 }
 
+/// How strictly a publication's own trace-prefix commitment is enforced.
+///
+/// The v2 committed-prefix publication is the only shape the future Linux
+/// consumer may accept; the macOS session still tolerates a v1 publication
+/// that carries no trace commitment.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum CheckpointPolicy {
+    PermissivePrefix,
+    CommittedPrefixOnly,
+}
+
+/// Verify the committed trace prefix a publication claims against the journal
+/// bytes observed now, and report the checkpoint obligations it newly commits.
+///
+/// Shared by the macOS observation path and the future Linux consumer. The
+/// cursor and the semantic claim travel with the session so a caller that
+/// polls the same journal keeps its incremental parse.
+fn verify_checkpoint_prefix(
+    cursor: &mut super::native_trace_cursor::TraceCursor,
+    trace_path: &Path,
+    trace_limit: u64,
+    plan: Option<&super::native_checkpoint::NativeCheckpointPlan>,
+    state: &NativeWindowChildState,
+    handled_checkpoints: usize,
+    policy: CheckpointPolicy,
+) -> io::Result<Vec<usize>> {
+    Ok(verified_checkpoints(
+        cursor,
+        trace_path,
+        trace_limit,
+        plan,
+        state,
+        handled_checkpoints,
+        policy,
+    )?
+    .into_iter()
+    .map(|checkpoint| checkpoint.action_index)
+    .collect())
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct VerifiedCheckpoint {
+    action_index: usize,
+    reference: Option<super::native_checkpoint::CaptureReference>,
+}
+
+fn verified_checkpoints(
+    cursor: &mut super::native_trace_cursor::TraceCursor,
+    trace_path: &Path,
+    trace_limit: u64,
+    plan: Option<&super::native_checkpoint::NativeCheckpointPlan>,
+    state: &NativeWindowChildState,
+    handled_checkpoints: usize,
+    policy: CheckpointPolicy,
+) -> io::Result<Vec<VerifiedCheckpoint>> {
+    verify_checkpoints_from(cursor, plan, state, handled_checkpoints, policy, || {
+        read_regular_file_nofollow_bounded(trace_path, trace_limit).map_err(io::Error::other)
+    })
+}
+
+fn verify_checkpoints_from<B: AsRef<[u8]>>(
+    cursor: &mut super::native_trace_cursor::TraceCursor,
+    plan: Option<&super::native_checkpoint::NativeCheckpointPlan>,
+    state: &NativeWindowChildState,
+    handled_checkpoints: usize,
+    policy: CheckpointPolicy,
+    read: impl FnOnce() -> io::Result<B>,
+) -> io::Result<Vec<VerifiedCheckpoint>> {
+    let strict = policy == CheckpointPolicy::CommittedPrefixOnly;
+    if strict
+        && (state.schema != super::native_window::COMMITTED_WINDOW_STATE_SCHEMA
+            || state.trace_prefix.is_none())
+    {
+        return Err(io::Error::other(
+            "native publication has no v2 committed trace prefix",
+        ));
+    }
+    let Some(plan) = plan else {
+        return if strict {
+            Err(io::Error::other(
+                "native publication requires a checkpoint plan",
+            ))
+        } else {
+            Ok(Vec::new())
+        };
+    };
+    if state.semantic.trace_record_count == 0 {
+        return if strict {
+            Err(io::Error::other("native publication has no trace records"))
+        } else {
+            Ok(Vec::new())
+        };
+    }
+    let observed = read()?;
+    let bytes = observed.as_ref();
+    // The candidate still owns the writable journal. Revalidate its current bytes.
+    let prefix = match &state.trace_prefix {
+        Some(claim) => claim
+            .verify(bytes)
+            .ok_or_else(|| io::Error::other("native trace prefix commitment mismatch"))?,
+        None => bytes,
+    };
+    let count = usize::try_from(state.semantic.trace_record_count).map_err(io::Error::other)?;
+    if strict
+        && prefix
+            .split(|&byte| byte == b'\n')
+            .filter(|line| !line.is_empty())
+            .count()
+            != count
+    {
+        return Err(io::Error::other(
+            "native committed prefix record count differs from publication",
+        ));
+    }
+    let claim = PrefixClaim {
+        count,
+        plan,
+        semantic: &state.semantic,
+        handled_checkpoints,
+    };
+    let verified = if strict {
+        cursor.verify_prefix_with_references(prefix, &claim, true)
+    } else {
+        cursor.verify_prefix(prefix, &claim)
+    }
+    .map_err(prefix_error)?;
+    if verified.committed < handled_checkpoints {
+        return Err(io::Error::other("native committed checkpoints regressed"));
+    }
+    if verified
+        .new_marker_frames
+        .iter()
+        .any(|frame| *frame != Some(state.committed_presentation))
+    {
+        return Err(io::Error::other(
+            "native checkpoint missed its committed presentation",
+        ));
+    }
+    let mut references = verified.capture_references.into_iter();
+    Ok(plan.checkpoints[handled_checkpoints..verified.committed]
+        .iter()
+        .map(|item| VerifiedCheckpoint {
+            action_index: item.action_index,
+            reference: references.next().flatten(),
+        })
+        .collect())
+}
+
 /// Present a rejected publication prefix with the failure the controller reports.
 fn prefix_error(error: PrefixError) -> io::Error {
     match error {
@@ -4231,6 +4394,261 @@ mod tests {
             .path()
             .join("automation/native-window-ack.json")
             .exists());
+    }
+
+    /// The shared verifier rejects a v2 publication whose committed prefix
+    /// claim does not match the journal bytes, and the stricter policy refuses
+    /// a publication that carries no commitment at all.
+    #[test]
+    fn checkpoint_prefix_verifier_enforces_its_v2_commitment_policy() {
+        use crate::automation::trace::{CheckpointEvidence, PresentationEvidence, RecordKind};
+        let root = tempfile::tempdir().unwrap();
+        let bounds = runtime_contract().expected_client_bounds;
+        let nonce = "a".repeat(64);
+        let prior = child_state(&nonce, 123, bounds, 0, 0, 0);
+        let state = child_state(&nonce, 123, bounds, 1, 0, 0);
+        let (mut session, identity) = final_publication_session(root.path(), &state, &prior);
+        let source = br#"{"version":1,"name":"capture","budgets":{"max_input_ticks":100,"max_presentations":100,"max_wallclock_seconds":60},"steps":[{"action":"capture","label":"menu"},{"action":"finish"}]}"#;
+        let script =
+            validate_script(parse_script(source, "script.json").unwrap(), "script.json").unwrap();
+        let plan =
+            crate::automation::native_checkpoint::NativeCheckpointPlan::derive(source, &script)
+                .unwrap();
+        let frame = PresentationEvidence {
+            count: 1,
+            generation: 1,
+            width: 320,
+            height: 240,
+        };
+        let mut capture = crate::automation::capture_trace_record(
+            1,
+            0,
+            crate::automation::scheduler::CaptureGeneration(1),
+            "menu",
+        );
+        capture.presentation = Some(frame);
+        let mut presented = capture.clone();
+        presented.sequence = 0;
+        presented.kind = RecordKind::Presentation;
+        let mut marker = capture.clone();
+        marker.sequence = 2;
+        marker.kind = RecordKind::Checkpoint;
+        marker.checkpoint = Some(CheckpointEvidence {
+            id: plan.checkpoints[0].id.clone(),
+        });
+        let records = [presented, capture, marker];
+        let journal = records
+            .iter()
+            .map(|record| record.to_jsonl().unwrap())
+            .collect::<String>();
+        fs::write(root.path().join("automation/trace.jsonl"), &journal).unwrap();
+        session.proof = NativeWindowProof::new(
+            native_identity(&identity, &nonce),
+            bounds,
+            acceptance_policy(),
+        )
+        .for_script(plan);
+        let trace_path = root.path().join("automation/trace.jsonl");
+
+        // A valid v2 commitment covering the whole journal verifies.
+        let mut committed = child_state(&nonce, 123, bounds, 1, 0, 0);
+        committed.schema = "uqm-native-window-state-v2".to_string();
+        committed.semantic = native_window_trace_semantic_snapshot(&records).unwrap();
+        committed.trace_prefix = Some(super::super::native_window::NativeTracePrefix {
+            byte_length: journal.len() as u64,
+            sha256: format!("{:x}", Sha256::digest(journal.as_bytes())),
+        });
+        let mut cursor = super::super::native_trace_cursor::TraceCursor::default();
+        assert_eq!(
+            verify_checkpoint_prefix(
+                &mut cursor,
+                &trace_path,
+                session.trace_limit,
+                session.proof.checkpoint_plan(),
+                &committed,
+                0,
+                CheckpointPolicy::CommittedPrefixOnly,
+            )
+            .unwrap(),
+            vec![0]
+        );
+
+        // A commitment over the wrong bytes is rejected under either policy.
+        let mut mismatched = committed.clone();
+        mismatched.trace_prefix = Some(super::super::native_window::NativeTracePrefix {
+            byte_length: (journal.len() - 1) as u64,
+            sha256: format!("{:x}", Sha256::digest(journal.as_bytes())),
+        });
+        let mut cursor = super::super::native_trace_cursor::TraceCursor::default();
+        let mismatch = verify_checkpoint_prefix(
+            &mut cursor,
+            &trace_path,
+            session.trace_limit,
+            session.proof.checkpoint_plan(),
+            &mismatched,
+            0,
+            CheckpointPolicy::CommittedPrefixOnly,
+        )
+        .unwrap_err();
+        assert!(mismatch
+            .to_string()
+            .contains("native trace prefix commitment mismatch"));
+
+        // The stricter policy refuses a publication with no commitment; the
+        // macOS path still tolerates one.
+        let mut uncommitted = committed.clone();
+        uncommitted.schema = crate::automation::NATIVE_WINDOW_STATE_SCHEMA.to_string();
+        uncommitted.trace_prefix = None;
+        let mut cursor = super::super::native_trace_cursor::TraceCursor::default();
+        let refused = verify_checkpoint_prefix(
+            &mut cursor,
+            &trace_path,
+            session.trace_limit,
+            session.proof.checkpoint_plan(),
+            &uncommitted,
+            0,
+            CheckpointPolicy::CommittedPrefixOnly,
+        )
+        .unwrap_err();
+        assert!(refused
+            .to_string()
+            .contains("native publication has no v2 committed trace prefix"));
+
+        let plan = session.proof.checkpoint_plan();
+        let strict = CheckpointPolicy::CommittedPrefixOnly;
+        let checked = verified_checkpoints(
+            &mut cursor,
+            &trace_path,
+            session.trace_limit,
+            plan,
+            &committed,
+            0,
+            strict,
+        )
+        .unwrap();
+        assert_eq!(checked[0].reference.as_ref().unwrap().filename, "menu.png");
+        assert_eq!(checked[0].reference.as_ref().unwrap().trace_sequence, 1);
+
+        for (schema, count, plan, diagnostic) in [
+            (
+                crate::automation::NATIVE_WINDOW_STATE_SCHEMA,
+                3,
+                plan,
+                "no v2",
+            ),
+            (committed.schema.as_str(), 0, plan, "no trace records"),
+            (committed.schema.as_str(), 2, plan, "record count differs"),
+            (
+                committed.schema.as_str(),
+                3,
+                None,
+                "requires a checkpoint plan",
+            ),
+        ] {
+            let mut invalid = committed.clone();
+            invalid.schema = schema.into();
+            invalid.semantic.trace_record_count = count;
+            let error = verified_checkpoints(
+                &mut cursor,
+                &trace_path,
+                session.trace_limit,
+                plan,
+                &invalid,
+                0,
+                strict,
+            )
+            .unwrap_err();
+            assert!(error.to_string().contains(diagnostic), "{error}");
+        }
+        let mut cursor = super::super::native_trace_cursor::TraceCursor::default();
+        assert!(verify_checkpoint_prefix(
+            &mut cursor,
+            &trace_path,
+            session.trace_limit,
+            session.proof.checkpoint_plan(),
+            &uncommitted,
+            0,
+            CheckpointPolicy::PermissivePrefix,
+        )
+        .is_ok());
+    }
+
+    /// A checkpoint marker that commits at the wrong presentation is rejected
+    /// by the shared verifier even when the prefix commitment is exact.
+    #[test]
+    fn checkpoint_prefix_verifier_rejects_a_new_checkpoint_at_the_wrong_presentation() {
+        use crate::automation::trace::{CheckpointEvidence, PresentationEvidence, RecordKind};
+        let root = tempfile::tempdir().unwrap();
+        let bounds = runtime_contract().expected_client_bounds;
+        let nonce = "a".repeat(64);
+        let prior = child_state(&nonce, 123, bounds, 0, 0, 0);
+        let state = child_state(&nonce, 123, bounds, 1, 0, 0);
+        let (mut session, identity) = final_publication_session(root.path(), &state, &prior);
+        let source = br#"{"version":1,"name":"capture","budgets":{"max_input_ticks":100,"max_presentations":100,"max_wallclock_seconds":60},"steps":[{"action":"capture","label":"menu"},{"action":"finish"}]}"#;
+        let script =
+            validate_script(parse_script(source, "script.json").unwrap(), "script.json").unwrap();
+        let plan =
+            crate::automation::native_checkpoint::NativeCheckpointPlan::derive(source, &script)
+                .unwrap();
+        let frame = PresentationEvidence {
+            count: 1,
+            generation: 1,
+            width: 320,
+            height: 240,
+        };
+        let mut capture = crate::automation::capture_trace_record(
+            1,
+            0,
+            crate::automation::scheduler::CaptureGeneration(1),
+            "menu",
+        );
+        capture.presentation = Some(frame);
+        let mut presented = capture.clone();
+        presented.sequence = 0;
+        presented.kind = RecordKind::Presentation;
+        let mut marker = capture.clone();
+        marker.sequence = 2;
+        marker.kind = RecordKind::Checkpoint;
+        marker.checkpoint = Some(CheckpointEvidence {
+            id: plan.checkpoints[0].id.clone(),
+        });
+        let records = [presented, capture, marker];
+        let journal = records
+            .iter()
+            .map(|record| record.to_jsonl().unwrap())
+            .collect::<String>();
+        fs::write(root.path().join("automation/trace.jsonl"), &journal).unwrap();
+        session.proof = NativeWindowProof::new(
+            native_identity(&identity, &nonce),
+            bounds,
+            acceptance_policy(),
+        )
+        .for_script(plan);
+        let trace_path = root.path().join("automation/trace.jsonl");
+
+        // The marker committed at presented frame 1, but the publication
+        // claims a different committed presentation.
+        let mut state = child_state(&nonce, 123, bounds, 2, 0, 0);
+        state.schema = "uqm-native-window-state-v2".to_string();
+        state.semantic = native_window_trace_semantic_snapshot(&records).unwrap();
+        state.trace_prefix = Some(super::super::native_window::NativeTracePrefix {
+            byte_length: journal.len() as u64,
+            sha256: format!("{:x}", Sha256::digest(journal.as_bytes())),
+        });
+        let mut cursor = super::super::native_trace_cursor::TraceCursor::default();
+        let wrong_frame = verify_checkpoint_prefix(
+            &mut cursor,
+            &trace_path,
+            session.trace_limit,
+            session.proof.checkpoint_plan(),
+            &state,
+            0,
+            CheckpointPolicy::CommittedPrefixOnly,
+        )
+        .unwrap_err();
+        assert!(wrong_frame
+            .to_string()
+            .contains("native checkpoint missed its committed presentation"));
     }
 
     #[test]

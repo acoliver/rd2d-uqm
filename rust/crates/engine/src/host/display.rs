@@ -29,8 +29,51 @@ pub struct PresentFrame<'a> {
     pub layers: Vec<Layer<'a>>,
 }
 
+/// An unscaled, unmodulated Canvas replacement stamp. The source owns its
+/// pixels and palette as they were when the draw command was executed.
+pub struct SpriteStamp {
+    pub source: Canvas,
+    pub origin: [i32; 2],
+}
+
+/// The frame base a presented frame is composed from, plus the ordered
+/// replacement stamps drawn over it.
+pub struct TailSpriteBatch {
+    pub base: Canvas,
+    pub stamps: Vec<SpriteStamp>,
+}
+
 /// The display a game frame is presented on.
 pub trait Display {
+    /// Whether to collect adjacent replacement stamps for rasterization.
+    fn accepts_sprite_batches(&self) -> bool {
+        false
+    }
+
+    /// Apply the ordered stamps to the RGBx canvas using its current clip.
+    /// Return `false` without changing the canvas to use the software path.
+    /// Called synchronously during queue drain; must not reenter the renderer.
+    fn rasterize_sprite_batch(&mut self, _stamps: &[SpriteStamp], _target: &mut Canvas) -> bool {
+        false
+    }
+
+    /// Whether the display can present a frame from a `TailSpriteBatch`
+    /// instead of composing the frame's layers itself.
+    fn accepts_tail_sprite_batch(&self) -> bool {
+        false
+    }
+
+    /// Present `frame` from `batch`: the stamps replace their sources over
+    /// the batch base. The default ignores the batch and presents normally.
+    fn present_with_tail_sprite_batch(
+        &mut self,
+        frame: &PresentFrame<'_>,
+        _batch: &TailSpriteBatch,
+        capture: &mut dyn FnMut(u64, &[PresentationSample]) -> Option<u64>,
+    ) -> Option<PresentedFrame> {
+        self.present(frame, capture)
+    }
+
     /// Compose and show `frame`. Before showing it, `capture` receives the
     /// presentation count and the samples since the last present; when it
     /// returns a capture generation, the composed pixels are read back and

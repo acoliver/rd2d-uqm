@@ -182,6 +182,10 @@ pub fn show_presentation(cx: &mut Cx<'_>, io: &mut Io<'_>, presentation: &CStr) 
     let Some(kind) = content.kind(presentation.to_str().unwrap_or("")) else {
         return false;
     };
+    log::debug!(
+        "presentation={} kind={kind}",
+        presentation.to_string_lossy()
+    );
     match kind {
         "STRTAB" => show_slides(
             cx,
@@ -194,6 +198,7 @@ pub fn show_presentation(cx: &mut Cx<'_>, io: &mut Io<'_>, presentation: &CStr) 
             cx,
             io,
             LoadedVideo::load(&cx.kernel.content(), presentation).ok(),
+            presentation == c"slides.ending",
         ),
         _ => {
             log::warn!(
@@ -208,12 +213,16 @@ pub fn show_presentation(cx: &mut Cx<'_>, io: &mut Io<'_>, presentation: &CStr) 
 fn video_input(cx: &mut Cx<'_>, video: &VideoPlayback) -> bool {
     let runtime = cx.kernel.input_runtime();
     let input = runtime.input();
-    if !video.is_playing()
-        || menu(input, KEY_MENU_SELECT)
-        || menu(input, KEY_MENU_CANCEL)
-        || menu(input, KEY_MENU_SPECIAL)
-        || cx.world.activity() & CHECK_ABORT != 0
+    if !video.is_playing() {
+        return false;
+    }
+    if menu(input, KEY_MENU_SELECT) || menu(input, KEY_MENU_CANCEL) || menu(input, KEY_MENU_SPECIAL)
     {
+        log::debug!("video terminal reason=skip_while_playing");
+        return false;
+    }
+    if cx.world.activity() & CHECK_ABORT != 0 {
+        log::debug!("video terminal reason=check_abort");
         return false;
     }
     if menu(input, KEY_MENU_LEFT) || menu(input, KEY_MENU_RIGHT) {
@@ -242,7 +251,7 @@ fn fade_clear_screen(cx: &mut Cx<'_>) {
     context.fade_screen(253, 0);
 }
 
-fn show_video(cx: &mut Cx<'_>, io: &mut Io<'_>, video: Option<LoadedVideo>) -> bool {
+fn show_video(cx: &mut Cx<'_>, io: &mut Io<'_>, video: Option<LoadedVideo>, ending: bool) -> bool {
     fade_clear_screen(cx);
     let Some(playback) = video.as_ref().and_then(|video| match video.play() {
         Ok(playback) => Some(playback),
@@ -251,12 +260,27 @@ fn show_video(cx: &mut Cx<'_>, io: &mut Io<'_>, video: Option<LoadedVideo>) -> b
             None
         }
     }) else {
+        if ending {
+            io.observer
+                .checkpoint(&CheckpointView::PresentationCancelled);
+        }
         return false;
     };
+    if ending {
+        io.observer.checkpoint(&CheckpointView::PresentationStarted);
+    }
     cx.kernel.input_controls().set_menu_sounds(0, 0);
     cx.run_input(io, true, |cx, _| video_input(cx, &playback));
+    let completed = playback.naturally_completed();
     drop(playback);
     fade_clear_screen(cx);
+    if ending {
+        io.observer.checkpoint(if completed {
+            &CheckpointView::PresentationCompleted
+        } else {
+            &CheckpointView::PresentationCancelled
+        });
+    }
     true
 }
 

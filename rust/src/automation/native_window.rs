@@ -374,31 +374,31 @@ impl BoundOutputDirectory {
 #[derive(Debug)]
 pub struct DirectoryChangeWake {
     changed: std::sync::atomic::AtomicBool,
-    #[cfg(target_os = "macos")]
-    watch: uqm_platform::macos::DirectoryWatch,
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    watch: DirectoryWatch,
 }
+
+#[cfg(target_os = "macos")]
+use uqm_platform::macos::DirectoryWatch;
+#[cfg(target_os = "linux")]
+use uqm_platform::os::directory_watch::DirectoryWatch;
 
 impl BoundOutputDirectory {
     /// Watch this directory through the descriptor it is already bound to, so
     /// replacing the directory path afterwards cannot redirect the watch.
     pub(crate) fn change_wake(&self) -> Result<DirectoryChangeWake, String> {
-        #[cfg(target_os = "macos")]
-        {
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        let watch = {
             use std::os::fd::AsFd as _;
 
-            let watch = uqm_platform::macos::DirectoryWatch::new(self.directory.as_fd())
-                .map_err(|error| format!("create native-window change wake: {error}"))?;
-            Ok(DirectoryChangeWake {
-                changed: std::sync::atomic::AtomicBool::new(true),
-                watch,
-            })
-        }
-        #[cfg(not(target_os = "macos"))]
-        {
-            Ok(DirectoryChangeWake {
-                changed: std::sync::atomic::AtomicBool::new(true),
-            })
-        }
+            DirectoryWatch::new(self.directory.as_fd())
+                .map_err(|error| format!("create native-window change wake: {error}"))?
+        };
+        Ok(DirectoryChangeWake {
+            changed: std::sync::atomic::AtomicBool::new(true),
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            watch,
+        })
     }
 }
 
@@ -406,12 +406,12 @@ impl DirectoryChangeWake {
     /// Consume a directory notification without rereading unchanged state on
     /// supervisor timer ticks. The initial state must always be inspected.
     pub fn take_changed(&self) -> bool {
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
         {
             self.changed
                 .swap(false, std::sync::atomic::Ordering::AcqRel)
         }
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(not(any(target_os = "linux", target_os = "macos")))]
         {
             self.changed.load(std::sync::atomic::Ordering::Acquire)
         }
@@ -420,7 +420,7 @@ impl DirectoryChangeWake {
     /// Return when the directory changed or after `timeout`, whichever is
     /// first. An interrupted wait counts as a wake.
     pub fn wait(&self, timeout: std::time::Duration) -> std::io::Result<()> {
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
         {
             if timeout.is_zero() {
                 return Ok(());
@@ -431,7 +431,7 @@ impl DirectoryChangeWake {
             }
             Ok(())
         }
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(not(any(target_os = "linux", target_os = "macos")))]
         {
             std::thread::sleep(timeout);
             Ok(())
@@ -5664,7 +5664,7 @@ mod tests {
         assert_eq!(wake.calls.lock().unwrap().len(), 1);
     }
 
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     mod change_wake {
         use super::*;
         use std::time::{Duration, Instant};
@@ -5728,6 +5728,7 @@ mod tests {
             assert!(started.elapsed() < Duration::from_millis(10));
         }
 
+        #[cfg(target_os = "macos")]
         #[test]
         fn a_timer_left_armed_by_a_directory_wake_does_not_cut_the_next_wait_short() {
             let root = tempfile::tempdir().unwrap();

@@ -1,0 +1,372 @@
+{
+  "version": 1,
+  "name": "super-melee-fleet-save-v1",
+  "budgets": {
+    "max_input_ticks": 2500,
+    "max_presentations": 6500,
+    "max_wallclock_seconds": 210
+  },
+  "seed": 1437213463,
+  "steps": [
+    {
+      "action": "wait_for_main_menu_ready"
+    },
+    {
+      "action": "tap_menu_key",
+      "key": "down",
+      "value": 1,
+      "hold": 3,
+      "settle": 3
+    },
+    {
+      "action": "tap_menu_key",
+      "key": "down",
+      "value": 1,
+      "hold": 3,
+      "settle": 3
+    },
+    {
+      "action": "tap_menu_key",
+      "key": "select",
+      "value": 1,
+      "hold": 3,
+      "settle": 10
+    },
+    {
+      "action": "wait_input_ticks",
+      "count": 90
+    },
+    {
+      "action": "assert_activity",
+      "mask": 767,
+      "equals": 0
+    },
+    {
+      "action": "capture",
+      "label": "fleet-unedited"
+    },
+    {
+      "action": "wait_input_ticks",
+      "count": 60
+    },
+    {
+      "action": "tap_menu_key",
+      "key": "cancel",
+      "value": 1,
+      "hold": 3,
+      "settle": 6
+    },
+    {
+      "action": "tap_menu_key",
+      "key": "right",
+      "value": 1,
+      "hold": 3,
+      "settle": 6
+    },
+    {
+      "action": "tap_menu_key",
+      "key": "delete",
+      "value": 1,
+      "hold": 3,
+      "settle": 6
+    },
+    {
+      "action": "tap_menu_key",
+      "key": "delete",
+      "value": 1,
+      "hold": 3,
+      "settle": 6
+    },
+    {
+      "action": "tap_menu_key",
+      "key": "delete",
+      "value": 1,
+      "hold": 3,
+      "settle": 6
+    },
+    {
+      "action": "tap_menu_key",
+      "key": "delete",
+      "value": 1,
+      "hold": 3,
+      "settle": 6
+    },
+    {
+      "action": "tap_menu_key",
+      "key": "delete",
+      "value": 1,
+      "hold": 3,
+      "settle": 6
+    },
+    {
+      "action": "tap_menu_key",
+      "key": "delete",
+      "value": 1,
+      "hold": 3,
+      "settle": 6
+    },
+    {
+      "action": "tap_menu_key",
+      "key": "delete",
+      "value": 1,
+      "hold": 3,
+      "settle": 6
+    },
+    {
+      "action": "tap_menu_key",
+      "key": "delete",
+      "value": 1,
+      "hold": 3,
+      "settle": 6
+    },
+    {
+      "action": "tap_menu_key",
+      "key": "delete",
+      "value": 1,
+      "hold": 3,
+      "settle": 6
+    },
+    {
+      "action": "tap_menu_key",
+      "key": "delete",
+      "value": 1,
+      "hold": 3,
+      "settle": 6
+    },
+    {
+      "action": "tap_menu_key",
+      "key": "delete",
+      "value": 1,
+      "hold": 3,
+      "settle": 6
+    },
+    {
+      "action": "tap_menu_key",
+      "key": "delete",
+      "value": 1,
+      "hold": 3,
+      "settle": 6
+    },
+    {
+      "action": "tap_menu_key",
+      "key": "delete",
+      "value": 1,
+      "hold": 3,
+      "settle": 6
+    },
+    {
+      "action": "capture",
+      "label": "fleet-edit-opponent"
+    },
+    {
+      "action": "wait_input_ticks",
+      "count": 60
+    },
+    {
+      "action": "tap_menu_key",
+      "key": "down",
+      "value": 1,
+      "hold": 3,
+      "settle": 6
+    },
+    {
+      "action": "tap_menu_key",
+      "key": "down",
+      "value": 1,
+      "hold": 3,
+      "settle": 6
+    },
+    {
+      "action": "tap_menu_key",
+      "key": "left",
+      "value": 1,
+      "hold": 3,
+      "settle": 6
+    },
+    {
+      "action": "tap_menu_key",
+      "key": "left",
+      "value": 1,
+      "hold": 3,
+      "settle": 6
+    },
+    {
+      "action": "tap_menu_key",
+      "key": "left",
+      "value": 1,
+      "hold": 3,
+      "settle": 6
+    },
+    {
+      "action": "tap_menu_key",
+      "key": "left",
+      "value": 1,
+      "hold": 3,
+      "settle": 6
+    },
+    {
+      "action": "tap_menu_key",
+      "key": "left",
+      "value": 1,
+      "hold": 3,
+      "settle": 6
+    },
+    {
+      "action": "tap_menu_key",
+      "key": "left",
+      "value": 1,
+      "hold": 3,
+      "settle": 6
+    },
+    {
+      "action": "tap_menu_key",
+      "key": "right",
+      "value": 1,
+      "hold": 3,
+      "settle": 6
+    },
+    {
+      "action": "tap_menu_key",
+      "key": "right",
+      "value": 1,
+      "hold": 3,
+      "settle": 6
+    },
+    {
+      "action": "tap_menu_key",
+      "key": "delete",
+      "value": 1,
+      "hold": 3,
+      "settle": 6
+    },
+    {
+      "action": "tap_menu_key",
+      "key": "delete",
+      "value": 1,
+      "hold": 3,
+      "settle": 6
+    },
+    {
+      "action": "tap_menu_key",
+      "key": "delete",
+      "value": 1,
+      "hold": 3,
+      "settle": 6
+    },
+    {
+      "action": "tap_menu_key",
+      "key": "delete",
+      "value": 1,
+      "hold": 3,
+      "settle": 6
+    },
+    {
+      "action": "tap_menu_key",
+      "key": "delete",
+      "value": 1,
+      "hold": 3,
+      "settle": 6
+    },
+    {
+      "action": "tap_menu_key",
+      "key": "delete",
+      "value": 1,
+      "hold": 3,
+      "settle": 6
+    },
+    {
+      "action": "tap_menu_key",
+      "key": "delete",
+      "value": 1,
+      "hold": 3,
+      "settle": 6
+    },
+    {
+      "action": "tap_menu_key",
+      "key": "delete",
+      "value": 1,
+      "hold": 3,
+      "settle": 6
+    },
+    {
+      "action": "tap_menu_key",
+      "key": "delete",
+      "value": 1,
+      "hold": 3,
+      "settle": 6
+    },
+    {
+      "action": "tap_menu_key",
+      "key": "delete",
+      "value": 1,
+      "hold": 3,
+      "settle": 6
+    },
+    {
+      "action": "tap_menu_key",
+      "key": "delete",
+      "value": 1,
+      "hold": 3,
+      "settle": 6
+    },
+    {
+      "action": "tap_menu_key",
+      "key": "delete",
+      "value": 1,
+      "hold": 3,
+      "settle": 6
+    },
+    {
+      "action": "tap_menu_key",
+      "key": "cancel",
+      "value": 1,
+      "hold": 3,
+      "settle": 6
+    },
+    {
+      "action": "wait_input_ticks",
+      "count": 20
+    },
+    {
+      "action": "capture",
+      "label": "fleet-edited"
+    },
+    {
+      "action": "wait_input_ticks",
+      "count": 60
+    },
+    {
+      "action": "tap_menu_key",
+      "key": "down",
+      "value": 1,
+      "hold": 3,
+      "settle": 6
+    },
+    {
+      "action": "tap_menu_key",
+      "key": "down",
+      "value": 1,
+      "hold": 3,
+      "settle": 6
+    },
+    {
+      "action": "tap_menu_key",
+      "key": "select",
+      "value": 1,
+      "hold": 3,
+      "settle": 6
+    },
+    {
+      "action": "wait_input_ticks",
+      "count": 45
+    },
+    {
+      "action": "assert_activity",
+      "mask": 767,
+      "equals": 0
+    },
+    {
+      "action": "finish"
+    }
+  ]
+}

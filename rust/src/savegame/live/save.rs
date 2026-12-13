@@ -2,7 +2,7 @@
 use std::ffi::CStr;
 use uqm_engine::battle::Cx;
 
-use super::super::runtime::{self, groups, live};
+use super::super::runtime::{groups, live};
 use super::super::{SaveFile, SaveSlots, Summary};
 use uqm_engine::save::location::SavedPosition;
 use uqm_engine::save::Preparation;
@@ -75,7 +75,6 @@ pub fn save_game(
     let result = (|| -> anyhow::Result<Summary> {
         let mut captured = capture(cx, solar, name.to_bytes())?;
         let preview = captured.save.summary.clone();
-        runtime::prepare_summary_for_write(&mut captured.save.summary);
         if let Err(error) = SaveSlots::new(files).write(usize::from(slot), &captured.save) {
             captured.reject(cx.world);
             return Err(error.into());

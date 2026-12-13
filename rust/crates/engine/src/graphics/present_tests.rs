@@ -88,6 +88,7 @@ fn publication_callbacks_can_draw_and_append_work_without_changing_the_committed
                 events.clone(),
                 renderer.clone(),
             ))),
+            marker: None,
         }),
     );
     renderer.draw_on_screen(Screen::Main, |canvas| {
@@ -108,4 +109,181 @@ fn publication_callbacks_can_draw_and_append_work_without_changing_the_committed
     );
     assert!(renderer.with(|g| g.display.as_ref().unwrap().observer.is_some()));
     drop(renderer.uninit());
+}
+
+#[test]
+fn tail_sprite_handoff_uses_pre_batch_pixels_but_commits_cpu_main() {
+    use crate::graphics::{canvas::Canvas, dcq::DrawCommand, geometry::DrawMode, image::Image};
+    use crate::host::{SpriteStamp, TailSpriteBatch};
+
+    const PREVIOUS: u32 = 0x1234_5600;
+    const BARRIER: u32 = 0x7645_2300;
+    const FINISHED: u32 = 0xabcdef00;
+
+    #[derive(Default)]
+    struct Shown {
+        rasterized: Vec<u32>,
+        normal: Vec<(usize, u32)>,
+        tails: Vec<[u32; 3]>,
+    }
+
+    struct TailDisplay(Rc<RefCell<Shown>>);
+
+    fn main_pixel(frame: &PresentFrame<'_>) -> u32 {
+        let Layer::Screen { canvas, .. } = &frame.layers[0] else {
+            panic!("first layer is the main screen");
+        };
+        canvas.pixel(3, 4)
+    }
+
+    impl Display for TailDisplay {
+        fn accepts_sprite_batches(&self) -> bool {
+            true
+        }
+
+        fn accepts_tail_sprite_batch(&self) -> bool {
+            true
+        }
+
+        fn rasterize_sprite_batch(&mut self, stamps: &[SpriteStamp], _: &mut Canvas) -> bool {
+            self.0
+                .borrow_mut()
+                .rasterized
+                .extend(stamps.iter().map(|stamp| stamp.source.pixel(0, 0)));
+            false
+        }
+
+        fn present(
+            &mut self,
+            frame: &PresentFrame<'_>,
+            capture: &mut dyn FnMut(u64, &[PresentationSample]) -> Option<u64>,
+        ) -> Option<PresentedFrame> {
+            assert_eq!(capture(1, &[]), None);
+            self.0
+                .borrow_mut()
+                .normal
+                .push((frame.layers.len(), main_pixel(frame)));
+            None
+        }
+
+        fn present_with_tail_sprite_batch(
+            &mut self,
+            frame: &PresentFrame<'_>,
+            batch: &TailSpriteBatch,
+            capture: &mut dyn FnMut(u64, &[PresentationSample]) -> Option<u64>,
+        ) -> Option<PresentedFrame> {
+            assert_eq!(capture(1, &[]), None);
+            assert_eq!(frame.layers.len(), 1);
+            let [stamp] = batch.stamps.as_slice() else {
+                panic!("only the stamp after the callback belongs to the tail");
+            };
+            assert_eq!(stamp.origin, [3, 4]);
+            self.0.borrow_mut().tails.push([
+                batch.base.pixel(3, 4),
+                stamp.source.pixel(0, 0),
+                main_pixel(frame),
+            ]);
+            None
+        }
+
+        fn record(&mut self, _: PresentationSample) {}
+
+        #[cfg(feature = "debug-process")]
+        fn native_window(&mut self, _: bool) -> (u32, (i32, i32, u32, u32)) {
+            unreachable!()
+        }
+
+        fn reconfigure(&mut self, _: i32, _: i32, _: i32) -> Result<(), String> {
+            unreachable!()
+        }
+    }
+
+    struct SilentObserver;
+
+    impl PresentObserver for SilentObserver {
+        fn suppress_present(&mut self) -> bool {
+            false
+        }
+
+        fn capture(&mut self, _: u64, _: &[PresentationSample]) -> Option<u64> {
+            None
+        }
+
+        fn presented(&mut self, _: &Renderer, _: Option<PresentedFrame>) {}
+    }
+
+    for (skip_swap, overlay, observed) in [
+        (false, false, false),
+        (true, false, false),
+        (false, true, false),
+        (false, false, true),
+    ] {
+        let shown = Rc::new(RefCell::new(Shown::default()));
+        let renderer = Renderer::new();
+        renderer.init(
+            VideoMode::default(),
+            Some(Presentation {
+                display: Box::new(TailDisplay(shown.clone())),
+                observer: observed.then(|| Box::new(SilentObserver) as Box<dyn PresentObserver>),
+                marker: None,
+            }),
+        );
+        if overlay {
+            renderer.set_system_rect(Some(Rect::new(3, 4, 1, 1)));
+        }
+        let enqueue = |pixel| {
+            renderer.with(|g| {
+                let mut sprite = Image::true_color(1, 1, false);
+                sprite.canvas_mut().set_pixel(0, 0, pixel);
+                let image = g.images.insert(sprite);
+                g.enqueue(DrawCommand::Image {
+                    image,
+                    x: 3,
+                    y: 4,
+                    colormap: None,
+                    mode: DrawMode::REPLACE,
+                    scale: 0,
+                    scale_mode: 0,
+                    dest: Screen::Main,
+                });
+            });
+        };
+        enqueue(PREVIOUS);
+        let seen = renderer.clone();
+        renderer.callback(move || {
+            seen.draw_on_screen(Screen::Main, |canvas| {
+                assert_eq!(canvas.pixel(3, 4), PREVIOUS);
+                canvas.set_pixel(3, 4, BARRIER);
+            });
+        });
+        enqueue(FINISHED);
+        renderer.flush_ex(skip_swap);
+        assert_eq!(
+            renderer.draw_on_screen(Screen::Main, |canvas| canvas.pixel(3, 4)),
+            FINISHED
+        );
+        {
+            let shown = shown.borrow();
+            if skip_swap || overlay || observed {
+                assert_eq!(shown.rasterized, [PREVIOUS, FINISHED]);
+                assert!(shown.tails.is_empty());
+                if skip_swap {
+                    assert!(shown.normal.is_empty());
+                } else {
+                    assert_eq!(shown.normal, [(1 + usize::from(overlay), FINISHED)]);
+                }
+            } else {
+                assert_eq!(shown.rasterized, [PREVIOUS]);
+                assert!(shown.normal.is_empty());
+                assert_eq!(shown.tails, [[BARRIER, FINISHED, FINISHED]]);
+            }
+        }
+        if skip_swap {
+            renderer.swap_buffers(Redraw::Yes);
+            let shown = shown.borrow();
+            assert!(shown.tails.is_empty());
+            assert_eq!(shown.normal, [(1, FINISHED)]);
+        }
+        drop(renderer.uninit());
+    }
 }

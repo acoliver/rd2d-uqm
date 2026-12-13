@@ -247,6 +247,18 @@ fn set_once<T>(slot: &mut Option<T>, value: T, flag: &str) -> Result<(), String>
     Ok(())
 }
 
+/// `save-decode` bypasses the shared option parser because its `--save` and
+/// `--story-key` flags are not part of the native suite vocabulary. The
+/// decoder parses the arguments after the subcommand name itself.
+fn save_decode(root: &Path, arguments: &[String]) -> Result<(), String> {
+    let report = crate::native_save::save_decode(root, &arguments[1..])?;
+    println!(
+        "{}",
+        serde_json::to_string_pretty(&report).map_err(|error| error.to_string())?
+    );
+    Ok(())
+}
+
 pub fn usage() -> String {
     "usage: cargo run --manifest-path rust/xtask/Cargo.toml -- native <command>\n  \
      list [DOMAIN] [--json]\n  \
@@ -256,13 +268,20 @@ pub fn usage() -> String {
      validate BUNDLE [--scenario NAME]... [--all]\n  \
      report BUNDLE [--json]\n  \
      gallery BUNDLE --output DIR [--json]\n  \
-     save-extract --scenario NAME --artifacts SUITE_OR_SCENARIO_DIR --slot N --output rust/scripts/saves/NAME.sav"
+     save-extract --scenario NAME --artifacts SUITE_OR_SCENARIO_DIR --slot N --output rust/scripts/saves/NAME.sav\n  \
+     save-decode --save PATH [--story-key NAME]..."
         .into()
 }
 
 /// Dispatch one `native` invocation.
 pub fn run(root: &Path, arguments: &[String]) -> Result<(), String> {
     let subcommand = arguments.first().ok_or_else(usage)?;
+    // `save-decode` has its own option vocabulary (--save, --story-key) that
+    // is not part of the native suite FLAGS set, so it bypasses the shared
+    // option parser and hands the raw arguments straight to the decoder.
+    if subcommand == "save-decode" {
+        return save_decode(root, arguments);
+    }
     let options = Options::parse(&arguments[1..])?;
     match subcommand.as_str() {
         "list" => list(root, &options),
@@ -830,7 +849,15 @@ mod tests {
     fn an_unknown_command_names_the_ones_that_exist() {
         let error = run(Path::new("/"), &["reply".to_string()]).unwrap_err();
         assert!(error.contains("unknown native command 'reply'"), "{error}");
-        for command in ["list", "run", "validate", "report", "gallery"] {
+        for command in [
+            "list",
+            "run",
+            "validate",
+            "report",
+            "gallery",
+            "save-extract",
+            "save-decode",
+        ] {
             assert!(error.contains(command), "{command} missing from usage");
         }
     }

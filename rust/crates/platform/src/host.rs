@@ -19,6 +19,14 @@ fn open_display(
     width: i32,
     height: i32,
 ) -> Result<Box<dyn Display>, String> {
+    #[cfg(feature = "rd2d")]
+    if std::env::var_os("UQM_RD2D").is_some() {
+        // The RD path is an explicit opt-in and never falls back: a failed
+        // startup is a visible error, not a silent swap to stock SDL.
+        return Ok(Box::new(crate::sdl::RdDisplay::open(
+            flags, position, width, height,
+        )?));
+    }
     Ok(Box::new(SdlDisplay::open(flags, position, width, height)?))
 }
 

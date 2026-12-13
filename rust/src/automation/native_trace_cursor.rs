@@ -15,7 +15,7 @@
 //! are new, and restarts them whenever the parsed records are discarded or a
 //! shorter prefix is requested.
 
-use super::native_checkpoint::{CheckpointScan, NativeCheckpointPlan};
+use super::native_checkpoint::{CaptureReference, CheckpointScan, NativeCheckpointPlan};
 use super::native_window::{NativeWindowProofError, NativeWindowSemanticSnapshot, SemanticScan};
 use super::trace::TraceRecord;
 #[cfg(test)]
@@ -49,6 +49,7 @@ pub(crate) struct VerifiedPrefix {
     pub(crate) committed: usize,
     /// Presented frame count of each committed marker after the handled ones.
     pub(crate) new_marker_frames: Vec<Option<u64>>,
+    pub(crate) capture_references: Vec<Option<CaptureReference>>,
 }
 
 #[derive(Debug)]
@@ -62,6 +63,12 @@ pub(crate) enum PrefixError {
 }
 
 impl TraceCursor {
+    /// Borrow records immediately after successful verification of a complete prefix.
+    #[cfg(any(target_os = "linux", test))]
+    pub(super) fn loaded_records(&self, count: usize) -> &[TraceRecord] {
+        &self.records[..count]
+    }
+
     /// The first `count` nonempty lines of `bytes`, parsed as trace records.
     /// The reference the verdict methods are tested against.
     ///
@@ -96,6 +103,15 @@ impl TraceCursor {
         bytes: &[u8],
         claim: &PrefixClaim<'_>,
     ) -> Result<VerifiedPrefix, PrefixError> {
+        self.verify_prefix_with_references(bytes, claim, false)
+    }
+
+    pub(crate) fn verify_prefix_with_references(
+        &mut self,
+        bytes: &[u8],
+        claim: &PrefixClaim<'_>,
+        include_references: bool,
+    ) -> Result<VerifiedPrefix, PrefixError> {
         let tail = self
             .parse_through(bytes, claim.count)
             .map_err(PrefixError::Trace)?;
@@ -105,7 +121,7 @@ impl TraceCursor {
         if let Some(record) = tail {
             self.records.push(record);
         }
-        let verdict = self.verify_loaded(claim, stable);
+        let verdict = self.verify_loaded(claim, stable, include_references);
         if tailed {
             self.records.pop();
         }
@@ -116,6 +132,7 @@ impl TraceCursor {
         &mut self,
         claim: &PrefixClaim<'_>,
         stable: usize,
+        include_references: bool,
     ) -> Result<VerifiedPrefix, PrefixError> {
         if self.records.len().min(claim.count) != claim.count {
             return Err(PrefixError::Short);
@@ -162,9 +179,25 @@ impl TraceCursor {
                     .map(|frame| frame.count)
             })
             .collect();
+        let capture_references = if include_references {
+            checkpoints
+                .marker_positions()
+                .iter()
+                .enumerate()
+                .skip(claim.handled_checkpoints)
+                .map(|(index, &position)| {
+                    claim.plan.checkpoints[index]
+                        .capture_reference(prefix, position)
+                        .map_err(PrefixError::Checkpoint)
+                })
+                .collect::<Result<_, _>>()?
+        } else {
+            Vec::new()
+        };
         Ok(VerifiedPrefix {
             committed,
             new_marker_frames,
+            capture_references,
         })
     }
 

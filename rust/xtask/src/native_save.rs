@@ -486,6 +486,79 @@ pub fn verify_start_save(
     Ok(())
 }
 
+/// Decode a save file and return the campaign state the automation harness
+/// would observe, as JSON. Reuses `saved_campaign_state` so the decoded
+/// values match what `assert_state` compares against at run time.
+///
+/// This is a read-only diagnostic: it does not launch the game or touch the
+/// slot list. It exists so a route author can see the real fuel/RU/crew/star
+/// of a fresh save before writing a derivative route, instead of guessing
+/// from a stock route that was authored against a different save.
+///
+/// `--save` is required and takes exactly one path (absolute, or relative to
+/// `root`); `--story-key NAME` may repeat to decode additional named story
+/// bits. Both accept the `--flag value` and `--flag=value` forms.
+pub fn save_decode(root: &Path, arguments: &[String]) -> Result<serde_json::Value, String> {
+    let mut save_path: Option<PathBuf> = None;
+    let mut story_keys: Vec<String> = Vec::new();
+    let mut iter = arguments.iter();
+    while let Some(argument) = iter.next() {
+        if !argument.starts_with("--") {
+            return Err(format!("unexpected positional argument '{argument}'"));
+        }
+        let (flag, inline) = match argument.split_once('=') {
+            Some((flag, value)) => (flag, Some(value)),
+            None => (argument.as_str(), None),
+        };
+        match flag {
+            "--save" | "--story-key" => {
+                let value = match inline {
+                    Some(value) => value,
+                    None => iter
+                        .next()
+                        .ok_or_else(|| format!("{flag} requires a value"))?,
+                };
+                if value.is_empty() {
+                    return Err(format!("{flag} requires a value"));
+                }
+                match flag {
+                    "--save" => {
+                        if save_path.is_some() {
+                            return Err("--save was given more than once".into());
+                        }
+                        save_path = Some(PathBuf::from(value));
+                    }
+                    _ => story_keys.push(value.to_string()),
+                }
+            }
+            other => {
+                return Err(format!(
+                    "unknown option {other}; save-decode accepts --save PATH [--story-key NAME]"
+                ))
+            }
+        }
+    }
+    let save_path = save_path.ok_or("save-decode requires --save PATH [--story-key NAME]...")?;
+    let full = if save_path.is_absolute() {
+        save_path
+    } else {
+        root.join(&save_path)
+    };
+    let bytes = crate::read_regular_file_bounded(&full, SAVE_LIMIT)?;
+    let keys: Vec<&str> = story_keys.iter().map(String::as_str).collect();
+    let state = saved_campaign_state(&bytes, &keys)?;
+    let state_map: serde_json::Map<String, serde_json::Value> = state
+        .iter()
+        .map(|(key, value)| (key.clone(), serde_json::Value::Number(u32::into(*value))))
+        .collect();
+    Ok(serde_json::json!({
+        "path": full.display().to_string(),
+        "sha256": crate::hex_sha256(&bytes),
+        "bytes": bytes.len(),
+        "campaign_state": state_map,
+    }))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1035,6 +1108,133 @@ mod tests {
         ] {
             assert_eq!(provenance.campaign_state[key], value);
         }
+    }
+
+    #[test]
+    fn save_decode_reports_the_fixtures_the_harness_would_observe() {
+        let root = repository_root();
+        let relative = "rust/scripts/saves/allied-starbase.sav";
+        let bytes = std::fs::read(root.join(relative)).unwrap();
+        let report = save_decode(root, &["--save".to_string(), relative.to_string()]).unwrap();
+        assert_eq!(report["sha256"], crate::hex_sha256(&bytes));
+        assert_eq!(report["bytes"], bytes.len());
+        assert_eq!(report["path"], root.join(relative).display().to_string());
+        assert_eq!(report["campaign_state"]["sis:fuel"], 896);
+        assert_eq!(report["campaign_state"]["star:current"], 82);
+        // The reported state is the same map the run-time assertions compare.
+        assert_eq!(
+            serde_json::to_value(saved_campaign_state(&bytes, &[]).unwrap()).unwrap(),
+            report["campaign_state"]
+        );
+
+        // --flag=value is accepted alongside --flag value.
+        let inline = save_decode(root, &[format!("--save={relative}")]).unwrap();
+        assert_eq!(inline, report);
+    }
+
+    #[test]
+    fn save_decode_adds_named_story_keys_without_changing_the_others() {
+        let root = repository_root();
+        let relative = "rust/scripts/saves/spindle-pkunk.sav";
+        let plain = save_decode(root, &["--save".into(), relative.into()]).unwrap();
+        let extra = save_decode(
+            root,
+            &[
+                "--save".into(),
+                relative.into(),
+                "--story-key".into(),
+                "BURV_BROADCASTERS_ON_SHIP".into(),
+            ],
+        )
+        .unwrap();
+        assert_eq!(
+            extra["campaign_state"]["story:BURV_BROADCASTERS_ON_SHIP"],
+            0
+        );
+        assert_eq!(extra["campaign_state"]["story:CLEAR_SPINDLE_ON_SHIP"], 1);
+        let without = extra["campaign_state"].as_object().unwrap();
+        let expected = plain["campaign_state"].as_object().unwrap();
+        for (key, value) in expected {
+            assert_eq!(without.get(key), Some(value), "{key}");
+        }
+        assert_eq!(without.len(), expected.len() + 1);
+    }
+
+    #[test]
+    fn save_decode_refuses_a_missing_save_a_repeated_save_and_bad_options() {
+        let root = repository_root();
+        let relative = "rust/scripts/saves/allied-starbase.sav";
+        let error = save_decode(root, &[]).unwrap_err();
+        assert!(error.contains("requires --save PATH"), "{error}");
+        let error =
+            save_decode(root, &["--story-key".into(), "ULTRON_CONDITION".into()]).unwrap_err();
+        assert!(error.contains("requires --save PATH"), "{error}");
+        let error = save_decode(root, &["--save".into()]).unwrap_err();
+        assert!(error.contains("--save requires a value"), "{error}");
+        let error = save_decode(root, &["--save=".into()]).unwrap_err();
+        assert!(error.contains("--save requires a value"), "{error}");
+        let error = save_decode(
+            root,
+            &[
+                "--save".into(),
+                relative.into(),
+                "--save".into(),
+                relative.into(),
+            ],
+        )
+        .unwrap_err();
+        assert!(error.contains("more than once"), "{error}");
+        let error = save_decode(root, &["--seed".into(), "3".into()]).unwrap_err();
+        assert!(error.contains("unknown option --seed"), "{error}");
+        let error = save_decode(root, &[relative.into()]).unwrap_err();
+        assert!(error.contains("unexpected positional"), "{error}");
+        let decoded = save_decode(
+            root,
+            &[
+                "--save".into(),
+                relative.into(),
+                "--story-key".into(),
+                "ULTRON_CONDITION".into(),
+                "--story-key=PKUNK_MANNER".into(),
+            ],
+        )
+        .expect("mixed value and inline story-key forms both parse");
+        assert_eq!(
+            decoded["campaign_state"]["story:ULTRON_CONDITION"],
+            saved_campaign_state(
+                &std::fs::read(root.join(relative)).unwrap(),
+                &["ULTRON_CONDITION", "PKUNK_MANNER"]
+            )
+            .unwrap()["story:ULTRON_CONDITION"]
+        );
+        assert_eq!(
+            decoded["campaign_state"]["story:PKUNK_MANNER"],
+            saved_campaign_state(
+                &std::fs::read(root.join(relative)).unwrap(),
+                &["ULTRON_CONDITION", "PKUNK_MANNER"]
+            )
+            .unwrap()["story:PKUNK_MANNER"]
+        );
+        let error = save_decode(
+            root,
+            &[
+                "--save".into(),
+                "rust/scripts/saves/does-not-exist.sav".into(),
+            ],
+        )
+        .unwrap_err();
+        assert!(error.contains("does-not-exist.sav"), "{error}");
+        // A directory where a save was named is not a regular file.
+        let error = save_decode(root, &["--save".into(), "rust/scripts/saves".into()]).unwrap_err();
+        assert!(error.contains("not a regular file"), "{error}");
+    }
+
+    #[test]
+    fn save_decode_reports_a_file_that_is_not_a_save() {
+        let root = repository_root();
+        let error =
+            save_decode(root, &["--save".into(), "rust/xtask/Cargo.toml".into()]).unwrap_err();
+        assert!(error.contains("decode produced save"), "{error}");
     }
 
     #[test]

@@ -28,6 +28,81 @@ pub struct NativeCheckpoint {
     pub parity_label: Option<String>,
 }
 
+/// Reference PNG identity within a verified committed trace prefix.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub(crate) struct CaptureReference {
+    pub(crate) filename: String,
+    pub(crate) trace_sequence: u64,
+    pub(crate) presentation: super::trace::PresentationEvidence,
+}
+
+impl NativeCheckpoint {
+    /// Resolve a capture using the route label and the matching trace record,
+    /// bounded by the checked marker and its preceding presentation.
+    pub(crate) fn capture_reference(
+        &self,
+        prefix: &[TraceRecord],
+        marker_position: usize,
+    ) -> Result<Option<CaptureReference>, String> {
+        let Action::Capture(step) = &self.action else {
+            return Ok(None);
+        };
+        let marker = prefix
+            .get(marker_position)
+            .filter(|record| {
+                record.kind == RecordKind::Checkpoint
+                    && record
+                        .checkpoint
+                        .as_ref()
+                        .is_some_and(|marker| marker.id == self.id)
+            })
+            .ok_or("capture checkpoint has no matching marker")?;
+        let frame = marker
+            .presentation
+            .as_ref()
+            .filter(|frame| frame.generation > 0)
+            .ok_or("capture checkpoint has no generated frame")?;
+        // Do not borrow evidence from a neighboring checkpoint or presentation.
+        let present_position = prefix[..marker_position]
+            .iter()
+            .rposition(|record| {
+                matches!(
+                    record.kind,
+                    RecordKind::Presentation | RecordKind::Checkpoint
+                )
+            })
+            .ok_or("capture checkpoint has no preceding presentation")?;
+        let presented = &prefix[present_position];
+        if presented.kind != RecordKind::Presentation
+            || presented.presentation.as_ref() != Some(frame)
+        {
+            return Err("capture checkpoint presentation differs from its marker".into());
+        }
+        let trace_label = format!("{}_gen{}", step.label, frame.generation);
+        let mut matching = prefix[present_position + 1..marker_position]
+            .iter()
+            .filter(|record| {
+                record.kind == RecordKind::Capture
+                    && record.label.as_deref() == Some(trace_label.as_str())
+                    && record.presentation.as_ref() == Some(frame)
+            });
+        let capture = matching
+            .next()
+            .ok_or("capture checkpoint has no matching reference record")?;
+        if matching.next().is_some() {
+            return Err("capture checkpoint has duplicate reference records".into());
+        }
+        if !super::script::is_valid_label(&step.label) {
+            return Err("capture checkpoint has an invalid route label".into());
+        }
+        Ok(Some(CaptureReference {
+            filename: format!("{}.png", step.label),
+            trace_sequence: capture.sequence,
+            presentation: frame.clone(),
+        }))
+    }
+}
+
 /// Complete selected source identity and ordered checkpoint obligations.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -394,6 +469,56 @@ mod tests {
         } else {
             vec![evidence, present, checkpoint]
         }
+    }
+
+    #[test]
+    fn capture_reference_uses_the_route_filename_and_trace_generation() {
+        let (source, script) = script(serde_json::json!([
+            {"action":"capture","label":"credits_started"}, {"action":"finish"}
+        ]));
+        let plan = NativeCheckpointPlan::derive(&source, &script).unwrap();
+        let trace = committed_trace(&plan, "");
+        let reference = plan.checkpoints[0]
+            .capture_reference(&trace, 2)
+            .unwrap()
+            .unwrap();
+        assert_eq!(trace[1].label.as_deref(), Some("credits_started_gen9"));
+        assert_eq!(reference.filename, "credits_started.png");
+        assert_eq!(reference.trace_sequence, trace[1].sequence);
+        assert_eq!(
+            reference.presentation,
+            *trace[2].presentation.as_ref().unwrap()
+        );
+    }
+
+    #[test]
+    fn capture_reference_requires_unique_evidence_at_the_committed_frame() {
+        let (source, script) = script(serde_json::json!([
+            {"action":"capture","label":"battle"}, {"action":"finish"}
+        ]));
+        let plan = NativeCheckpointPlan::derive(&source, &script).unwrap();
+        let action = &plan.checkpoints[0];
+        let trace = committed_trace(&plan, "");
+
+        let mut mismatched = trace.clone();
+        mismatched[1].label = Some("battle_gen8".into());
+        assert!(action.capture_reference(&mismatched, 2).is_err());
+        let mut wrong_frame = trace.clone();
+        wrong_frame[1].presentation.as_mut().unwrap().count -= 1;
+        assert!(action.capture_reference(&wrong_frame, 2).is_err());
+        let mut wrong_marker = trace.clone();
+        wrong_marker[2].checkpoint.as_mut().unwrap().id = "other".into();
+        assert!(action.capture_reference(&wrong_marker, 2).is_err());
+
+        let mut neighbor = trace.clone();
+        neighbor.insert(2, trace[0].clone());
+        assert!(action.capture_reference(&neighbor, 3).is_err());
+        let mut duplicate = trace.clone();
+        duplicate.insert(2, trace[1].clone());
+        assert_eq!(
+            action.capture_reference(&duplicate, 3).unwrap_err(),
+            "capture checkpoint has duplicate reference records"
+        );
     }
 
     #[test]

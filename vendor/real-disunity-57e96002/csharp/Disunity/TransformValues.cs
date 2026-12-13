@@ -1,0 +1,57 @@
+using Disunity.Hosting;
+using Disunity.Native;
+
+namespace UnityEngine;
+
+public partial class Transform
+{
+    /// <summary>The local position, rotation and scale. A rectangle laid out inside another rectangle takes its x and y
+    /// from its anchors, pivot and anchored position, as the layout places it, so its local position, matrices and
+    /// corners move when the anchored position or the parent's size changes.</summary>
+    private unsafe DisunityTransform ReadLocal()
+    {
+        DisunityTransform value;
+        DisunityHost.ThrowIfError(NativeBindings.disunity_transform_read(DisunityHost.WorldHandle, gameObject.NativeHandle, &value));
+        if (this is RectTransform rect && rect.LayoutPosition() is { } xy) (value.x, value.y) = (xy.x, xy.y);
+        return value;
+    }
+    /// <summary>Stores the local values. For a rectangle laid out inside another rectangle, a new x or y sets the
+    /// anchored position that puts it there; writing back the place it already has leaves the anchored position alone,
+    /// so setting only the rotation, scale or z never moves it.</summary>
+    private unsafe void WriteLocal(DisunityTransform value)
+    {
+        if (this is RectTransform rect && rect.LayoutPosition() is { } placed && (placed.x != value.x || placed.y != value.y))
+            rect.PlaceAt(new Vector2(value.x, value.y));
+        DisunityHost.ThrowIfError(NativeBindings.disunity_transform_write(DisunityHost.WorldHandle, gameObject.NativeHandle, &value));
+        MarkChanged();
+    }
+    public unsafe Quaternion rotation
+    {
+        get
+        {
+            float x, y, z, w;
+            DisunityHost.ThrowIfError(NativeBindings.disunity_rotation_read(DisunityHost.WorldHandle, gameObject.NativeHandle, &x, &y, &z, &w));
+            return new(x, y, z, w);
+        }
+        set
+        {
+            DisunityHost.ThrowIfError(NativeBindings.disunity_rotation_write(DisunityHost.WorldHandle, gameObject.NativeHandle, value.x, value.y, value.z, value.w));
+            MarkChanged();
+        }
+    }
+    public Vector3 localScale
+    {
+        get { var value = ReadLocal(); return new(value.sx, value.sy, value.sz); }
+        set { var current = ReadLocal(); current.sx = value.x; current.sy = value.y; current.sz = value.z; WriteLocal(current); }
+    }
+    public Vector3 localPosition
+    {
+        get { var value = ReadLocal(); return new(value.x, value.y, value.z); }
+        set { var current = ReadLocal(); current.x = value.x; current.y = value.y; current.z = value.z; WriteLocal(current); }
+    }
+    public Quaternion localRotation
+    {
+        get { var value = ReadLocal(); return new(value.qx, value.qy, value.qz, value.qw); }
+        set { var current = ReadLocal(); current.qx = value.x; current.qy = value.y; current.qz = value.z; current.qw = value.w; WriteLocal(current); }
+    }
+}
