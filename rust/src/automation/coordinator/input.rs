@@ -20,7 +20,12 @@ impl AutomationObserver {
 
     /// Inject a flight key for one local player (0-based).
     pub(super) fn inject_player_key(&self, player: usize, index: i32, value: i32) -> bool {
-        input_ffi::inject_player_key(&self.input, i32::try_from(player).unwrap_or(i32::MIN), index, value);
+        input_ffi::inject_player_key(
+            &self.input,
+            i32::try_from(player).unwrap_or(i32::MIN),
+            index,
+            value,
+        );
         !self.input.injection_rejected()
     }
 

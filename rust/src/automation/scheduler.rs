@@ -2113,14 +2113,12 @@ mod tests {
         }));
         let writes = player
             .iter()
-            .filter(|e| {
-                e.write_player_key == Some((PlayerKey::Thrust, PlayerSlot::One, 1))
-            })
+            .filter(|e| e.write_player_key == Some((PlayerKey::Thrust, PlayerSlot::One, 1)))
             .count();
         assert_eq!(writes, 3, "thrust is written on every held update");
-        assert!(player.iter().any(|e| {
-            e.release_player_key == Some((PlayerKey::Thrust, PlayerSlot::One))
-        }));
+        assert!(player
+            .iter()
+            .any(|e| { e.release_player_key == Some((PlayerKey::Thrust, PlayerSlot::One)) }));
         assert!(player
             .iter()
             .all(|e| e.write_key.is_none() && e.release_key.is_none()));

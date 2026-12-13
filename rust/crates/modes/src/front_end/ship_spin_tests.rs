@@ -90,10 +90,7 @@ impl InputRuntime for Driver {
                 let [DisplayEvent::Acquire, DisplayEvent::Submit, DisplayEvent::Registered(armed), DisplayEvent::Present] =
                     &shown.events[shown.events.len() - 4..]
                 else {
-                    panic!(
-                        "completed spin did not arm the restore: {:?}",
-                        shown.events
-                    );
+                    panic!("completed spin did not arm the restore: {:?}", shown.events);
                 };
                 shown.delivery.sender().send(receipt(*armed, 1.25)).unwrap();
                 (*armed, shown.events.len())
@@ -410,9 +407,9 @@ fn ship_spin_reports_picker_restored_after_player_exit_or_natural_end_only() {
         true,
         |cx, io, driver| {
             for (ship, cancel, interrupt, restored) in [
-                (1, false, false, true), // the one-frame fixture ends naturally
-                (1, true, false, true),  // player exit while playing
-                (1, false, true, false), // abort before the first callback
+                (1, false, false, true),  // the one-frame fixture ends naturally
+                (1, true, false, true),   // player exit while playing
+                (1, false, true, false),  // abort before the first callback
                 (2, false, false, false), // missing movie
                 (3, false, false, false), // undecodable movie
                 (4, false, false, false), // not a video
@@ -423,7 +420,11 @@ fn ship_spin_reports_picker_restored_after_player_exit_or_natural_end_only() {
                 do_ship_spin(cx, io, invocation, None);
                 assert_eq!(
                     driver.restored.take(),
-                    if restored { vec![invocation] } else { Vec::new() },
+                    if restored {
+                        vec![invocation]
+                    } else {
+                        Vec::new()
+                    },
                     "ship {ship} cancel={cancel} interrupt={interrupt}"
                 );
                 driver.events.take();

@@ -243,7 +243,6 @@ mod tests {
         }
     }
 
-
     #[test]
     fn ship_spin_capture_reports_restore_after_player_exit_or_natural_end() {
         use CheckpointView::*;
@@ -253,7 +252,11 @@ mod tests {
             let live = ShipSpinInvocation::new(1);
             spin.observe(&ShipSpinStarted(stale));
             spin.observe(&ShipSpinStarted(live));
-            assert_eq!(spin.observe(&ShipSpinPickerRestored(live)), None, "no terminal");
+            assert_eq!(
+                spin.observe(&ShipSpinPickerRestored(live)),
+                None,
+                "no terminal"
+            );
             assert_eq!(
                 spin.observe(&ShipSpinTerminal {
                     invocation: stale,

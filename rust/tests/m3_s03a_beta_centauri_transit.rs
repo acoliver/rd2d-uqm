@@ -22,13 +22,12 @@ use uqm_rust::automation::star_flight::StarTarget;
 fn repo_root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .parent()
-        .expect("rust/ has a parent")
+        .unwrap_or_else(|| panic!("{} has no parent", env!("CARGO_MANIFEST_DIR")))
         .to_path_buf()
 }
 
 fn scratch_dir() -> PathBuf {
-    repo_root()
-        .join("tmp/rd2d/m3-s03a-beta-centauri-transit-01")
+    repo_root().join("tmp/rd2d/m3-s03a-beta-centauri-transit-01")
 }
 
 fn route_path() -> PathBuf {
@@ -36,8 +35,7 @@ fn route_path() -> PathBuf {
 }
 
 fn s02_save_path() -> PathBuf {
-    repo_root()
-        .join("tmp/rd2d/proof/run-20261206-192215-Clnxgq/config/save/uqmsave.01")
+    repo_root().join("tmp/rd2d/proof/run-20261206-192215-Clnxgq/config/save/uqmsave.01")
 }
 
 fn route_text() -> String {
@@ -48,10 +46,9 @@ fn route_text() -> String {
 #[test]
 fn route_parses_and_validates_as_a_normal_load_transit_script() {
     let text = route_text();
-    let document = parse_script(text.as_bytes(), route_path())
-        .expect("the transit route must parse");
-    let script = validate_script(document, route_path())
-        .expect("the transit route must validate");
+    let document =
+        parse_script(text.as_bytes(), route_path()).expect("the transit route must parse");
+    let script = validate_script(document, route_path()).expect("the transit route must validate");
     assert_eq!(script.name(), "campaign-s03a-beta-centauri-transit");
     // The historical save lacked encounters and must never be used: the
     // route carries no embedded start_save; the harness stages the pinned
@@ -60,7 +57,7 @@ fn route_parses_and_validates_as_a_normal_load_transit_script() {
         script.start_save().is_none(),
         "the transit route must not embed a start_save"
     );
-    assert_eq!(u32::from(script.seed()), 1437213464);
+    assert_eq!(script.seed(), 1437213464);
 }
 
 #[test]
@@ -161,10 +158,7 @@ fn catalog_sixty_one_is_beta_centauri_and_eighty_two_is_sol() {
     assert_eq!(sol.index(), 82);
     assert_eq!(sol.coordinates(), (1752, 1450));
     // Numeric targets in the route resolve to the same catalog entries.
-    assert_eq!(
-        serde_json::from_str::<StarTarget>("61").unwrap(),
-        beta
-    );
+    assert_eq!(serde_json::from_str::<StarTarget>("61").unwrap(), beta);
     assert_eq!(serde_json::from_str::<StarTarget>("82").unwrap(), sol);
 }
 
@@ -174,10 +168,9 @@ fn pinned_s02_save_carries_the_verified_entry_state_and_encounters() {
     // 3449 raw fuel / 1464 RU / 46 crew, and contain the nine Ilwrath plus
     // one Pkunk encounter records that motivated the crowding hypothesis.
     // The historical save (no Enct chunk) is never referenced here.
-    let bytes = std::fs::read(s02_save_path())
-        .expect("read the pinned fresh S02 save");
-    let save = uqm_save::decode::decode_save(&bytes)
-        .expect("the pinned S02 save must decode as UMS v1");
+    let bytes = std::fs::read(s02_save_path()).expect("read the pinned fresh S02 save");
+    let save =
+        uqm_save::decode::decode_save(&bytes).expect("the pinned S02 save must decode as UMS v1");
     assert_eq!(save.summary.sis.fuel_on_board, 3449);
     assert_eq!(save.summary.sis.res_units, 1464);
     assert_eq!(save.summary.sis.crew_enlisted, 46);
@@ -194,6 +187,9 @@ fn pinned_s02_save_carries_the_verified_entry_state_and_encounters() {
         .iter()
         .filter(|entry| entry.race_id == uqm_engine::species::ship::PKUNK_SHIP)
         .count();
-    assert_eq!(ilwrath, 9, "fresh S02 carries nine Ilwrath encounter records");
+    assert_eq!(
+        ilwrath, 9,
+        "fresh S02 carries nine Ilwrath encounter records"
+    );
     assert_eq!(pkunk, 1, "fresh S02 carries one Pkunk encounter record");
 }

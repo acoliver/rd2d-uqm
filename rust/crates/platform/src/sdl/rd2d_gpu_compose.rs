@@ -329,8 +329,7 @@ impl GpuCompose {
             queue.write_buffer(&self.pixels, 0, &bytes);
         }
         if packed.records != self.last_records || pixel_bytes != self.bound_pixel_bytes {
-            let mut bytes =
-                vec![0u8; packed.records.len() * BYTE_LAYER_RECORD_BYTES as usize];
+            let mut bytes = vec![0u8; packed.records.len() * BYTE_LAYER_RECORD_BYTES as usize];
             for (chunk, record) in bytes
                 .chunks_exact_mut(BYTE_LAYER_RECORD_BYTES as usize)
                 .zip(&packed.records)
@@ -375,9 +374,7 @@ impl GpuCompose {
             let group = self
                 .compose
                 .bind_group(device, &frame, &self.uniform, destination)
-                .map_err(|error| {
-                    format!("RD2D GPU compose bind group failed: {error}")
-                })?;
+                .map_err(|error| format!("RD2D GPU compose bind group failed: {error}"))?;
             self.group = Some(group);
             self.group_layers = self.bound_layers;
         }
@@ -483,8 +480,8 @@ impl GpuCompose {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use uqm_engine::graphics::canvas::PixelFormat as CanvasFormat;
     use uqm_engine::graphics::canvas::Canvas;
+    use uqm_engine::graphics::canvas::PixelFormat as CanvasFormat;
     use uqm_engine::host::{Layer, PresentFrame};
 
     fn canvas(format: CanvasFormat, width: i32, height: i32, words: &[u32]) -> Canvas {

@@ -330,7 +330,11 @@ fn arilou_receipt_coordinator_rejects_non_qualifying_dispatches() {
     }
     assert_eq!(accepted_after(1, None), None, "no terminal");
     for outcome in [ShipSpinOutcome::Cancelled, ShipSpinOutcome::Natural] {
-        assert_eq!(accepted_after(2, Some(outcome)), None, "non-Arilou {outcome:?}");
+        assert_eq!(
+            accepted_after(2, Some(outcome)),
+            None,
+            "non-Arilou {outcome:?}"
+        );
     }
 
     // An aborted dispatch cannot be upgraded by a later terminal.

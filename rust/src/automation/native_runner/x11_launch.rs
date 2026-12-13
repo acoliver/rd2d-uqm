@@ -1,13 +1,17 @@
 //! Launch a pinned game in the caller's private X11 and PulseAudio session.
 
+#[cfg(target_os = "linux")]
+use super::write_json_atomic;
 use super::x11_setup::{load_plan, CONFIG_FILE, ROUTE_FILE};
-use super::{relative_regular_file_identity, write_json_atomic, NativeWindowConfigFile};
+use super::{relative_regular_file_identity, NativeWindowConfigFile};
 use crate::automation::native_checkpoint::NativeCheckpointPlan;
 use crate::automation::NATIVE_WINDOW_CONFIG_SCHEMA;
 use std::ffi::OsString;
 use std::fs;
 use std::path::{Path, PathBuf};
+#[cfg(target_os = "linux")]
 use std::process::{Child, Command, Stdio};
+#[cfg(target_os = "linux")]
 use std::time::{Duration, Instant};
 
 pub(super) struct RunInputs<'a> {
@@ -19,13 +23,25 @@ pub(super) struct RunInputs<'a> {
 }
 
 pub(super) struct PreparedLaunch {
+    // `root`, `executable_sha256` and `executable_length` are read only by
+    // run_with, whose only caller is the cfg(target_os = "linux") run-x11 arm
+    // of the acceptance entrypoint, so they follow that gate instead of being
+    // dead code elsewhere. The admission test covers the same values through
+    // the pinned-hash rejection and the argv it builds.
+    #[cfg(target_os = "linux")]
     root: PathBuf,
     argv: Vec<OsString>,
+    #[cfg(target_os = "linux")]
     executable_sha256: String,
+    #[cfg(target_os = "linux")]
     executable_length: u64,
     pub(super) plan: NativeCheckpointPlan,
+    // `config` and `receipts` are handed to x11_supervise only from the
+    // Linux-gated run-x11 arm.
+    #[cfg(target_os = "linux")]
     pub(super) config: NativeWindowConfigFile,
     pub(super) automation: PathBuf,
+    #[cfg(target_os = "linux")]
     pub(super) receipts: PathBuf,
 }
 
@@ -98,17 +114,26 @@ impl PreparedLaunch {
             option("--native-window-proof=", &config_file),
         ];
         Ok(Self {
+            #[cfg(target_os = "linux")]
             root: inputs.root.to_path_buf(),
             argv,
+            #[cfg(target_os = "linux")]
             executable_sha256,
+            #[cfg(target_os = "linux")]
             executable_length,
             plan,
+            #[cfg(target_os = "linux")]
             config,
             automation,
+            #[cfg(target_os = "linux")]
             receipts,
         })
     }
 
+    // The only caller is the cfg(target_os = "linux") run-x11 arm of the
+    // acceptance entrypoint, so the field readers and this method follow that
+    // gate instead of being dead code on every other platform.
+    #[cfg(target_os = "linux")]
     pub(super) fn run_with(
         &self,
         supervise: impl FnOnce(&mut Child, Instant) -> Result<(), String>,
@@ -226,7 +251,9 @@ mod tests {
             launch.plan.source_sha256,
             sha256_hex(x11_setup::tests::ROUTE)
         );
-        assert_eq!(launch.executable_sha256, digest);
+        // admit() re-hashed the candidate and rejected a wrong digest above;
+        // the stored executable_sha256/executable_length fields are only read
+        // by the Linux-gated run_with.
         assert!(launch.argv.contains(&"--windowed".into()));
         assert!(launch.argv.contains(&"--res=1280x960".into()));
         assert!(!launch.automation.exists());

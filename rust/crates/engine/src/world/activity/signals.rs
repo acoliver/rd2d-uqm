@@ -35,7 +35,7 @@ impl ActivityState {
     }
     pub fn set_activity(&mut self, value: u16) {
         self.value
-            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |current| {
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |current| {
                 let pending = (current >> 16) as u16;
                 Some((current & !0xffff) | u64::from(value | pending))
             })
@@ -49,7 +49,7 @@ impl ActivityState {
             "foreign campaign signal acknowledgement"
         );
         self.value
-            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |current| {
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |current| {
                 let pending = if current >> 32 == seen.value >> 32 {
                     ((current >> 16) as u16) & !flags
                 } else {
@@ -78,7 +78,7 @@ impl ActivityControl {
     pub fn raise_flags(&self, flags: u16) -> u16 {
         assert_eq!(flags & 0xff, 0, "signals cannot replace the campaign mode");
         self.value
-            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |current| {
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |current| {
                 let epoch = (current >> 32)
                     .checked_add(1)
                     .filter(|&next| next <= u64::from(u32::MAX))

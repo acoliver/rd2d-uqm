@@ -73,7 +73,7 @@ pub fn save_game(
     name: &CStr,
 ) -> anyhow::Result<Summary> {
     let result = (|| -> anyhow::Result<Summary> {
-        let mut captured = capture(cx, solar, name.to_bytes())?;
+        let captured = capture(cx, solar, name.to_bytes())?;
         let preview = captured.save.summary.clone();
         if let Err(error) = SaveSlots::new(files).write(usize::from(slot), &captured.save) {
             captured.reject(cx.world);

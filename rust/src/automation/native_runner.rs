@@ -5,6 +5,7 @@ mod x11;
 mod x11_finish;
 #[cfg(any(target_os = "linux", test))]
 mod x11_launch;
+#[cfg(any(target_os = "linux", test))]
 mod x11_receipt;
 #[cfg(any(target_os = "linux", test))]
 mod x11_setup;

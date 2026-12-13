@@ -1,13 +1,19 @@
 //! Final checks after the supervised Linux child has exited.
 
-use super::{read_regular_file_nofollow_bounded, NativeWindowChildState, TraceRecord};
+#[cfg(target_os = "linux")]
+use super::read_regular_file_nofollow_bounded;
+use super::{NativeWindowChildState, TraceRecord};
 use crate::automation::lifecycle::TeardownReceipt;
 use crate::automation::native_checkpoint::NativeCheckpointPlan;
 use crate::automation::outcome::TerminalClass;
 use crate::automation::trace::RecordKind;
+#[cfg(target_os = "linux")]
 use std::path::Path;
+#[cfg(target_os = "linux")]
 use std::process::ExitStatus;
 
+// Only the Linux-only x11_supervise module reads the exit evidence.
+#[cfg(target_os = "linux")]
 pub(super) fn verify_exit(
     output: &Path,
     status: ExitStatus,

@@ -5,7 +5,12 @@ use std::process::Command;
 
 use serde::Deserialize;
 
-const NATIVE_REGISTRY: &[&str] = &["sdl2-sys", "oboe-sys"];
+// Registry crates whose C build step is reviewed. sdl2-sys and oboe-sys
+// build their vendored C; blake3 enters only through the vendored Real
+// Disunity graph under the rd2d feature (worldrunner-asset-id and
+// worldrunner-world-schema) and compiles its optimized kernels with cc when
+// no pure-Rust or assembly backend is selected.
+const NATIVE_REGISTRY: &[&str] = &["sdl2-sys", "oboe-sys", "blake3"];
 const BUILD_TOOLS: &[&str] = &["cc", "cmake", "bindgen", "cxx-build"];
 const SDL_PROBES: &[&str] = &["build.rs", "crates/platform/build.rs"];
 
@@ -74,6 +79,7 @@ fn inspect_package(
     package: &Package,
     members: &BTreeSet<PathBuf>,
     rust: &Path,
+    vendor: &Path,
     first_party: bool,
 ) -> Result<(), String> {
     if first_party {
@@ -101,6 +107,12 @@ fn inspect_package(
                 ));
             }
             if let Some(path) = &dependency.path {
+                // The pinned Real Disunity snapshot under vendor/ is a
+                // third-party tree consumed through the rd2d feature's path
+                // dependencies; it is not a workspace member.
+                if path.starts_with(vendor) {
+                    continue;
+                }
                 if !members.contains(&path.join("Cargo.toml")) {
                     return Err(format!("non-workspace path dependency {}", path.display()));
                 }
@@ -180,17 +192,29 @@ pub fn check(root: &Path) -> Result<(), String> {
     if !output.status.success() {
         return Err("git ls-files failed".into());
     }
+    let vendor = root.join("vendor");
     for name in output.stdout.split(|b| *b == 0).filter(|b| !b.is_empty()) {
         let path = root.join(std::str::from_utf8(name).map_err(|e| e.to_string())?);
         if path.file_name().is_some_and(|n| n == "Cargo.toml") && !manifests.contains(&path) {
-            return Err(format!(
-                "tracked manifest outside workspace: {}",
-                path.display()
-            ));
+            // The pinned Real Disunity snapshot under vendor/ is a third-party
+            // tree, not a workspace member; its manifests are read through the
+            // rd2d path dependencies, not governed by this policy.
+            if !path.starts_with(&vendor) {
+                return Err(format!(
+                    "tracked manifest outside workspace: {}",
+                    path.display()
+                ));
+            }
         }
     }
     for package in &metadata.packages {
-        inspect_package(package, &manifests, &rust, ids.contains(&package.id))?;
+        inspect_package(
+            package,
+            &manifests,
+            &rust,
+            &vendor,
+            ids.contains(&package.id),
+        )?;
     }
     println!(
         "deps: {} workspace packages, {} resolved packages, native registry allowlist: {}",
@@ -226,11 +250,32 @@ mod tests {
             source: Some("registry+crates.io".into()),
             links: None,
         };
-        assert!(inspect_package(&p, &BTreeSet::new(), Path::new("rust"), false).is_err());
+        assert!(inspect_package(
+            &p,
+            &BTreeSet::new(),
+            Path::new("rust"),
+            Path::new("vendor"),
+            false
+        )
+        .is_err());
         p.name = "oboe-sys".into();
-        assert!(inspect_package(&p, &BTreeSet::new(), Path::new("rust"), false).is_ok());
+        assert!(inspect_package(
+            &p,
+            &BTreeSet::new(),
+            Path::new("rust"),
+            Path::new("vendor"),
+            false
+        )
+        .is_ok());
         p.name = "cmake".into();
-        assert!(inspect_package(&p, &BTreeSet::new(), Path::new("rust"), false).is_ok());
+        assert!(inspect_package(
+            &p,
+            &BTreeSet::new(),
+            Path::new("rust"),
+            Path::new("vendor"),
+            false
+        )
+        .is_ok());
     }
     #[test]
     fn workspace_dependency_policy_passes_current_tree() {
@@ -253,12 +298,18 @@ mod tests {
             source: None,
             links: None,
         };
-        assert!(inspect_package(&package, &members, root.path(), true).is_ok());
+        assert!(
+            inspect_package(&package, &members, root.path(), Path::new("vendor"), true).is_ok()
+        );
         package.links = Some("native".into());
-        assert!(inspect_package(&package, &members, root.path(), true).is_err());
+        assert!(
+            inspect_package(&package, &members, root.path(), Path::new("vendor"), true).is_err()
+        );
         package.links = None;
         fs::write(&manifest, "[package]\nversion=\"0.0.0\"\npublish=false\n").unwrap();
-        assert!(inspect_package(&package, &members, root.path(), true).is_err());
+        assert!(
+            inspect_package(&package, &members, root.path(), Path::new("vendor"), true).is_err()
+        );
         fs::write(&manifest, valid).unwrap();
         for name in BUILD_TOOLS {
             package.dependencies = vec![Dependency {
@@ -266,21 +317,30 @@ mod tests {
                 kind: Some("build".into()),
                 path: None,
             }];
-            assert!(inspect_package(&package, &members, root.path(), true).is_err());
+            assert!(
+                inspect_package(&package, &members, root.path(), Path::new("vendor"), true)
+                    .is_err()
+            );
         }
         package.dependencies = vec![Dependency {
             name: "member".into(),
             kind: None,
             path: Some(root.path().join("outside")),
         }];
-        assert!(inspect_package(&package, &members, root.path(), true).is_err());
+        assert!(
+            inspect_package(&package, &members, root.path(), Path::new("vendor"), true).is_err()
+        );
         package.dependencies[0].path = Some(root.path().to_owned());
-        assert!(inspect_package(&package, &members, root.path(), true).is_ok());
+        assert!(
+            inspect_package(&package, &members, root.path(), Path::new("vendor"), true).is_ok()
+        );
         package.targets = vec![Target {
             kind: vec!["custom-build".into()],
             src_path: root.path().join("build.rs"),
         }];
-        assert!(inspect_package(&package, &members, root.path(), true).is_err());
+        assert!(
+            inspect_package(&package, &members, root.path(), Path::new("vendor"), true).is_err()
+        );
         package.dependencies = vec![
             Dependency {
                 name: "sdl2".into(),
@@ -293,11 +353,17 @@ mod tests {
                 path: None,
             },
         ];
-        assert!(inspect_package(&package, &members, root.path(), true).is_ok());
+        assert!(
+            inspect_package(&package, &members, root.path(), Path::new("vendor"), true).is_ok()
+        );
         package.dependencies[1].name = "other".into();
-        assert!(inspect_package(&package, &members, root.path(), true).is_err());
+        assert!(
+            inspect_package(&package, &members, root.path(), Path::new("vendor"), true).is_err()
+        );
         package.dependencies[1].name = "pkg-config".into();
         package.targets[0].src_path = root.path().join("unapproved.rs");
-        assert!(inspect_package(&package, &members, root.path(), true).is_err());
+        assert!(
+            inspect_package(&package, &members, root.path(), Path::new("vendor"), true).is_err()
+        );
     }
 }

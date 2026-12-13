@@ -28,6 +28,9 @@ pub(super) struct HeldTransaction<'a> {
 }
 
 impl HeldTransaction<'_> {
+    // Only the Linux-only x11_supervise module acknowledges through the real
+    // X11 capture; the transaction test drives acknowledge_with directly.
+    #[cfg(target_os = "linux")]
     pub(super) fn acknowledge(
         &self,
         cursor: &mut TraceCursor,
@@ -61,10 +64,13 @@ impl HeldTransaction<'_> {
             || Ok(trace.as_slice()),
         )
         .map_err(|error| error.to_string())?;
+        // require_held above re-read the state through the reader's schema
+        // validation, which rejects a non-v2 publication, so the committed
+        // trace prefix is present here.
         let commitment = state
             .trace_prefix
             .as_ref()
-            .expect("strict verification requires v2");
+            .ok_or_else(|| "X11 transaction lost its committed trace prefix".to_string())?;
         let prefix = &trace[..commitment.byte_length as usize];
         let records = cursor.loaded_records(state.semantic.trace_record_count as usize);
         let latest = records

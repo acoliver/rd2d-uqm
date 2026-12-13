@@ -83,6 +83,10 @@ pub(crate) fn normalize_native_capture(
 /// samples, including those under transparent alpha. Ignore alpha and PNG
 /// encoding differences. Do not resample or apply a color profile. Reject
 /// 16-bit samples rather than narrowing them.
+// Only the Linux X11 transaction verifies SDL checkpoints; its own module is
+// cfg-gated, so this consumer follows the same gate instead of being dead
+// code on every other platform.
+#[cfg(any(target_os = "linux", test))]
 pub(crate) fn validate_sdl_checkpoint_rgb(
     sdl_png: &[u8],
     native_png: &[u8],
@@ -97,8 +101,10 @@ pub(crate) fn validate_sdl_checkpoint_rgb(
     let native_rgb =
         decode_checkpoint_rgb(native_png, width, height, byte_budget, "native capture")?;
     let differing = sdl_rgb
-        .chunks_exact(3)
-        .zip(native_rgb.chunks_exact(3))
+        .as_chunks::<3>()
+        .0
+        .iter()
+        .zip(native_rgb.as_chunks::<3>().0)
         .filter(|(left, right)| left != right)
         .count();
     if differing == 0 {
@@ -118,6 +124,7 @@ pub(crate) fn validate_sdl_checkpoint_rgb(
 /// grayscale and palette images expand to RGB by exact sample mapping, RGB and
 /// RGBA keep their stored samples (alpha stays hidden in the output), and any
 /// 16-bit bit depth is rejected instead of truncated.
+#[cfg(any(target_os = "linux", test))]
 fn decode_checkpoint_rgb(
     bytes: &[u8],
     expected_width: u32,

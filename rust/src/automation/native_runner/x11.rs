@@ -21,6 +21,9 @@ pub(super) struct X11Capture {
 
 /// Check that exactly one viewable client belongs to the tracked PID before
 /// and after capture. The caller still has to verify the image against SDL.
+// Only the Linux transaction acknowledges a held presentation through this
+// wrapper; its test double exercises capture_with directly.
+#[cfg(target_os = "linux")]
 pub(super) fn capture(
     pid: u32,
     expected: NativeWindowBounds,
@@ -160,13 +163,17 @@ fn bounded_output(
     let read = child
         .stdout
         .take()
-        .expect("piped stdout")
-        .take((limit as u64).saturating_add(1))
-        .read_to_end(&mut bytes);
+        .ok_or_else(|| format!("{program} had no piped stdout"))
+        .and_then(|stdout| {
+            stdout
+                .take((limit as u64).saturating_add(1))
+                .read_to_end(&mut bytes)
+                .map_err(|error| format!("read {program} output: {error}"))
+        });
     let status = child
         .wait()
         .map_err(|error| format!("wait for {program}: {error}"))?;
-    read.map_err(|error| format!("read {program}: {error}"))?;
+    read?;
     if bytes.len() > limit {
         return Err(format!("{program} exceeded its X11 output budget"));
     }

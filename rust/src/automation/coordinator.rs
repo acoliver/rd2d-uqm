@@ -26,9 +26,9 @@ use input::discard_held_repeat;
 mod native_battle;
 mod native_graphics;
 mod restore_receipt;
-mod ship_spin_capture;
 #[cfg(test)]
 mod restore_receipt_tests;
+mod ship_spin_capture;
 #[cfg(all(test, feature = "debug-process"))]
 mod ship_spin_trace_tests;
 pub(super) use native_graphics::MAIN_MENU_COMMITTED_OBSERVATION;

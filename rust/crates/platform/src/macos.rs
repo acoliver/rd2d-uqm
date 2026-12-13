@@ -13,7 +13,10 @@ pub use directory_watch::DirectoryWatch;
 
 /// Darwin uptime in the same time domain as CoreMedia's host clock.
 pub fn uptime_raw_ns() -> Option<u64> {
-    let mut stamp = libc::timespec { tv_sec: 0, tv_nsec: 0 };
+    let mut stamp = libc::timespec {
+        tv_sec: 0,
+        tv_nsec: 0,
+    };
     // SAFETY: clock_gettime writes one timespec to this live, aligned pointer.
     if unsafe { libc::clock_gettime(libc::CLOCK_UPTIME_RAW, &mut stamp) } != 0 {
         return None;
