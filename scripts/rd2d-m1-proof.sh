@@ -17,7 +17,6 @@ fail() { log "FAIL: $*"; exit 1; }
 
 # Parse arguments
 GUIDED_MODE=0
-BACKEND="rd2d"
 UNFILTERED=0
 CAMPAIGN_ROUTE=0
 SCENARIO_JSON=""
@@ -61,10 +60,6 @@ while [[ $# -gt 0 ]]; do
             ;;
         --guided)
             GUIDED_MODE=1
-            shift
-            ;;
-        --sdl)
-            BACKEND="sdl"
             shift
             ;;
         --unfiltered)
@@ -111,7 +106,7 @@ log "=== Preflight ==="
 
 # Check binary exists
 if [[ ! -x "${UQM_BIN}" ]]; then
-    fail "UQM binary not found at ${UQM_BIN}. Build with: cargo +1.97.0 build -p uqm --bin uqm --features rd2d"
+    fail "UQM binary not found at ${UQM_BIN}. Build with: cargo build -p uqm --bin uqm"
 fi
 
 # Check content
@@ -201,13 +196,8 @@ if [[ "${GUIDED_MODE}" -eq 0 ]]; then
     )
 fi
 
-# Set backend environment
-if [[ "${BACKEND}" == "rd2d" ]]; then
-    export UQM_RD2D=1
-    export RUST_LOG="${RUST_LOG:-info},uqm_engine::logging=debug"
-else
-    unset UQM_RD2D
-fi
+# RD on a winit window is the only presenter; no backend selector.
+export RUST_LOG="${RUST_LOG:-info},uqm_engine::logging=debug"
 
 log "Command: ${CMD[*]}"
 "${CMD[@]}" >"${RUN_DIR}/logs/stdout.log" 2>&1 &
@@ -403,17 +393,15 @@ if [[ $EXPECTED_MIN -gt 1 && -z "${UQM_PROOF_CAPTURE_ACK:-}" ]]; then
     fi
 fi
 
-# RD2D proof markers (only for RD2D backend)
-if [[ "${BACKEND}" == "rd2d" ]]; then
-    if ! grep -q "RD2D_ADAPTER:.*backend=Metal" "${RUN_DIR}/logs/stdout.log"; then
-        fail "RD2D Metal backend not evidenced in ${RUN_DIR}/logs/stdout.log"
-    fi
-    if ! grep -q "RD2D_FIRST_SUBMIT" "${RUN_DIR}/logs/stdout.log"; then
-        fail "RD2D_FIRST_SUBMIT not evidenced in ${RUN_DIR}/logs/stdout.log"
-    fi
-    if ! grep -Eq 'RD2D: presented=[0-9]+ submitted=[0-9]{2,}' "${RUN_DIR}/logs/stdout.log"; then
-        fail "No continuing RD2D submissions evidenced in ${RUN_DIR}/logs/stdout.log"
-    fi
+# RD2D proof markers (RD is the only presenter).
+if ! grep -q "RD2D_ADAPTER:.*backend=Metal" "${RUN_DIR}/logs/stdout.log"; then
+    fail "RD2D Metal backend not evidenced in ${RUN_DIR}/logs/stdout.log"
+fi
+if ! grep -q "RD2D_FIRST_SUBMIT" "${RUN_DIR}/logs/stdout.log"; then
+    fail "RD2D_FIRST_SUBMIT not evidenced in ${RUN_DIR}/logs/stdout.log"
+fi
+if ! grep -Eq 'RD2D: presented=[0-9]+ submitted=[0-9]{2,}' "${RUN_DIR}/logs/stdout.log"; then
+    fail "No continuing RD2D submissions evidenced in ${RUN_DIR}/logs/stdout.log"
 fi
 
 # Teardown receipt must report terminal success.
@@ -450,7 +438,6 @@ Run Directory: ${RUN_DIR}
 UQM PID: ${UQM_PID}
 Window ID: ${WINDOW_ID}
 Mode: $([ "${GUIDED_MODE}" -eq 1 ] && echo "Guided" || echo "Automation")
-Backend: ${BACKEND}
 Exit Code: ${EXIT_CODE}
 
 Evidence:

@@ -198,7 +198,7 @@ mod tests {
     use super::*;
     use crate::app::{run, Application};
     use crate::mainloop::options::ParsedOptions;
-    use uqm_engine::Game;
+    use uqm_engine::{host::install_test, Game};
 
     const CHILD: &str = "UQM_U02_LAUNCH_PROBE_CHILD";
 
@@ -254,7 +254,7 @@ mod tests {
     }
 
     fn launch() -> (i32, Scope, Application) {
-        uqm_platform::install(false);
+        install_test(false);
         let root = std::env::current_dir().unwrap();
         let content = content_fixture(&root, false);
         let options = ParsedOptions {
@@ -318,7 +318,7 @@ mod tests {
         if isolate(test, false) {
             return;
         }
-        uqm_platform::install(false);
+        install_test(false);
         let root = std::env::current_dir().unwrap();
         let content = content_fixture(&root, true);
         let options = ParsedOptions {
@@ -393,7 +393,7 @@ mod tests {
         if isolate(name, false) {
             return;
         }
-        uqm_platform::install(false);
+        install_test(false);
         let root = std::env::current_dir().unwrap();
         let content = content_fixture(&root, true);
         let options = ParsedOptions {

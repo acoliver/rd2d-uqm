@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use super::rodio_device::RODIO;
 use super::system::{OsDisk, OsSystem};
-use crate::sdl::{input, SdlDisplay};
+use crate::rd2d::RdDisplay;
 use uqm_engine::callback::Dispatch;
 use uqm_engine::host::clock::{Clock, RealClock, ReplayClock};
 use uqm_engine::host::{
@@ -19,15 +19,13 @@ fn open_display(
     width: i32,
     height: i32,
 ) -> Result<Box<dyn Display>, String> {
-    #[cfg(feature = "rd2d")]
-    if std::env::var_os("UQM_RD2D").is_some() {
-        // The RD path is an explicit opt-in and never falls back: a failed
-        // startup is a visible error, not a silent swap to stock SDL.
-        return Ok(Box::new(crate::sdl::RdDisplay::open(
-            flags, position, width, height,
-        )?));
-    }
-    Ok(Box::new(SdlDisplay::open(flags, position, width, height)?))
+    // RD is the only desktop presenter; there is no renderer selection and
+    // no fallback. A failed startup is a visible error.
+    crate::rd2d::host::with_event_loop(|event_loop| -> Result<Box<dyn Display>, String> {
+        Ok(Box::new(RdDisplay::open(
+            event_loop, flags, position, width, height,
+        )?))
+    })
 }
 
 struct OsPlatform {
@@ -47,11 +45,9 @@ impl Platform for OsPlatform {
         &self.dispatch
     }
     fn poll_input(&self) -> Vec<HostEvent> {
-        input::poll()
+        crate::rd2d::host::pump_app_events()
     }
-    fn set_text_input(&self, on: bool) {
-        input::set_text_input(on);
-    }
+    fn set_text_input(&self, _on: bool) {}
     fn audio_output(&self, fill: FillAudio) -> Option<Box<dyn AudioOutput>> {
         super::audio_output::start(fill)
     }

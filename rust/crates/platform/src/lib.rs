@@ -2,7 +2,7 @@
 //! paths behind the engine's host ports. The game installs it at start-up.
 
 //! Unsafe code is allowed only in the modules that xtask quality's
-//! `UNSAFE_ALLOWED` lists: `sdl`, `macos`, `qos` and `os`.
+//! `UNSAFE_ALLOWED` lists: `rd2d`, `sdl`, `macos`, `qos` and `os`.
 
 use std::path::PathBuf;
 
@@ -14,13 +14,10 @@ pub mod net;
 pub mod os;
 #[cfg(target_os = "macos")]
 pub mod qos;
+pub mod rd2d;
 pub mod rodio_device;
 pub mod sdl;
 pub mod system;
-
-/// SDL allows one live context per process; tests that open one take turns.
-#[cfg(test)]
-pub(crate) static SDL_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 /// Build and install the process platform: the replay clock and audio for a
 /// replay, the OS clock and rodio otherwise.

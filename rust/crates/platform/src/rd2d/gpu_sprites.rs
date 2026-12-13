@@ -98,7 +98,8 @@ impl GpuSprites {
                     source_words.extend(source.indexes().iter().map(|&index| u32::from(index)));
                     let palette_offset = u32::try_from(source_words.len())
                         .map_err(|_| "sprite palette offset exceeds u32 word offsets")?;
-                    for color in source.palette().expect("indexed canvases have a palette") {
+                    let palette = source.palette().ok_or("indexed canvas has no palette")?;
+                    for color in palette {
                         source_words.push(
                             (u32::from(color.r) << 24)
                                 | (u32::from(color.g) << 16)
@@ -192,10 +193,8 @@ impl GpuSprites {
             ));
         }
         let mut completed = Vec::with_capacity(target.words().len());
-        for chunk in mapped.chunks_exact(4) {
-            completed.push(u32::from_le_bytes(
-                chunk.try_into().expect("four-byte word"),
-            ));
+        for chunk in mapped.as_chunks::<4>().0.iter() {
+            completed.push(u32::from_le_bytes(*chunk));
         }
         drop(mapped);
         readback.unmap();

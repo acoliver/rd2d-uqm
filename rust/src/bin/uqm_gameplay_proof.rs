@@ -497,7 +497,7 @@ fn complete_run_with(
         target: evidence.production.target.clone(),
         profile: evidence.production.profile.clone(),
         features: evidence.production.features.clone(),
-        renderer: "sdl2-software-dummy".into(),
+        renderer: "rd2d-winit".into(),
         seed: evidence.seed,
         input_identity: String::new(),
         provenance: evidence.provenance.clone(),
@@ -1257,9 +1257,9 @@ fn validate_manifest_identity(path: &Path, manifest: &LcarManifest) -> Result<()
             manifest.git_head
         ));
     }
-    if manifest.renderer != "sdl2-software-dummy" {
+    if manifest.renderer != "rd2d-winit" {
         return Err(format!(
-            "LCAR renderer {:?} is not the accepted renderer sdl2-software-dummy",
+            "LCAR renderer {:?} is not the accepted renderer rd2d-winit",
             manifest.renderer
         ));
     }
@@ -2684,7 +2684,7 @@ mod tests {
                 .iter()
                 .map(|feature| (*feature).into())
                 .collect(),
-            renderer: "sdl2-software-dummy".into(),
+            renderer: "rd2d-winit".into(),
             seed: 42,
             input_identity: String::new(),
             provenance: Provenance {

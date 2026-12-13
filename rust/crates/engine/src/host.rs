@@ -35,12 +35,14 @@ pub use joystick::{JoystickDevice, JoystickInfo, Joysticks};
 mod fallback;
 #[cfg(any(test, feature = "test-support"))]
 pub use fallback::queue_input;
+mod output_readback;
 mod platform;
 mod restore_delivery;
 mod system;
 pub use clock::Clock;
 pub use display::{Display, Layer, PresentFrame, SpriteStamp, TailSpriteBatch};
-pub use event::{HostEvent, WindowSurfaceChange, WindowSurfaceChangeReason};
+pub use event::{HostEvent, WindowSurfaceChange, WindowSurfaceChangeReason, WindowToken};
+pub use output_readback::OutputReadback;
 #[cfg(any(test, feature = "test-support"))]
 pub use platform::install_test;
 pub use platform::{

@@ -1,23 +1,20 @@
-//! The Real Disunity display: the game's composed frame drawn onto the same
-//! SDL-owned macOS window through the local engine snapshot under
+//! The Real Disunity display: the game's composed frame drawn onto the
+//! platform-owned winit window through the local engine snapshot under
 //! `vendor/real-disunity-57e96002` (base 57e96002 plus a local patch).
 //!
-//! The SDL window keeps its Cocoa (Metal) view and stays on the game thread,
-//! so `sdl/input.rs::poll` and window events work unchanged. The SDL software
-//! renderer is replaced by a wgpu surface created from the window's raw
-//! handle. Each present composes the ordered layers into one logical
-//! `{SCREEN_WIDTH}x{SCREEN_HEIGHT}` RGBA buffer on the CPU (the same order
-//! as the stock display, but no filters and no scanlines), uploads it as a
-//! persistent bottom-first RGBA8 texture and uses the engine's checked
+//! The winit window stays on the game thread, so `sdl/input.rs::poll` and
+//! window events work unchanged. The wgpu surface is created from the
+//! window's raw handle. Each present composes the ordered layers into one
+//! logical `{SCREEN_WIDTH}x{SCREEN_HEIGHT}` RGBA buffer on the CPU (the same
+//! order as the stock display, but no filters and no scanlines), uploads it
+//! as a persistent bottom-first RGBA8 texture and uses the engine's checked
 //! nearest-copy draw (`CopyOutput`/`CopySource`) to scale it into each
 //! acquired drawable.
 //!
-//! Select with `UQM_RD2D=1` (see `host::open_display`); a failed RD startup
-//! is a hard error and a failed present exits visibly, never a silent
-//! fallback to the stock renderer.
+//! RD is the only desktop presenter; a failed RD startup is a hard error and
+//! a failed present exits visibly, never a silent fallback.
 use std::time::{Duration, Instant};
 
-use sdl2::video::{FullscreenType, Window};
 use uqm_engine::graphics::canvas::{Canvas, PixelFormat};
 use uqm_engine::graphics::geometry::Rect;
 use uqm_engine::graphics::presentation_diagnostics::PresentationSample;
@@ -25,46 +22,95 @@ use uqm_engine::graphics::presented_frame::PresentedFrame;
 use uqm_engine::graphics::state::{GFXFLAGS_FULLSCREEN, SCREEN_HEIGHT, SCREEN_WIDTH};
 use uqm_engine::host::{
     Display, Layer, PresentFrame, RestoreArmed, RestoreDelivery, RestoreDeliveryStatus,
-    TailSpriteBatch, WindowSurfaceChange,
+    TailSpriteBatch, WindowSurfaceChange, WindowToken,
 };
 use uqm_engine::logging::diagnostic;
-#[cfg(target_os = "macos")]
-use wgpu::rwh::HasRawWindowHandle;
-#[cfg(target_os = "linux")]
 use wgpu::rwh::{HasDisplayHandle, HasWindowHandle};
 use worldrunner_render_gpu::submission::SubmissionAuthority;
 use worldrunner_render_gpu::surface::{AcquiredFrame, Presenter, SurfacePolicy};
 use worldrunner_render_post::{AttachmentView, CopyOutput, CopySource, ResourceRef};
 use worldrunner_render_post::{FrameConfig, Readback};
-#[path = "rd2d_gpu_compose.rs"]
 mod gpu_compose;
-#[path = "rd2d_gpu_sprites.rs"]
 mod gpu_sprites;
+pub mod host;
 use gpu_compose::GpuCompose;
 use gpu_sprites::GpuSprites;
 
-/// A `WgpuHasDisplayHandle` source for the macOS instance descriptor.
-///
-/// `wgpu-core` requires a display handle whenever the surface target carries
-/// none (`SurfaceTargetUnsafe::from_window` yields a window-only target), so
-/// the macOS instance must be created with one. The AppKit display handle is
-/// an empty owned value; this type provides it without borrowing the `!Send`
-/// SDL `Window`.
-#[cfg(target_os = "macos")]
-#[derive(Debug)]
-struct AppKitDisplaySource;
+/// The owned window plus its display handle, for the GPU surface. winit
+/// windows are `!Send`, but the surface is created on the owning thread and
+/// `WasmNotSendSync` holds on native targets, so wgpu accepts the window
+/// directly as a surface target.
+struct SurfaceWindow {
+    window: std::sync::Arc<WinitWindow>,
+    display: wgpu::rwh::RawDisplayHandle,
+}
 
-#[cfg(target_os = "macos")]
-impl wgpu::rwh::HasDisplayHandle for AppKitDisplaySource {
-    fn display_handle(&self) -> Result<wgpu::rwh::DisplayHandle<'_>, wgpu::rwh::HandleError> {
-        // SAFETY: the AppKit display handle borrows nothing.
-        Ok(unsafe {
-            wgpu::rwh::DisplayHandle::borrow_raw(wgpu::rwh::RawDisplayHandle::AppKit(
-                wgpu::rwh::AppKitDisplayHandle::new(),
-            ))
+impl SurfaceWindow {
+    /// Capture the window's raw display handle, reusing the shared Arc.
+    fn capture(window: &std::sync::Arc<WinitWindow>) -> Result<Self, String> {
+        let display = window
+            .display_handle()
+            .map_err(|e| format!("window display handle error: {e}"))?;
+        Ok(Self {
+            window: window.clone(),
+            display: display.as_raw(),
         })
     }
 }
+
+impl wgpu::rwh::HasDisplayHandle for SurfaceWindow {
+    fn display_handle(&self) -> Result<wgpu::rwh::DisplayHandle<'_>, wgpu::rwh::HandleError> {
+        // SAFETY: the raw display handle value is owned and lives as long as
+        // the GPU instance and surface created from it.
+        Ok(unsafe { wgpu::rwh::DisplayHandle::borrow_raw(self.display) })
+    }
+}
+
+impl SurfaceWindow {
+    /// The window's raw window handle value.
+    fn window_handle_raw(&self) -> Result<wgpu::rwh::RawWindowHandle, String> {
+        self.window
+            .window_handle()
+            .map(|h| h.as_raw())
+            .map_err(|e| format!("window handle error: {e}"))
+    }
+}
+
+impl wgpu::rwh::HasWindowHandle for SurfaceWindow {
+    fn window_handle(&self) -> Result<wgpu::rwh::WindowHandle<'_>, wgpu::rwh::HandleError> {
+        let raw = self
+            .window_handle_raw()
+            .map_err(|_| wgpu::rwh::HandleError::Unavailable)?;
+        // SAFETY: the raw window handle value is owned and lives as long as
+        // the surface created from it.
+        Ok(unsafe { wgpu::rwh::WindowHandle::borrow_raw(raw) })
+    }
+}
+
+/// A `Send + Sync + Debug` display-handle source for the wgpu instance
+/// descriptor. The raw display handle borrows nothing and is only consulted
+/// while the owning thread creates the instance and surface; marking it
+/// `Send + Sync` satisfies `WgpuHasDisplayHandle` without moving the window.
+#[derive(Debug)]
+struct OwnedDisplaySource(wgpu::rwh::RawDisplayHandle);
+
+impl wgpu::rwh::HasDisplayHandle for OwnedDisplaySource {
+    fn display_handle(&self) -> Result<wgpu::rwh::DisplayHandle<'_>, wgpu::rwh::HandleError> {
+        // SAFETY: the raw display handle value is owned and lives as long as
+        // the instance created from it.
+        Ok(unsafe { wgpu::rwh::DisplayHandle::borrow_raw(self.0) })
+    }
+}
+
+// SAFETY: the stored raw display handle is a plain value borrowed only during
+// instance and surface creation on the owning thread; it is never dereferenced
+// across threads.
+unsafe impl Send for OwnedDisplaySource {}
+// SAFETY: as above; the handle is never shared across threads.
+unsafe impl Sync for OwnedDisplaySource {}
+
+/// The platform-owned winit window type used by the RD presenter.
+pub use winit::window::Window as WinitWindow;
 
 /// The logical composition size: the M1 fixed-window RD path never presents
 /// at another size (no xBRZ, no scanlines).
@@ -86,7 +132,7 @@ const ENGINE_PIN: &str = "57e96002a6a917d5122fedc7f1c031149d0b47fb+local-patch";
 
 fn invalidate_restore_for_window_change(
     delivery: &mut RestoreDelivery,
-    owned_window_id: u32,
+    owned_window_id: WindowToken,
     change: WindowSurfaceChange,
 ) {
     if change.window_id == owned_window_id {
@@ -110,27 +156,32 @@ trait ReconfigureMutators {
 #[allow(dead_code)]
 impl ReconfigureMutators for RdDisplay {
     fn set_fullscreen_mode(&mut self, flags: i32) -> Result<(), String> {
-        self.window
-            .set_fullscreen(if flags & GFXFLAGS_FULLSCREEN != 0 {
-                FullscreenType::Desktop
-            } else {
-                FullscreenType::Off
-            })
-            .map_err(|e| format!("fullscreen: {e}"))
+        let fullscreen = if flags & GFXFLAGS_FULLSCREEN != 0 {
+            let monitor = self.window.current_monitor();
+            Some(winit::window::Fullscreen::Borderless(monitor))
+        } else {
+            None
+        };
+        self.window.set_fullscreen(fullscreen);
+        Ok(())
     }
 
     fn set_window_size(&mut self, width: i32, height: i32) -> Result<(), String> {
-        self.window
-            .set_size(width as u32, height as u32)
-            .map_err(|e| format!("set_size: {e}"))
+        let width = u32::try_from(width).map_err(|_| "invalid window width".to_string())?;
+        let height = u32::try_from(height).map_err(|_| "invalid window height".to_string())?;
+        let _ = self.window.request_inner_size(winit::dpi::Size::Physical(
+            winit::dpi::PhysicalSize::new(width, height),
+        ));
+        Ok(())
     }
 
     fn fullscreen_is_off(&self) -> bool {
-        self.window.fullscreen_state() == FullscreenType::Off
+        self.window.fullscreen().is_none()
     }
 
     fn window_size(&self) -> (u32, u32) {
-        self.window.size()
+        let size = self.window.inner_size();
+        (size.width, size.height)
     }
 
     fn resize_presenter(&mut self, size: [u32; 2]) -> Result<(), String> {
@@ -163,23 +214,19 @@ impl PresentSurface for RdDisplay {
         Ok(())
     }
 
-    fn acquire_outcome(&mut self, size: (u32, u32)) -> Result<AcquiredFrame, String> {
+    fn acquire_outcome(&mut self, _size: (u32, u32)) -> Result<AcquiredFrame, String> {
         let mut acquired = self
             .gpu
             .presenter
             .acquire(&self.gpu.device)
             .map_err(|e| format!("RD2D acquire failed: {e}"))?;
         if self.gpu_capture && self.submit_count == 0 && is_drawable_unavailable(&acquired) {
-            // The first draw can precede AppKit's visibility update for the SDL window.
-            // Pump without draining input, then retry the same frame before notifying automation.
+            // The first draw can precede the window system's visibility
+            // update. Sleep briefly and retry the same frame before notifying
+            // automation; the winit event loop is pumped elsewhere.
             diagnostic("RD2D_GPU_CAPTURE: retrying initial drawable after skip");
-            let mut pump = self
-                .sdl
-                .event_pump()
-                .map_err(|e| format!("SDL event pump: {e}"))?;
             acquired = retry_startup_drawable(acquired, || {
                 std::thread::sleep(Duration::from_millis(16));
-                pump.pump_events();
                 self.gpu
                     .presenter
                     .acquire(&self.gpu.device)
@@ -246,17 +293,14 @@ fn service_restore_with_pending_retirement(
     delivery.service_status(armed)
 }
 
-/// The SDL2 window plus the engine's checked present path.
+/// The winit window plus the engine's checked present path.
 ///
 /// Field order is drop order: restore delivery drops before the GPU state,
-/// whose surface borrows the window. The window drops before the joystick
-/// subsystem and SDL itself.
+/// whose surface borrows the window. The window drops last.
 pub struct RdDisplay {
     restore_delivery: RestoreDelivery,
-    gpu: Gpu,
-    window: Window,
-    _joysticks: sdl2::JoystickSubsystem,
-    sdl: sdl2::Sdl,
+    gpu: Gpu<'static>,
+    window: std::sync::Arc<WinitWindow>,
     flags: i32,
     size: (u32, u32),
     /// The composed pixels of the current frame, for capture readback.
@@ -271,6 +315,12 @@ pub struct RdDisplay {
     gpu_sprites: Option<GpuSprites>,
     /// Whether the one-shot tail-first submit diagnostic has fired.
     tail_logged: bool,
+    /// The platform-owned window token: opaque identity for surface-change
+    /// invalidation, never an OS or winit id.
+    token: WindowToken,
+    /// The OS window number for native-window proof (macOS NSWindow number).
+    #[cfg(feature = "debug-process")]
+    os_window_number: u32,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -291,11 +341,11 @@ enum PresentStage {
 }
 
 /// The engine device, queue, surface presenter and frame texture binding.
-struct Gpu {
+struct Gpu<'window> {
     _instance: wgpu::Instance,
     device: wgpu::Device,
     queue: wgpu::Queue,
-    presenter: Presenter<'static>,
+    presenter: Presenter<'window>,
     source: Option<CopySource>,
     source_texture: Option<wgpu::Texture>,
     gpu_compose: Option<GpuCompose>,
@@ -304,9 +354,12 @@ struct Gpu {
 }
 
 impl RdDisplay {
-    /// Open the SDL window with the platform's native view and build the RD
-    /// present path: a Metal view on macOS, a plain X11 window on Linux.
+    /// Open the winit window and build the RD present path. The event loop
+    /// must already exist on the main thread (see `crate::rd2d::host`); this
+    /// creates the window on that loop, captures its raw handles and builds
+    /// the GPU state.
     pub fn open(
+        event_loop: &winit::event_loop::EventLoop<()>,
         flags: i32,
         native_position: Option<(i32, i32)>,
         width: i32,
@@ -315,50 +368,41 @@ impl RdDisplay {
         eprintln!(
             "RD2D_INIT: flags=0x{flags:x} ({flags}) width={width} height={height} pin={ENGINE_PIN}"
         );
-        let sdl = sdl2::init().map_err(|e| format!("SDL2 init failed: {e}"))?;
-        let joysticks = sdl
-            .joystick()
-            .map_err(|e| format!("joystick subsystem: {e}"))?;
-        let video = sdl.video().map_err(|e| format!("video subsystem: {e}"))?;
-        // The Linux present path pairs SDL's Xlib window and display handles
-        // through wgpu raw-window-handle. Non-X11 video drivers (e.g.
-        // SDL_VIDEODRIVER=dummy) make the sdl2 0.37 raw window handle
-        // adapter panic, so fail here with a clear error instead.
-        #[cfg(target_os = "linux")]
-        {
-            let driver = video.current_video_driver();
-            if driver != "x11" {
-                return Err(format!(
-                    "RD2D on Linux requires the SDL x11 video driver, \
-                     but the current SDL video driver is '{driver}' \
-                     (set SDL_VIDEODRIVER=x11)"
-                ));
-            }
-        }
-        let mut window = video.window(
-            "The Ur-Quan Masters v0.8.0 (RD2D)",
-            width as u32,
-            height as u32,
-        );
-        window.position_centered();
+        let mut attributes = winit::window::Window::default_attributes()
+            .with_title("The Ur-Quan Masters v0.8.0 (RD2D)")
+            .with_inner_size(winit::dpi::PhysicalSize::new(
+                width.max(1) as u32,
+                height.max(1) as u32,
+            ));
         if let Some((x, y)) = native_position {
-            window.borderless().position(x, y);
+            // A decorated client can exceed the work area once the menu bar
+            // and Dock are included, and Cocoa then moves it on activation.
+            // Proof placement is borderless and explicit.
+            attributes = attributes
+                .with_decorations(false)
+                .with_position(winit::dpi::PhysicalPosition::new(x, y));
         }
-        #[cfg(target_os = "macos")]
-        window.metal_view();
-        let window = window
-            .build()
-            .map_err(|e| format!("window creation failed: {e}"))?;
+        // The event loop's `create_window` is deprecated in favour of
+        // `ActiveEventLoop::create_window`, which needs a running loop; the
+        // presenter creates its window before the loop runs, so use the
+        // `EventLoop` entry point and allow the deprecation locally.
+        #[allow(deprecated)]
+        let window = std::sync::Arc::new(
+            event_loop
+                .create_window(attributes)
+                .map_err(|e| format!("window creation failed: {e}"))?,
+        );
+        let surface_window = SurfaceWindow::capture(&window)?;
         let gpu_capture = std::env::var("UQM_RD2D_GPU_CAPTURE").as_deref() == Ok("1");
         let gpu_sprites_enabled = std::env::var("UQM_RD2D_GPU_SPRITES").as_deref() == Ok("1");
-        let gpu = Gpu::open(&window, gpu_capture)?;
+        let gpu = Gpu::open(surface_window, gpu_capture)?;
         let gpu_sprites = gpu_sprites_enabled.then(|| GpuSprites::new(&gpu.device));
+        #[cfg(feature = "debug-process")]
+        let os_window_number = crate::rd2d::host::macos_window_number(&window)?;
         let mut display = Self {
             restore_delivery: RestoreDelivery::default(),
             gpu,
             window,
-            _joysticks: joysticks,
-            sdl,
             flags,
             size: (width as u32, height as u32),
             composed: Vec::new(),
@@ -371,6 +415,13 @@ impl RdDisplay {
             gpu_capture_last_logged_generation: 0,
             gpu_sprites,
             tail_logged: false,
+            token: {
+                let token = crate::rd2d::host::next_window_token();
+                crate::rd2d::host::set_current_window_token(token);
+                token
+            },
+            #[cfg(feature = "debug-process")]
+            os_window_number,
         };
         if display.gpu_sprites.is_some() {
             eprintln!("RD2D_GPU_SPRITES: enabled parity=byte-exact synchronous-readback performance=not-qualified");
@@ -442,23 +493,29 @@ impl RdDisplay {
         } else {
             let composed = compose_layers(frame, &mut self.composed);
             mark(PresentStage::Compose);
-            self.gpu.upload(composed);
+            self.gpu.upload(composed)?;
             mark(PresentStage::Upload);
         }
 
-        let acquired = self.acquire_outcome(self.window.size())?;
+        let acquired = self.acquire_outcome(self.window_size())?;
         mark(PresentStage::Acquire);
         match acquired {
             AcquiredFrame::Frame(drawable) => {
-                let draw_tail = tail.map(|batch| {
-                    let sprites = self.gpu_sprites.as_mut().expect("tail sprite capability");
-                    (batch, sprites, frame)
-                });
+                let draw_tail = match tail {
+                    Some(batch) => {
+                        let sprites = self
+                            .gpu_sprites
+                            .as_mut()
+                            .ok_or("tail sprite capability missing")?;
+                        Some((batch, sprites, frame))
+                    }
+                    None => None,
+                };
                 let tail_submitted = self.gpu.draw(drawable, draw_tail, mark)?;
                 self.submit_count += 1;
                 if tail_submitted && !self.tail_logged {
                     self.tail_logged = true;
-                    let batch = tail.expect("a direct tail submit requires a sprite batch");
+                    let batch = tail.ok_or("a direct tail submit requires a sprite batch")?;
                     eprintln!(
                         "RD2D_GPU_SPRITES_TAIL_FIRST_SUBMIT: attempt={} submit={} stamps={} readback=none",
                         self.presentation_count.saturating_add(1),
@@ -479,7 +536,7 @@ impl RdDisplay {
             }
             AcquiredFrame::Skip | AcquiredFrame::Occluded => Ok(PresentOutcome::Skip),
             AcquiredFrame::Reconfigure => {
-                let (width, height) = self.window.size();
+                let (width, height) = self.window_size();
                 retire_restore_for_acquired_reconfigure(
                     &mut self.restore_delivery,
                     (width, height),
@@ -578,7 +635,7 @@ impl RdDisplay {
 
 impl Display for RdDisplay {
     fn window_surface_changed(&mut self, change: WindowSurfaceChange) {
-        invalidate_restore_for_window_change(&mut self.restore_delivery, self.window.id(), change);
+        invalidate_restore_for_window_change(&mut self.restore_delivery, self.token, change);
     }
 
     fn present(
@@ -662,15 +719,24 @@ impl Display for RdDisplay {
     }
 
     #[cfg(feature = "debug-process")]
-    fn native_window(&mut self, show: bool) -> (u32, (i32, i32, u32, u32)) {
-        let window = &mut self.window;
+    fn native_window(
+        &mut self,
+        show: bool,
+    ) -> (uqm_engine::host::WindowToken, u32, (i32, i32, u32, u32)) {
+        let window = &self.window;
         if show {
-            window.show();
-            window.raise();
+            window.focus_window();
         }
-        let (x, y) = window.position();
-        let (width, height) = window.size();
-        (window.id(), (x, y, width, height))
+        let (x, y) = window
+            .inner_position()
+            .map(|p| (p.x, p.y))
+            .unwrap_or((0, 0));
+        let size = window.inner_size();
+        (
+            self.token,
+            self.os_window_number,
+            (x, y, size.width, size.height),
+        )
     }
 
     fn service_restore_delivery(&mut self, armed: RestoreArmed) -> RestoreDeliveryStatus {
@@ -710,109 +776,37 @@ impl Display for RdDisplay {
     }
 }
 
-impl Gpu {
+impl Gpu<'static> {
     /// Create the instance, the platform's native surface, the device, the
-    /// presenter and the checked copy binding of a persistent frame texture.
-    #[cfg(target_os = "macos")]
-    fn open(window: &Window, gpu_capture_enabled: bool) -> Result<Self, String> {
-        // SDL's raw-window-handle AppKit variant carries the NSView pointer
-        // in `ns_view`, which SDL documents as castable to `SDL_Window *`
-        // for Metal APIs. Retrieve the backing `CAMetalLayer` through the
-        // stable SDL Metal C API.
-        let ns_view_ptr = match window.raw_window_handle() {
-            Ok(wgpu::rwh::RawWindowHandle::AppKit(handle)) => handle.ns_view.as_ptr(),
-            Ok(_) => return Err("Expected AppKit window handle".into()),
-            Err(e) => return Err(format!("window handle error: {e}")),
-        };
-        if ns_view_ptr.is_null() {
-            return Err("Window handle is null".into());
-        }
-
-        // SDL_Metal_GetLayer expects an SDL_MetalView, which SDL docs say
-        // "can be cast directly to an NSView or UIView". We're passing the
-        // NSView pointer from the window handle.
-        let metal_layer_ptr = unsafe { sdl2::sys::SDL_Metal_GetLayer(ns_view_ptr as *mut _) };
-        if metal_layer_ptr.is_null() {
-            return Err("SDL_Metal_GetLayer returned null; is Metal available?".into());
-        }
-
-        // SurfaceTargetUnsafe::CoreAnimationLayer expects a display handle source too.
-        let mut descriptor =
-            wgpu::InstanceDescriptor::new_with_display_handle(Box::new(AppKitDisplaySource));
+    /// presenter and the checked copy binding of a persistent frame texture,
+    /// from the winit-owned window and its captured raw handles.
+    fn open(
+        surface_window: SurfaceWindow,
+        gpu_capture_enabled: bool,
+    ) -> Result<Gpu<'static>, String> {
+        let display_handle = surface_window
+            .display_handle()
+            .map_err(|e| format!("display handle: {e}"))?;
+        let mut descriptor = wgpu::InstanceDescriptor::new_with_display_handle(Box::new(
+            OwnedDisplaySource(display_handle.as_raw()),
+        ));
         descriptor.backends = wgpu::Backends::PRIMARY;
         let instance = wgpu::Instance::new(descriptor);
-        // SAFETY: The CAMetalLayer belongs to the SDL window's NSView and
-        // will be destroyed before the window is dropped due to field order
-        // in RdDisplay. This pointer remains valid for the surface lifetime.
-        let target = unsafe { wgpu::SurfaceTargetUnsafe::CoreAnimationLayer(metal_layer_ptr) };
+        let size = {
+            let s = surface_window.window.inner_size();
+            [s.width.max(1), s.height.max(1)]
+        };
+        // SAFETY: the raw window and display handles name the live winit
+        // window, which is Arc-owned and outlives the surface. Reusing the
+        // captured raw handles gives a `'static` surface target.
         let surface = unsafe {
-            instance
-                .create_surface_unsafe(target)
-                .map_err(|e| format!("surface creation failed: {e}"))?
-        };
-        Self::open_with_surface(instance, window, surface, gpu_capture_enabled)
-    }
-
-    /// Create the instance, a Vulkan surface from the SDL window's Xlib
-    /// handles, the device, the presenter and the checked copy binding of a
-    /// persistent frame texture.
-    #[cfg(target_os = "linux")]
-    fn open(window: &Window, gpu_capture_enabled: bool) -> Result<Self, String> {
-        // SDL's X11 video driver owns both the `Display` and the `Window`.
-        // The window handle carries the Xlib window and the display handle
-        // the matching `Display *` pointer; the Vulkan hal pairs them
-        // (Xlib window + Xlib display) when creating the surface.
-        let (xlib_window, xlib_display, xlib_screen) = {
-            let window_handle = window
-                .window_handle()
-                .map_err(|e| format!("window handle error: {e}"))?;
-            let display_handle = window
-                .display_handle()
-                .map_err(|e| format!("window display handle error: {e}"))?;
-            match (window_handle.as_raw(), display_handle.as_raw()) {
-                (
-                    wgpu::rwh::RawWindowHandle::Xlib(win),
-                    wgpu::rwh::RawDisplayHandle::Xlib(disp),
-                ) => (win.window, disp.display, disp.screen),
-                (window_variant, display_variant) => {
-                    return Err(format!(
-                        "Expected matching Xlib window and display handles, got window \
-                         {window_variant:?} and display {display_variant:?}; is SDL running \
-                         on X11? (set SDL_VIDEODRIVER=x11 if a Wayland session is active)"
-                    ))
-                }
-            }
-        };
-        let Some(xlib_display) = xlib_display else {
-            return Err("SDL Xlib display handle carries no Display pointer".into());
-        };
-
-        if xlib_window == 0 {
-            return Err("SDL returned a zero X11 window ID".into());
+            instance.create_surface_unsafe(wgpu::SurfaceTargetUnsafe::RawHandle {
+                raw_display_handle: Some(surface_window.display),
+                raw_window_handle: surface_window.window_handle_raw()?,
+            })
         }
-        let mut descriptor = wgpu::InstanceDescriptor::new_without_display_handle();
-        descriptor.backends = wgpu::Backends::VULKAN;
-        let instance = wgpu::Instance::new(descriptor);
-        let target = wgpu::SurfaceTargetUnsafe::RawHandle {
-            raw_display_handle: Some(wgpu::rwh::RawDisplayHandle::Xlib(
-                wgpu::rwh::XlibDisplayHandle::new(Some(xlib_display), xlib_screen),
-            )),
-            raw_window_handle: wgpu::rwh::RawWindowHandle::Xlib(wgpu::rwh::XlibWindowHandle::new(
-                xlib_window,
-            )),
-        };
-        // SAFETY: SDL owns both handles. RdDisplay drops Gpu before Window.
-        let surface = unsafe {
-            instance
-                .create_surface_unsafe(target)
-                .map_err(|e| format!("surface creation failed: {e}"))?
-        };
-        Self::open_with_surface(instance, window, surface, gpu_capture_enabled)
-    }
-
-    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
-    fn open(_window: &Window, _gpu_capture_enabled: bool) -> Result<Self, String> {
-        Err("RD2D requires macOS Metal or Linux X11 Vulkan".into())
+        .map_err(|e| format!("surface creation failed: {e}"))?;
+        Self::open_with_surface(instance, surface, size, gpu_capture_enabled)
     }
 
     /// The shared tail of the platform `open`s: adapter, device, presenter,
@@ -821,17 +815,17 @@ impl Gpu {
     /// surface, so on Linux only Vulkan adapters are candidates.
     fn open_with_surface(
         instance: wgpu::Instance,
-        window: &Window,
         surface: wgpu::Surface<'static>,
+        size: [u32; 2],
         gpu_capture_enabled: bool,
-    ) -> Result<Self, String> {
+    ) -> Result<Gpu<'static>, String> {
         let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
             power_preference: wgpu::PowerPreference::HighPerformance,
             force_fallback_adapter: false,
             compatible_surface: Some(&surface),
             apply_limit_buckets: false,
         }))
-        .map_err(|e| format!("no wgpu adapter compatible with the SDL window: {e}"))?;
+        .map_err(|e| format!("no wgpu adapter compatible with the window: {e}"))?;
         let info = adapter.get_info();
         // Report the real adapter selected for RD2D at startup.
         eprintln!(
@@ -845,7 +839,7 @@ impl Gpu {
             ..Default::default()
         }))
         .map_err(|e| format!("device request failed: {e}"))?;
-        let (width, height) = window.size();
+        let (width, height) = (size[0], size[1]);
         let format = surface
             .get_capabilities(&adapter)
             .formats
@@ -965,11 +959,11 @@ impl Gpu {
 
     /// Upload one composed logical frame, flipping it bottom-first for the
     /// copy shader's row mapping.
-    fn upload(&self, logical: &[u8]) {
+    fn upload(&self, logical: &[u8]) -> Result<(), String> {
         let texture = self
             .source_texture
             .as_ref()
-            .expect("the frame texture outlives every present");
+            .ok_or("the frame texture outlives every present")?;
         let stride = LOGICAL[0] as usize * 4;
         let mut flipped = Vec::with_capacity(logical.len());
         for row in (0..LOGICAL[1] as usize).rev() {
@@ -994,6 +988,7 @@ impl Gpu {
                 depth_or_array_layers: 1,
             },
         );
+        Ok(())
     }
 
     /// One checked nearest-copy draw of the frame texture into the acquired
@@ -1025,7 +1020,7 @@ impl Gpu {
             let view = self
                 .source_texture
                 .as_ref()
-                .ok_or_else(|| "frame texture missing")?
+                .ok_or("frame texture missing")?
                 .create_view(&Default::default());
             match tail {
                 Some((batch, sprites, frame)) => {
@@ -1290,12 +1285,12 @@ mod tests {
     use uqm_engine::graphics::canvas::PixelFormat as CanvasFormat;
     use uqm_engine::host::{
         RestoreArmed, RestoreDelivery, RestoreReceipt, WindowSurfaceChange,
-        WindowSurfaceChangeReason,
+        WindowSurfaceChangeReason, WindowToken,
     };
     use uqm_engine::observe_port::ShipSpinInvocation;
 
-    const OWNED_WINDOW_ID: u32 = 17;
-    const FOREIGN_WINDOW_ID: u32 = 23;
+    const OWNED_WINDOW_ID: WindowToken = WindowToken(17);
+    const FOREIGN_WINDOW_ID: WindowToken = WindowToken(23);
     const SURFACE_CHANGE_REASONS: [WindowSurfaceChangeReason; 3] = [
         WindowSurfaceChangeReason::Resized,
         WindowSurfaceChangeReason::SizeChanged,
@@ -1715,11 +1710,6 @@ mod tests {
 
         fn with_fail_apply(mut self, fail: bool) -> Self {
             self.fail_apply = fail;
-            self
-        }
-
-        fn with_acquire_result(mut self, result: Result<AcquiredFrame, String>) -> Self {
-            self.acquire_result = Some(result);
             self
         }
     }

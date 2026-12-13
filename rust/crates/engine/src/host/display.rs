@@ -8,6 +8,8 @@ use crate::graphics::{
     presented_frame::PresentedFrame,
 };
 
+#[cfg(feature = "debug-process")]
+use super::{OutputReadback, WindowToken};
 use super::{RestoreArmed, RestoreDeliveryStatus, WindowSurfaceChange};
 use crate::observe_port::ShipSpinInvocation;
 
@@ -116,10 +118,20 @@ pub trait Display {
     /// events, reconfiguration).
     fn record(&mut self, sample: PresentationSample);
 
-    /// The window's SDL id and client bounds `(x, y, width, height)` for
-    /// native-window proof; `show` raises the window first.
+    /// The window's owned `WindowToken`, OS window number and client bounds
+    /// `(x, y, width, height)` for native-window proof; `show` raises the
+    /// window first. The OS window number is the platform's native evidence
+    /// identity (for example the macOS NSWindow number), not a token.
     #[cfg(feature = "debug-process")]
-    fn native_window(&mut self, show: bool) -> (u32, (i32, i32, u32, u32));
+    fn native_window(&mut self, show: bool) -> (WindowToken, u32, (i32, i32, u32, u32));
+
+    /// The output-sized pixels of the last successful final pass, bound to
+    /// the committed generation, for proof builds. Unsupported displays
+    /// return `None`.
+    #[cfg(feature = "debug-process")]
+    fn read_back_output(&mut self) -> Option<OutputReadback> {
+        None
+    }
 
     /// Apply a new video mode (fullscreen flag and window size).
     fn reconfigure(&mut self, flags: i32, width: i32, height: i32) -> Result<(), String>;

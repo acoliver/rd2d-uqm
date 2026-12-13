@@ -24,7 +24,7 @@ from pathlib import Path
 
 
 EXPECTED_CAPTURE_ORDER_NOTE = "captures follow trace.jsonl order"
-STATUS_LINE = re.compile(r"^(\S+)\s+(sdl|rd2d)\s+(\d+)\s*$", re.M)
+STATUS_LINE = re.compile(r"^(\S+)\s+(rd2d)\s+(\d+)\s*$", re.M)
 RUN_DIR = re.compile(r"Run directory:\s+(/\S+)")
 UQM_PID = re.compile(r"UQM PID:\s+(\d+)")
 WINDOW_ID = re.compile(r"Found window ID:\s+(\d+)")
@@ -36,11 +36,11 @@ TEARDOWN_SCHEMA = "uqm-teardown-v1"
 TEARDOWN_REQUIRED = {"terminal": "success", "game_status": 0, "process_status": 0,
                      "runtime_finalized": True, "runtime_deactivated": True,
                      "callbacks_quiescent": True, "trace_durable": True}
-# The M2 acceptance matrix: ordinary local scenarios on both backends. A case in
+# The M2 acceptance matrix: ordinary local scenarios on the RD backend. A case in
 # this matrix with no driver log or no passing evidence fails the overall replay.
 EXPECTED_SCENARIOS = ("super-melee-two-local-players-v1", "super-melee-mutual-loss-v1",
                       "super-melee-replacement-v1")
-EXPECTED_BACKENDS = ("sdl", "rd2d")
+EXPECTED_BACKENDS = ("rd2d",)
 
 
 def sha256_file(path):
@@ -100,13 +100,11 @@ def rd2d_evidence(run_dir):
 
 
 def case_identity(log_path):
-    """Derive (scenario, backend) from a driver log filename like super-melee-two-local-players-v1-sdl.log."""
+    """Derive (scenario, backend) from a driver log filename like super-melee-two-local-players-v1-rd2d.log."""
     stem = log_path.stem
     if stem.endswith("-rd2d"):
         return stem.removesuffix("-rd2d"), "rd2d"
-    if stem.endswith("-sdl"):
-        return stem.removesuffix("-sdl"), "sdl"
-    raise ValueError(f"driver log name must end in -sdl or -rd2d: {log_path.name}")
+    raise ValueError(f"driver log name must end in -rd2d: {log_path.name}")
 
 
 def load_case(log_path, statuses):
@@ -248,7 +246,7 @@ def replay(log_dir, expected_binary_sha, *, scenarios=EXPECTED_SCENARIOS,
     cover the M2 local matrix (two-local, mutual-loss, replacement/rematch)."""
     statuses = parse_status_file(log_dir)
     log_paths = sorted(path for path in log_dir.glob("*.log")
-                       if path.stem.endswith(("-sdl", "-rd2d")))
+                       if path.stem.endswith("-rd2d"))
     cases = [check_case(load_case(path, statuses), expected_binary_sha)
              for path in log_paths]
     logged = {(case["scenario"], case["backend"]) for case in cases}

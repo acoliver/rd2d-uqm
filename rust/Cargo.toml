@@ -93,9 +93,6 @@ audio_heart = [
 debug-process = ["uqm-engine/debug-process", "uqm-modes/debug-process", "uqm-platform/debug-process"]
 bundled-sdl = ["uqm-platform/bundled-sdl"]
 test-support = ["uqm-engine/test-support", "uqm-content/test-support", "uqm-modes/test-support"]
-# Real Disunity GPU presentation on the SDL-owned window (M1); see
-# dev-docs/rd2d-uqm-migration.md in the repository root.
-rd2d = ["uqm-platform/rd2d"]
 
 [[bin]]
 name = "uqm"

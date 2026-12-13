@@ -1,6 +1,6 @@
 use super::*;
 use crate::graphics::{dcq::Screen, geometry::Color};
-use crate::host::{Layer, PresentFrame};
+use crate::host::{Layer, PresentFrame, WindowToken};
 use std::{cell::RefCell, rc::Rc};
 
 type Events = Rc<RefCell<Vec<&'static str>>>;
@@ -67,8 +67,8 @@ impl Display for ReentrantDisplay {
     fn record(&mut self, _: PresentationSample) {}
 
     #[cfg(feature = "debug-process")]
-    fn native_window(&mut self, _: bool) -> (u32, (i32, i32, u32, u32)) {
-        (0, (0, 0, 0, 0))
+    fn native_window(&mut self, _: bool) -> (WindowToken, u32, (i32, i32, u32, u32)) {
+        (WindowToken(0), 0, (0, 0, 0, 0))
     }
 
     fn reconfigure(&mut self, _: i32, _: i32, _: i32) -> Result<(), String> {
@@ -189,7 +189,7 @@ fn tail_sprite_handoff_uses_pre_batch_pixels_but_commits_cpu_main() {
         fn record(&mut self, _: PresentationSample) {}
 
         #[cfg(feature = "debug-process")]
-        fn native_window(&mut self, _: bool) -> (u32, (i32, i32, u32, u32)) {
+        fn native_window(&mut self, _: bool) -> (WindowToken, u32, (i32, i32, u32, u32)) {
             unreachable!()
         }
 

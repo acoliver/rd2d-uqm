@@ -52,7 +52,3 @@ impl uqm_engine::host::Joysticks for Subsystem {
         }))
     }
 }
-
-#[cfg(test)]
-#[path = "joystick_tests.rs"]
-mod tests;

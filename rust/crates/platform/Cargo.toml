@@ -17,8 +17,8 @@ pkg-config = "0.3"
 [dependencies]
 uqm-process-support = { path = "../process-support", version = "=0.9.0" }
 uqm-engine = { path = "../engine", version = "=0.9.0", default-features = false }
-# The RD2D path names wgpu types directly; this matches the vendor lock's
-# 30.0.1 pin so SDL2's raw-window-handle 0.6 and wgpu share one copy.
+# The RD host names wgpu types directly; this matches the vendor lock's
+# 30.0.1 pin so raw-window-handle 0.6 and wgpu share one copy.
 wgpu = "=30.0.1"
 libc = "0.2"
 sdl2 = { version = "0.37", features = ["raw-window-handle"] }
@@ -26,38 +26,32 @@ sdl2-sys = "0.37"
 rodio = { version = "0.19", default-features = false, features = ["wav", "vorbis"] }
 cpal = "0.15"
 xbrz-rs = "0.1.0"
-# Real Disunity presentation, enabled by the `rd2d` feature: the local
-# 57e96002 snapshot under vendor/real-disunity-57e96002 with the
+# Real Disunity presentation on the winit-owned window: the local 57e96002
+# snapshot under vendor/real-disunity-57e96002 with the
 # real-disunity-render-post-57e96002-fmt.patch applied locally
 # (sha256 8f19c1df7e7e8c5dd0de850eba8d44e56b0936ecb936d32b1d44d27a6dde1bc9).
 # Not proposed upstream; do not point these at a published crate.
-pollster = { version = "0.4", optional = true }
-worldrunner-render-gpu = { path = "../../../vendor/real-disunity-57e96002/crates/render-gpu", version = "0.1.0", optional = true }
-worldrunner-render-post = { path = "../../../vendor/real-disunity-57e96002/crates/render-post", version = "0.1.0", optional = true }
+pollster = "0.4"
+worldrunner-render-gpu = { path = "../../../vendor/real-disunity-57e96002/crates/render-gpu", version = "0.1.0" }
+worldrunner-render-post = { path = "../../../vendor/real-disunity-57e96002/crates/render-post", version = "0.1.0" }
+# Pinned to the vendor snapshot's winit (scene-viewer Cargo.toml: winit = 0.30.13).
+winit = "=0.30.13"
 
 [target.'cfg(target_os = "macos")'.dependencies]
-objc2 = { version = "=0.6.5", optional = true }
-objc2-quartz-core = { version = "=0.3.2", optional = true, features = ["CAMetalLayer"] }
+objc2 = "=0.6.5"
+objc2-app-kit = { version = "=0.3.2", features = ["NSView", "NSWindow"] }
 
-# Linux X11 RD2D resize smoke; gated so ordinary/default test runs do not
-# build or require the rd2d and debug-process features.
+# Linux X11 RD resize smoke; gated so ordinary/default test runs do not
+# build or require the debug-process feature.
 [[example]]
 name = "rd2d_x11_resize"
-required-features = ["rd2d", "debug-process"]
+required-features = ["debug-process"]
 
 [features]
 default = ["audio_heart"]
 audio_heart = ["uqm-engine/audio_heart"]
 debug-process = ["uqm-engine/debug-process"]
 bundled-sdl = ["sdl2/bundled", "sdl2/static-link"]
-# Real Disunity GPU presentation on the SDL-owned macOS window.
-rd2d = [
-    "dep:pollster",
-    "dep:worldrunner-render-gpu",
-    "dep:worldrunner-render-post",
-    "dep:objc2",
-    "dep:objc2-quartz-core",
-]
 
 [dev-dependencies]
 tempfile = "3"

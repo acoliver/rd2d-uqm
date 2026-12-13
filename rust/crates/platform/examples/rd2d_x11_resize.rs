@@ -1,4 +1,4 @@
-//! Check logical GPU readback and SDL window continuity across an X11 resize.
+//! Check logical GPU readback and winit window continuity across an X11 resize.
 //!
 //! Requires `UQM_RD2D_GPU_CAPTURE=1` externally. Requests generation 100 on the
 //! last present before resize and generation 200 on the first present after
@@ -11,20 +11,20 @@
 //!
 //! This proves logical GPU readback changed across resize, not native window
 //! proof: the readback bytes come from the logical GPU texture, while the
-//! window identity and client-size assertions come from the native SDL X11
+//! window identity and client-size assertions come from the native winit X11
 //! window. Nothing here captures the X11 screen itself.
 //!
 //! Linux X11 only: the example refuses to launch on any other platform, so
 //! type-checking it elsewhere (for example on macOS) is safe.
 //!
 //! Run with:
-//!   SDL_VIDEODRIVER=x11 UQM_RD2D_GPU_CAPTURE=1 cargo run -p uqm-platform --features rd2d,debug-process \
+//!   UQM_RD2D_GPU_CAPTURE=1 cargo run -p uqm-platform --features debug-process \
 //!     --example rd2d_x11_resize
 
 use uqm_engine::graphics::presented_frame::PresentedFrame;
 use uqm_engine::graphics::state::{SCREEN_HEIGHT, SCREEN_WIDTH};
 use uqm_engine::host::{Display, Layer, PresentFrame};
-use uqm_platform::sdl::RdDisplay;
+use uqm_platform::rd2d::RdDisplay;
 
 /// The fixed logical composition texture size, matching the RD2D path's
 /// `LOGICAL` constant derived from the engine graphics state.
@@ -57,8 +57,8 @@ fn present(
 }
 
 fn main() {
-    if !cfg!(target_os = "linux") || std::env::var("SDL_VIDEODRIVER").as_deref() != Ok("x11") {
-        eprintln!("rd2d_x11_resize requires Linux with SDL_VIDEODRIVER=x11");
+    if !cfg!(target_os = "linux") {
+        eprintln!("rd2d_x11_resize requires Linux X11");
         std::process::exit(1);
     }
     // Verify GPU capture is externally enabled before proceeding.
@@ -69,11 +69,14 @@ fn main() {
     );
 
     println!("PHASE: open");
-    let mut display = RdDisplay::open(0, None, 640, 480).expect("RdDisplay::open");
+    let mut display = uqm_platform::rd2d::host::with_event_loop(|event_loop| {
+        RdDisplay::open(event_loop, 0, None, 640, 480)
+    })
+    .unwrap_or_else(|error| panic!("RdDisplay::open: {error}"));
 
     println!("PHASE: before_resize_window_state");
-    let (id_before, bounds_before) = display.native_window(true);
-    println!("PHASE: window_before id={id_before} bounds={bounds_before:?}");
+    let (token_before, _os, bounds_before) = display.native_window(true);
+    println!("PHASE: window_before token={token_before:?} bounds={bounds_before:?}");
 
     // Warm up the capture path without requesting a generation.
     present(&mut display, [200u8, 30, 30, 255], None);
@@ -82,7 +85,7 @@ fn main() {
     // Request generation 100 on the last present before resize. Production
     // panics if this lands on a non-submitted frame, so no retry is needed.
     let before_capture = present(&mut display, [30, 30, 200, 255], Some(100))
-        .expect("present before resize must return capture");
+        .unwrap_or_else(|| panic!("present before resize must return capture"));
     assert_eq!(before_capture.generation, 100);
     assert_eq!(before_capture.width, LOGICAL_WIDTH);
     assert_eq!(before_capture.height, LOGICAL_HEIGHT);
@@ -96,17 +99,17 @@ fn main() {
     println!("PHASE: reconfigure");
     display
         .reconfigure(0, 960, 720)
-        .expect("reconfigure to 960x720");
+        .unwrap_or_else(|error| panic!("reconfigure to 960x720: {error}"));
 
     println!("PHASE: after_resize_window_state");
-    let (id_after, bounds_after) = display.native_window(false);
-    println!("PHASE: window_after id={id_after} bounds={bounds_after:?}");
+    let (token_after, _os, bounds_after) = display.native_window(false);
+    println!("PHASE: window_after token={token_after:?} bounds={bounds_after:?}");
 
     // Request generation 200 on the first present after resize. A single
     // explicit request that fails fast; production panics for GPU capture on a
     // non-submitted frame, so no retry loop is used.
     let after_capture = present(&mut display, [200, 200, 30, 255], Some(200))
-        .expect("first suitable present after resize must return capture");
+        .unwrap_or_else(|| panic!("first suitable present after resize must return capture"));
     assert_eq!(after_capture.generation, 200);
     assert_eq!(after_capture.width, LOGICAL_WIDTH);
     assert_eq!(after_capture.height, LOGICAL_HEIGHT);
@@ -128,8 +131,8 @@ fn main() {
     present(&mut display, [200u8, 30, 200, 255], None);
 
     assert_eq!(
-        id_before, id_after,
-        "resize must keep the same SDL window: {id_before} -> {id_after}"
+        token_before, token_after,
+        "resize must keep the same window token: {token_before:?} -> {token_after:?}"
     );
     assert_eq!(
         (bounds_before.2, bounds_before.3),
@@ -145,5 +148,7 @@ fn main() {
     // Explicitly drop display before returning success.
     drop(display);
 
-    println!("PHASE: resize_proof_passed id={id_after} {bounds_before:?} -> {bounds_after:?}");
+    println!(
+        "PHASE: resize_proof_passed token={token_after:?} {bounds_before:?} -> {bounds_after:?}"
+    );
 }

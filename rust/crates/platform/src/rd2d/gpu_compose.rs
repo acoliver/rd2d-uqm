@@ -41,7 +41,7 @@ use super::LOGICAL;
 /// Layout (`byte_compose.wgsl`):
 /// `[kind, offset, width, height, x0, y0, x1, y1, opacity, has_alpha, packed_fade, unused]`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct Record {
+pub(super) struct Record {
     kind: u32,
     offset: u32,
     width: u32,
@@ -70,8 +70,8 @@ impl Record {
     /// The little-endian bytes of the three rows.
     fn bytes(&self) -> [u8; BYTE_LAYER_RECORD_BYTES as usize] {
         let mut out = [0u8; BYTE_LAYER_RECORD_BYTES as usize];
-        for (chunk, row) in out.chunks_exact_mut(16).zip(self.rows()) {
-            for (field, value) in chunk.chunks_exact_mut(4).zip(row) {
+        for (chunk, row) in out.as_chunks_mut::<16>().0.iter_mut().zip(self.rows()) {
+            for (field, value) in chunk.as_chunks_mut::<4>().0.iter_mut().zip(row) {
                 field.copy_from_slice(&value.to_le_bytes());
             }
         }
@@ -82,7 +82,7 @@ impl Record {
 /// The packed GPU inputs of one frame, in the order the vendor shader
 /// composites them.
 #[derive(Debug)]
-pub struct PackedFrame {
+pub(super) struct PackedFrame {
     /// Packed `0xRRGGBBAA` words, top-first, concatenated in layer order.
     pub pixels: Vec<u32>,
     /// One record per compositing layer, in the same order.
@@ -143,7 +143,7 @@ fn screen_clip(canvas: &Canvas, rect: Option<Rect>) -> Option<(usize, usize, usi
 /// Returns an explicit error, never a CPU fallback, when the frame exceeds a
 /// vendor-validated bound: more than [`MAX_BYTE_LAYERS`] layers, or packed
 /// pixel words beyond [`MAX_BYTE_PIXELS_BYTES`].
-pub fn pack_frame(frame: &PresentFrame<'_>) -> Result<PackedFrame, String> {
+pub(super) fn pack_frame(frame: &PresentFrame<'_>) -> Result<PackedFrame, String> {
     if LOGICAL[0] == 0 || LOGICAL[1] == 0 {
         return Err(format!(
             "RD2D GPU compose: invalid logical frame {}x{}",
@@ -323,7 +323,7 @@ impl GpuCompose {
         // an identical frame needs no queue write at all.
         if packed.pixels != self.last_pixels || pixel_bytes != self.bound_pixel_bytes {
             let mut bytes = vec![0u8; pixel_bytes as usize];
-            for (chunk, word) in bytes.chunks_exact_mut(4).zip(&packed.pixels) {
+            for (chunk, word) in bytes.as_chunks_mut::<4>().0.iter_mut().zip(&packed.pixels) {
                 chunk.copy_from_slice(&word.to_le_bytes());
             }
             queue.write_buffer(&self.pixels, 0, &bytes);
@@ -331,7 +331,9 @@ impl GpuCompose {
         if packed.records != self.last_records || pixel_bytes != self.bound_pixel_bytes {
             let mut bytes = vec![0u8; packed.records.len() * BYTE_LAYER_RECORD_BYTES as usize];
             for (chunk, record) in bytes
-                .chunks_exact_mut(BYTE_LAYER_RECORD_BYTES as usize)
+                .as_chunks_mut::<{ BYTE_LAYER_RECORD_BYTES as usize }>()
+                .0
+                .iter_mut()
                 .zip(&packed.records)
             {
                 chunk.copy_from_slice(&record.bytes());
@@ -663,7 +665,7 @@ mod tests {
         assert_eq!(record.packed_fade, 0x102030ff);
         assert_eq!(
             (record.x0, record.y0, record.x1, record.y1),
-            (0, 0, LOGICAL[0] as u32, LOGICAL[1] as u32)
+            (0, 0, LOGICAL[0], LOGICAL[1])
         );
     }
 
@@ -764,10 +766,12 @@ mod tests {
         let bytes = record.bytes();
         assert_eq!(bytes.len(), BYTE_LAYER_RECORD_BYTES as usize);
         for (chunk, value) in bytes
-            .chunks_exact(4)
+            .as_chunks::<4>()
+            .0
+            .iter()
             .zip([0u32, 1, 2, 3, 4, 5, 6, 7, 255, 1, 0, 0])
         {
-            assert_eq!(u32::from_le_bytes(chunk.try_into().unwrap()), value);
+            assert_eq!(u32::from_le_bytes(*chunk), value);
         }
     }
 

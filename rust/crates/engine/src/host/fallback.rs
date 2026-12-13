@@ -10,7 +10,7 @@
 use super::clock::{Clock, RealClock, ReplayClock};
 use super::files::{File, FileStat, FileStream, Files};
 use super::system::{System, Worker};
-use super::{AudioPort, Display, Net, Platform, PresentFrame};
+use super::{AudioPort, Display, Net, Platform, PresentFrame, WindowToken};
 use crate::callback::Dispatch;
 use crate::graphics::presentation_diagnostics::PresentationSample;
 use crate::graphics::presented_frame::PresentedFrame;
@@ -120,8 +120,8 @@ impl Display for TestDisplay {
         self.samples.push(sample);
     }
     #[cfg(feature = "debug-process")]
-    fn native_window(&mut self, _show: bool) -> (u32, (i32, i32, u32, u32)) {
-        (0, (0, 0, self.size.0, self.size.1))
+    fn native_window(&mut self, _show: bool) -> (WindowToken, u32, (i32, i32, u32, u32)) {
+        (WindowToken(0), 0, (0, 0, self.size.0, self.size.1))
     }
     fn reconfigure(&mut self, _flags: i32, width: i32, height: i32) -> Result<(), String> {
         self.size = (width as u32, height as u32);

@@ -35,7 +35,7 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[1]
 PROOF = ROOT / "scripts/rd2d-m1-proof.sh"
 DEFAULT_SCENARIO = ROOT / "rust/scripts/real-sol-rust-planetside-smoke.json"
-BACKENDS = ("sdl", "rd2d")
+BACKENDS = ("rd2d",)
 # Guard above the scenario wall-clock budget so the harness hard stop fires
 # after the scenario's own budget is allowed to complete.
 TIMEOUT_GUARD_SECONDS = 15
@@ -124,8 +124,6 @@ def run_backend(backend, script, work, timeout):
         env.pop(key, None)
     env.update(TMPDIR=str(work / "tmp"), UQM_PROOF_TIMEOUT=str(timeout))
     args = ["bash", str(PROOF), "--unfiltered"]
-    if backend == "sdl":
-        args.append("--sdl")
     args.append(str(script))
     log = work / f"{backend}.log"
     print(f"{backend}: {log}", flush=True)

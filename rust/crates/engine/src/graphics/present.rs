@@ -8,6 +8,8 @@ use super::presented_frame::PresentedFrame;
 use super::renderer::Renderer;
 use super::restore_frame::{matches_restore_view, InvocationState, RestoreFrameCandidate};
 use super::state::{VideoMode, GFXFLAGS_FULLSCREEN};
+#[cfg(feature = "debug-process")]
+use crate::host::WindowToken;
 use crate::host::{
     Display, RestoreArmed, RestoreDeliveryStatus, RestoreReceipt, TailSpriteBatch,
     WindowSurfaceChange,
@@ -351,11 +353,11 @@ impl Renderer {
     /// The display window's SDL id and client bounds; `None` without a
     /// display.
     #[cfg(feature = "debug-process")]
-    pub fn native_window(&self, show: bool) -> Option<(u32, (i32, i32, u32, u32))> {
-        self.with(|g| {
-            g.display
-                .as_mut()
-                .map(|presentation| presentation.display.native_window(show))
+    #[allow(clippy::type_complexity)]
+    pub fn native_window(&self, show: bool) -> Option<(WindowToken, u32, (i32, i32, u32, u32))> {
+        self.with(|g| match g.display.as_mut() {
+            Some(presentation) => Some(presentation.display.native_window(show)),
+            None => None,
         })
     }
 
@@ -498,8 +500,8 @@ mod tests {
         fn record(&mut self, _: PresentationSample) {}
 
         #[cfg(feature = "debug-process")]
-        fn native_window(&mut self, _: bool) -> (u32, (i32, i32, u32, u32)) {
-            (0, (0, 0, 0, 0))
+        fn native_window(&mut self, _: bool) -> (WindowToken, u32, (i32, i32, u32, u32)) {
+            (WindowToken(0), 0, (0, 0, 0, 0))
         }
 
         fn reconfigure(&mut self, flags: i32, width: i32, height: i32) -> Result<(), String> {

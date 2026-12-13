@@ -1615,11 +1615,15 @@ pub(crate) fn record_native_window_presentation(
     let Some(config) = active_native_window_config() else {
         return Ok(());
     };
-    let Some((sdl_window_id, (x, y, width, height))) =
-        renderer.native_window(committed_presentation == 1)
-    else {
-        return Err("graphics state is unavailable for native-window proof".to_string());
-    };
+    let (window_token, os_window_number, (x, y, width, height)) = renderer
+        .native_window(committed_presentation == 1)
+        .ok_or_else(|| "graphics state is unavailable for native-window proof".to_string())?;
+    // Contract C keeps the publication schema stable: the legacy
+    // `sdl_window_id` field now carries the platform's native evidence
+    // window number (for macOS, the NSWindow number), while the owned
+    // WindowToken stays engine-internal.
+    let sdl_window_id = os_window_number;
+    let _ = window_token;
     let (trace_record_count, accepted_player_inputs, verified_battle_frames) =
         observer.native_window_semantic_snapshot();
     let state = NativeWindowChildState {
