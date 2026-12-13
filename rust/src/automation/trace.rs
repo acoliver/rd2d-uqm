@@ -9,6 +9,10 @@
 //! @plan PLAN-20260723-RUNTIME-AUTOMATION.P03
 //! @requirement REQ-IO-001, REQ-TRACE-001
 
+#[cfg(feature = "debug-process")]
+pub use super::ship_spin_trace::{
+    Checkpoint as ShipSpinCheckpoint, Invocation as ShipSpinInvocation, Outcome as ShipSpinOutcome,
+};
 use crate::automation::error::AutomationError;
 use parking_lot::{Condvar, Mutex};
 use serde::{Deserialize, Serialize};
@@ -32,6 +36,8 @@ pub enum RecordKind {
     InputTick,
     NativeBattle,
     NativeGraphics,
+    #[cfg(feature = "debug-process")]
+    NativeShipSpin,
     Presentation,
     Capture,
     MenuTransition,
@@ -211,6 +217,9 @@ pub struct TraceRecord {
     pub failure: Option<FailureEvidence>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub native_battle: Option<NativeBattleEvidence>,
+    #[cfg(feature = "debug-process")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ship_spin: Option<ShipSpinCheckpoint>,
 }
 
 impl TraceRecord {
@@ -226,11 +235,7 @@ impl TraceRecord {
         present_seen: u64,
         elapsed_ms: u64,
     ) -> Self {
-        let schema = if matches!(kind, RecordKind::NativeBattle | RecordKind::NativeGraphics) {
-            Self::NATIVE_SCHEMA
-        } else {
-            Self::SCHEMA
-        };
+        let schema = Self::schema_for(&kind);
         Self {
             schema,
             run: 1,
@@ -251,21 +256,24 @@ impl TraceRecord {
             checkpoint: None,
             failure: None,
             native_battle: None,
+            #[cfg(feature = "debug-process")]
+            ship_spin: None,
         }
     }
 
     /// Native-only diagnostic records use schema 3; other kinds retain schema 2.
     #[must_use]
     pub fn has_valid_schema(&self) -> bool {
-        self.schema
-            == if matches!(
-                self.kind,
-                RecordKind::NativeBattle | RecordKind::NativeGraphics
-            ) {
-                Self::NATIVE_SCHEMA
-            } else {
-                Self::SCHEMA
-            }
+        self.schema == Self::schema_for(&self.kind)
+    }
+
+    fn schema_for(kind: &RecordKind) -> u16 {
+        match kind {
+            RecordKind::NativeBattle | RecordKind::NativeGraphics => Self::NATIVE_SCHEMA,
+            #[cfg(feature = "debug-process")]
+            RecordKind::NativeShipSpin => Self::NATIVE_SCHEMA,
+            _ => Self::SCHEMA,
+        }
     }
 
     /// Serialize this record as one JSON line followed by a newline.
@@ -291,6 +299,34 @@ impl TraceRecord {
             reason: e.to_string(),
         })
     }
+}
+
+/// Project one selected Arilou invocation from one complete native trace.
+/// `sequence` on each record is the journal order, not the dispatch identity.
+#[cfg(feature = "debug-process")]
+#[must_use]
+pub fn has_completed_arilou_ship_spin(
+    records: &[TraceRecord],
+    run: u64,
+    invocation: ShipSpinInvocation,
+) -> bool {
+    if records
+        .iter()
+        .any(|record| record.run != run || !record.has_valid_schema())
+        || records
+            .windows(2)
+            .any(|pair| pair[0].sequence >= pair[1].sequence)
+    {
+        return false;
+    }
+    super::ship_spin_trace::completed_arilou(
+        invocation,
+        records.iter().filter_map(|record| {
+            (record.kind == RecordKind::NativeShipSpin)
+                .then_some(record.ship_spin)
+                .flatten()
+        }),
+    )
 }
 
 // ===========================================================================
@@ -573,6 +609,8 @@ mod tests {
             checkpoint: None,
             failure: None,
             native_battle: None,
+            #[cfg(feature = "debug-process")]
+            ship_spin: None,
         };
         let jsonl = rec.to_jsonl().unwrap();
         assert!(jsonl.ends_with('\n'));
@@ -602,6 +640,8 @@ mod tests {
             checkpoint: None,
             failure: None,
             native_battle: None,
+            #[cfg(feature = "debug-process")]
+            ship_spin: None,
         };
         let jsonl = rec.to_jsonl().unwrap();
         assert!(jsonl.contains("NewGame"));
@@ -635,6 +675,8 @@ mod tests {
                 checkpoint: None,
                 failure: None,
                 native_battle: None,
+                #[cfg(feature = "debug-process")]
+                ship_spin: None,
             },
             TraceRecord {
                 schema: TraceRecord::SCHEMA,
@@ -661,6 +703,8 @@ mod tests {
                 checkpoint: None,
                 failure: None,
                 native_battle: None,
+                #[cfg(feature = "debug-process")]
+                ship_spin: None,
             },
             TraceRecord {
                 schema: TraceRecord::SCHEMA,
@@ -687,6 +731,8 @@ mod tests {
                 checkpoint: None,
                 failure: None,
                 native_battle: None,
+                #[cfg(feature = "debug-process")]
+                ship_spin: None,
             },
         ];
 
@@ -740,6 +786,8 @@ mod tests {
                 checkpoint: None,
                 failure: None,
                 native_battle: None,
+                #[cfg(feature = "debug-process")]
+                ship_spin: None,
             })
             .collect();
         let lines: Vec<_> = recs.iter().map(|r| r.to_jsonl().unwrap()).collect();
@@ -792,6 +840,8 @@ mod tests {
                 checkpoint: None,
                 failure: None,
                 native_battle: None,
+                #[cfg(feature = "debug-process")]
+                ship_spin: None,
             },
             TraceRecord {
                 schema: TraceRecord::SCHEMA,
@@ -815,6 +865,8 @@ mod tests {
                 }),
                 failure: None,
                 native_battle: None,
+                #[cfg(feature = "debug-process")]
+                ship_spin: None,
             },
             TraceRecord {
                 schema: TraceRecord::SCHEMA,
@@ -839,6 +891,8 @@ mod tests {
                     detail: "PNG encoder rejected a zero-size frame".into(),
                 }),
                 native_battle: None,
+                #[cfg(feature = "debug-process")]
+                ship_spin: None,
             },
         ];
 
@@ -890,6 +944,8 @@ mod tests {
                 checkpoint: None,
                 failure: None,
                 native_battle: None,
+                #[cfg(feature = "debug-process")]
+                ship_spin: None,
             };
             let parsed = TraceRecord::from_jsonl(&record.to_jsonl().unwrap()).unwrap();
             assert_eq!(parsed, record);

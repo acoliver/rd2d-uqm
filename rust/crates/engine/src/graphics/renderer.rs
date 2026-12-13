@@ -12,10 +12,12 @@ use super::canvas::{Canvas, PixelFormat};
 use super::colormap::ColorMapTable;
 use super::dcq::{DrawCommand, Queue, Screen};
 use super::present::{Presentation, PresentationSource, Redraw};
+use super::restore_frame::{InvocationState, RestoreFrameCandidate, RestoreInvocation};
 use super::state::{
     Graphics, VideoMode, GFXFLAGS_SHOWFPS, GSCALE_IDENTITY, SCREEN_HEIGHT, SCREEN_WIDTH,
 };
 use crate::host::TailSpriteBatch;
+use crate::observe_port::ShipSpinInvocation;
 use std::cell::RefCell;
 use std::rc::Rc;
 
@@ -104,6 +106,9 @@ impl Renderer {
         self.purge();
         self.with(|g| {
             g.screens.clear();
+            g.restore_invocation = None;
+            g.restore_candidate = None;
+            g.restore_armed = None;
             g.display.take()
         })
     }
@@ -117,6 +122,37 @@ impl Renderer {
     /// when graphics are already initialized.
     pub fn init_headless(&self, mode: VideoMode) {
         self.init(mode, None);
+    }
+
+    /// Screens with an in-process test display; no platform window is opened.
+    #[cfg(feature = "test-support")]
+    pub fn init_test_display(&self, mode: VideoMode, display: Box<dyn crate::host::Display>) {
+        self.init(
+            mode,
+            Some(Presentation {
+                display,
+                marker: None,
+                observer: None,
+            }),
+        );
+    }
+
+    #[cfg(feature = "test-support")]
+    pub fn set_test_present_observer(&self, observer: Box<dyn super::present::PresentObserver>) {
+        let installed = self.with(|g| {
+            let display = g.display.as_mut();
+            let Some(display) = display else {
+                return false;
+            };
+            display.observer = Some(observer);
+            true
+        });
+        assert!(installed, "test display missing");
+    }
+
+    #[cfg(feature = "test-support")]
+    pub fn uninit_test_display(&self) {
+        assert!(self.uninit().is_some(), "test display missing");
     }
 
     /// Release headless screens.
@@ -410,6 +446,87 @@ impl Renderer {
         self.flush_ex(true);
     }
 
+    /// Start one opt-in scratch invocation, superseding any earlier one.
+    pub fn begin_restore_invocation(&self) -> RestoreInvocation {
+        self.start_restore_invocation(InvocationState::begin())
+    }
+
+    /// Track the dispatch itself as the restore key, without issuing a second identity.
+    pub fn begin_ship_spin_restore(&self, spin: ShipSpinInvocation) -> RestoreInvocation {
+        self.start_restore_invocation(InvocationState::for_ship_spin(spin))
+    }
+
+    fn start_restore_invocation(
+        &self,
+        (id, invocation): (RestoreInvocation, InvocationState),
+    ) -> RestoreInvocation {
+        self.with(|g| {
+            assert!(
+                !g.screens.is_empty(),
+                "restore invocation requires initialized graphics"
+            );
+            g.restore_invocation = Some(invocation);
+            g.restore_candidate = None;
+            g.restore_armed = None;
+            id
+        })
+    }
+
+    /// Whether this invocation executed a full, exact save and restore. This
+    /// reports past copy execution, not the current pixels or a presentation.
+    pub fn restore_executed(&self, id: RestoreInvocation) -> bool {
+        self.with(|g| {
+            g.restore_invocation
+                .as_ref()
+                .is_some_and(|state| state.restored(id))
+        })
+    }
+
+    /// Signal that this invocation's caller finished its color transforms.
+    /// Only the next input-loop completion can qualify; this does not drain or present.
+    pub fn finish_restore_invocation(&self, id: RestoreInvocation) -> bool {
+        self.with(|g| {
+            g.restore_invocation
+                .as_mut()
+                .is_some_and(|state| state.finish(id))
+        })
+    }
+
+    /// Drop evidence for this dispatch. Queued copies still draw normally.
+    pub fn retire_restore_invocation(&self, id: RestoreInvocation) {
+        self.with(|g| {
+            if g.restore_invocation
+                .as_ref()
+                .is_some_and(|state| state.owns(id))
+            {
+                g.restore_invocation = None;
+                g.restore_candidate = None;
+                g.restore_armed = None;
+            }
+        });
+    }
+
+    /// End a picker-owned dispatch without drawing or retiring the surface.
+    /// The display gate can still hold this dispatch after renderer supersession.
+    pub fn retire_ship_spin_restore(&self, spin: ShipSpinInvocation) {
+        self.retire_restore_invocation(RestoreInvocation::for_ship_spin(spin));
+        if let Some(mut presentation) = self.with(|g| g.display.take()) {
+            presentation.display.retire_restore_delivery(spin);
+            self.with(|g| {
+                assert!(
+                    g.display.is_none(),
+                    "display replaced during restore retirement"
+                );
+                g.display = Some(presentation);
+            });
+        }
+    }
+
+    /// Take the immutable candidate from an eligible normal present, if any.
+    pub fn take_restore_candidate(&self) -> Option<RestoreFrameCandidate> {
+        self.with(|g| g.restore_candidate.take())
+    }
+
     /// Drain the committed draws, then publish the frame they composed.
     pub fn commit(&self) {
         self.commit_from(PresentationSource::Commit);
@@ -444,7 +561,13 @@ impl Renderer {
         match command {
             DrawCommand::Callback(callback) => callback(),
             DrawCommand::ReinitVideo(mode) => self.apply_video_mode(mode),
-            command => self.with(|g| super::state::execute_drawing(g, command)),
+            command => self.with(|g| {
+                let copy = super::state::execute_drawing(g, command);
+                #[cfg(test)]
+                g.executed_copies.extend(copy);
+                #[cfg(not(test))]
+                let _ = copy;
+            }),
         }
     }
 

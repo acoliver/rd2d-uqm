@@ -25,6 +25,12 @@ mod lander;
 use input::discard_held_repeat;
 mod native_battle;
 mod native_graphics;
+mod restore_receipt;
+mod ship_spin_capture;
+#[cfg(test)]
+mod restore_receipt_tests;
+#[cfg(all(test, feature = "debug-process"))]
+mod ship_spin_trace_tests;
 pub(super) use native_graphics::MAIN_MENU_COMMITTED_OBSERVATION;
 mod navigation;
 mod parity;
@@ -302,6 +308,11 @@ pub struct AutomationObserver {
     pub(crate) ui: super::ui_observation::UiObservation,
     pub(crate) scene: Mutex<scenario::SceneObservation>,
     pub(crate) ending: Mutex<super::ending::Ending>,
+    // Default off. Only the private headless test enables this observation.
+    restore_observation: Mutex<Option<restore_receipt::RestoreObservation>>,
+    spin_capture: Mutex<ship_spin_capture::SpinCapture>,
+    #[cfg(test)]
+    restore_test_time: Mutex<Option<Instant>>,
     pub(crate) planet_side: Mutex<uqm_engine::observe_port::planet_side::PlanetSideSnapshot>,
     pub(crate) planet_side_fixtures:
         Mutex<uqm_modes::planet_side::automation_fixture::FixtureRequests>,
@@ -453,6 +464,10 @@ impl AutomationObserver {
             ui: Default::default(),
             scene: Default::default(),
             ending: Default::default(),
+            restore_observation: Mutex::new(None),
+            spin_capture: Default::default(),
+            #[cfg(test)]
+            restore_test_time: Mutex::new(None),
             planet_side: Default::default(),
             planet_side_fixtures: Default::default(),
             planet_side_sequence: Default::default(),
@@ -1266,7 +1281,11 @@ impl AutomationObserver {
                 PlayerKey::Escape => controls.escape,
                 _ => false,
             };
-            if !self.inject_player_key(PlayerSlot::One.index(), i32::from(key.index()), i32::from(pressed)) {
+            if !self.inject_player_key(
+                PlayerSlot::One.index(),
+                i32::from(key.index()),
+                i32::from(pressed),
+            ) {
                 self.reject_input(inner, "fight_samatra", -1, -1);
                 return event;
             }
@@ -2435,6 +2454,7 @@ impl AutomationObserver {
     /// terminal-aware process status. Evidence failures are fatal.
     pub fn finalize(&self, game_result: i32) -> Result<i32, String> {
         self.run.close()?;
+        self.retire_restore_observation();
         // Clear any pending fixture request before runtime finalization:
         // the single fixture is one-shot per script, so an unconsumed queue
         // must never leak into another script.
@@ -2531,7 +2551,11 @@ impl AutomationObserver {
         ]
         .into_iter()
         .all(|(key, active)| {
-            self.inject_player_key(PlayerSlot::One.index(), i32::from(key.index()), i32::from(active))
+            self.inject_player_key(
+                PlayerSlot::One.index(),
+                i32::from(key.index()),
+                i32::from(active),
+            )
         })
     }
 
@@ -2634,7 +2658,8 @@ impl AutomationObserver {
         if self.reject_unobserved_player_input(inner) {
             return false;
         }
-        let Some(injection) = self.prepare_player_input(player.index(), i32::from(key.index()), value)
+        let Some(injection) =
+            self.prepare_player_input(player.index(), i32::from(key.index()), value)
         else {
             self.reject_input(inner, "player", i32::from(key.index()), value);
             return false;
@@ -2707,6 +2732,9 @@ impl AutomationObserver {
             return self.capture_failure(format!("durable PNG publication failed: {error}"));
         }
 
+        if let Err(error) = ship_spin_capture::await_os_capture(label) {
+            return self.capture_failure(error);
+        }
         self.write_event(
             inner,
             Event::Capture {

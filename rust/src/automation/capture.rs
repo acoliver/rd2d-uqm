@@ -340,6 +340,8 @@ pub fn present_trace_record(
         checkpoint: None,
         failure: None,
         native_battle: None,
+        #[cfg(feature = "debug-process")]
+        ship_spin: None,
     }
 }
 
@@ -374,6 +376,8 @@ pub fn capture_trace_record(
         checkpoint: None,
         failure: None,
         native_battle: None,
+        #[cfg(feature = "debug-process")]
+        ship_spin: None,
     }
 }
 

@@ -8,6 +8,9 @@ use crate::graphics::{
     presented_frame::PresentedFrame,
 };
 
+use super::{RestoreArmed, RestoreDeliveryStatus, WindowSurfaceChange};
+use crate::observe_port::ShipSpinInvocation;
+
 /// One layer of a presented frame, drawn in order.
 pub enum Layer<'a> {
     /// A screen canvas at `alpha`, whole or clipped to `rect`.
@@ -83,6 +86,31 @@ pub trait Display {
         frame: &PresentFrame<'_>,
         capture: &mut dyn FnMut(u64, &[PresentationSample]) -> Option<u64>,
     ) -> Option<PresentedFrame>;
+
+    /// Present the same frame, optionally registering the qualified restore on
+    /// this acquisition only. An unsupported display presents normally.
+    fn present_with_restore_request(
+        &mut self,
+        frame: &PresentFrame<'_>,
+        _request: Option<ShipSpinInvocation>,
+        capture: &mut dyn FnMut(u64, &[PresentationSample]) -> Option<u64>,
+    ) -> (Option<PresentedFrame>, Option<RestoreArmed>) {
+        (self.present(frame, capture), None)
+    }
+
+    /// Drain owned receipts against the live display gate, without presenting
+    /// or calling back into the renderer.
+    fn service_restore_delivery(&mut self, _armed: RestoreArmed) -> RestoreDeliveryStatus {
+        RestoreDeliveryStatus::Pending
+    }
+
+    /// Notify the display of a possible surface change, without drawing or
+    /// reconfiguring. A display acts only on events for its own window.
+    fn window_surface_changed(&mut self, _change: WindowSurfaceChange) {}
+
+    /// Retire only the matching restore dispatch, without presenting, draining
+    /// its mailbox, or changing the surface epoch. Unsupported displays do nothing.
+    fn retire_restore_delivery(&mut self, _invocation: ShipSpinInvocation) {}
 
     /// Record a diagnostic sample for the next present (window and display
     /// events, reconfiguration).

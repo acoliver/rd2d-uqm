@@ -708,8 +708,8 @@ pub(crate) fn intersect(
         .intersects(ao, &images.get(b).normal, bo, area)
 }
 
-/// `SDL_UpperBlit` of `area` from one canvas to another at `to`.
-pub(crate) fn copy_rect(source: &Canvas, area: Rect, target: &mut Canvas, to: Point) {
+/// `SDL_UpperBlit` of `area` at `to`, returning the effective destination coverage.
+pub(crate) fn copy_rect(source: &Canvas, area: Rect, target: &mut Canvas, to: Point) -> PixelRect {
     let source_rect = PixelRect::new(
         i32::from(area.corner.x),
         i32::from(area.corner.y),
@@ -723,6 +723,7 @@ pub(crate) fn copy_rect(source: &Canvas, area: Rect, target: &mut Canvas, to: Po
         i32::from(area.extent.height),
     );
     canvas::blit(source, Some(source_rect), target, Some(&mut target_rect));
+    target_rect
 }
 
 /// C: `COPYTOIMAGE`: copy a screen area into an image's normal canvas. As in

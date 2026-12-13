@@ -23,6 +23,8 @@ pub(super) enum Event<'a> {
     },
     Activity(ActivityEvidence),
     NativeBattle(Box<NativeBattleEvidence>),
+    #[cfg(feature = "debug-process")]
+    NativeShipSpin(ShipSpinCheckpoint),
     NativeGraphics {
         count: u64,
         samples: &'a [PresentationSample],
@@ -79,6 +81,8 @@ impl Event<'_> {
             Self::Checkpoint { .. } => RecordKind::Checkpoint,
             Self::Readiness { .. } => RecordKind::Readiness,
             Self::NativeBattle(_) => RecordKind::NativeBattle,
+            #[cfg(feature = "debug-process")]
+            Self::NativeShipSpin(_) => RecordKind::NativeShipSpin,
             Self::NativeGraphics { .. } => RecordKind::NativeGraphics,
             Self::Activity(_) | Self::Semantic(_) => RecordKind::SemanticAssertion,
         }
@@ -125,6 +129,8 @@ impl Event<'_> {
                 record.activity = Some(evidence);
             }
             Self::NativeBattle(proof) => record.native_battle = Some(*proof),
+            #[cfg(feature = "debug-process")]
+            Self::NativeShipSpin(checkpoint) => record.ship_spin = Some(checkpoint),
             Self::NativeGraphics { count, samples } => {
                 record.label = Some(
                     serde_json::json!({"readback_count": count, "samples": samples}).to_string(),

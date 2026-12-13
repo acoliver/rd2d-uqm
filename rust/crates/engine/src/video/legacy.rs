@@ -168,6 +168,11 @@ impl VideoPlayback {
         self.naturally_completed.get()
     }
 
+    /// Number of decoded frames blitted into the visible canvas.
+    pub fn visible_frames(&self) -> u64 {
+        self.blitted_frames.get()
+    }
+
     pub fn process_frame(&self, renderer: &crate::graphics::renderer::Renderer) -> bool {
         use crate::graphics::{dcq::Screen, present};
         if !renderer.initialized() {
@@ -184,7 +189,7 @@ impl VideoPlayback {
             let playing = player.process_frame(&mut |frame, x, y| {
                 let blitted = renderer.draw_on_screen(Screen::Main, |canvas| {
                     super::player::blit_frame(canvas, frame, x, y);
-                    observe && frame_intersects_canvas(frame, x, y, canvas)
+                    frame_intersects_canvas(frame, x, y, canvas)
                 });
                 if blitted {
                     let count = self.blitted_frames.get() + 1;
@@ -196,7 +201,7 @@ impl VideoPlayback {
                         n if n.is_multiple_of(300) => Some("blit_progress"),
                         _ => None,
                     };
-                    if let Some(event) = event {
+                    if let Some(event) = event.filter(|_| observe) {
                         log::debug!(
                             "video {event} blitted_frames={count} size={}x{} frame_seconds={:.3}",
                             frame.width,

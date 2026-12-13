@@ -23,7 +23,7 @@ impl WindowFrameMarker {
         })
     }
 
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         Self {
             canvas: Canvas::new(PixelFormat::Rgbx, SCREEN_WIDTH, SCREEN_HEIGHT),
             attempt: 0,
@@ -35,12 +35,12 @@ impl WindowFrameMarker {
         assert!(self.attempt < (1 << 24), "window marker attempt exhausted");
         let bytes = encode(self.attempt as u32);
         let stride = SCREEN_WIDTH as usize;
-        for row in 0..6 {
+        for (row, byte) in bytes.iter().enumerate() {
             for dy in 0..CELL {
                 let start = (OFFSET + row * CELL + dy) * stride + OFFSET;
                 let line = &mut self.canvas.words_mut()[start..start + 8 * CELL];
-                for (col, tile) in line.chunks_exact_mut(CELL).enumerate() {
-                    let white = bytes[row] & (0x80 >> col) != 0;
+                for (col, tile) in line.as_chunks_mut::<CELL>().0.iter_mut().enumerate() {
+                    let white = *byte & (0x80 >> col) != 0;
                     tile.fill(if white { 0xffff_ff00 } else { 0 });
                 }
             }

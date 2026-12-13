@@ -405,6 +405,18 @@ impl uqm_engine::graphics::present::PresentObserver for PresentHooks {
         Some(generation)
     }
 
+    fn restore_fact(
+        &mut self,
+        _: &uqm_engine::graphics::renderer::Renderer,
+        fact: uqm_engine::graphics::present::RestoreFact,
+    ) {
+        let mut owner = super::observer::Handle(self.0.clone());
+        let io = uqm_engine::observe::Io {
+            observer: &mut owner,
+        };
+        io.observer.restore_fact(fact);
+    }
+
     fn presented(
         &mut self,
         renderer: &uqm_engine::graphics::renderer::Renderer,

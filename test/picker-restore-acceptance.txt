@@ -1,0 +1,6 @@
+Real build_picker::live::pick with pulsed KEY_MENU_SPECIAL, a one-frame Arilou
+3DO resource, the real engine queue/fades, and an in-process Display. Check
+that only opted-in Natural produces a one-shot candidate, associated with
+its start/terminal checkpoint; normal screen copies and fades still run for
+cancel, interruption, unavailable, and default-off controls. The fixture uses
+the ordinary modes callback-completion publication helper, with no native window.

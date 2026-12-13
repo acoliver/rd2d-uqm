@@ -3,7 +3,9 @@
 pub mod planet_side;
 
 use crate::battle::Cx;
+use crate::graphics::present::RestoreFact;
 use crate::graphics::presented_frame::PresentedFrame;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 pub mod starmap;
 pub use starmap::StarMapView;
@@ -24,6 +26,45 @@ pub enum InputView {
     PendingResponse { count: usize },
     ClosingSpeech,
     CommunicationCompleted,
+}
+
+/// Identity of one ship-spin dispatch, scoped to this process.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ShipSpinInvocation {
+    pub ship_index: u16,
+    sequence: u64,
+}
+
+impl ShipSpinInvocation {
+    pub fn new(ship_index: u16) -> Self {
+        static NEXT: AtomicU64 = AtomicU64::new(1);
+        Self {
+            ship_index,
+            sequence: NEXT.fetch_add(1, Ordering::Relaxed),
+        }
+    }
+
+    pub fn sequence(self) -> u64 {
+        self.sequence
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ShipSpinOutcome {
+    Natural,
+    Cancelled,
+    Interrupted,
+    Unavailable,
+    NotVideo,
+}
+
+impl ShipSpinOutcome {
+    /// Whether the picker is restored on the player's behalf: the movie ended,
+    /// or the player left it while it was playing. Shipped spins loop, so the
+    /// player's exit is the ordinary way out.
+    pub fn is_completed(self) -> bool {
+        matches!(self, Self::Natural | Self::Cancelled)
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -63,6 +104,15 @@ pub enum CheckpointView<'a> {
     PresentationStarted,
     PresentationCancelled,
     PresentationCompleted,
+    ShipSpinStarted(ShipSpinInvocation),
+    ShipSpinPlaying(ShipSpinInvocation),
+    ShipSpinPickerRestored(ShipSpinInvocation),
+    ShipSpinTerminal {
+        invocation: ShipSpinInvocation,
+        outcome: ShipSpinOutcome,
+    },
+    /// The picker closed and this dispatch no longer owns restore delivery.
+    ShipSpinPickerRetired(ShipSpinInvocation),
     CreditsStarted,
     CreditsReady,
     CreditsCompleted,
@@ -118,6 +168,10 @@ pub trait Observer {
         setup.with_context(&mut |cx| injected = self.input_admitted(view, cx));
         injected
     }
+    /// Opt in to restore-frame evidence for this picker dispatch.
+    fn capture_ship_spin_restore(&self, _invocation: ShipSpinInvocation) -> bool {
+        false
+    }
     fn battle_diagnostics(&self) -> bool {
         false
     }
@@ -126,7 +180,17 @@ pub trait Observer {
     /// A completed simulation step whose state the observer may record.
     fn simulation(&mut self, _cx: &Cx<'_>, _boundary: &str) {}
     fn checkpoint(&mut self, view: &CheckpointView<'_>);
+    /// Observe a ship-spin boundary while its frame can still be presented.
+    fn ship_spin_frame(
+        &mut self,
+        view: &CheckpointView<'_>,
+        _renderer: &crate::graphics::renderer::Renderer,
+    ) {
+        self.checkpoint(view);
+    }
     fn presented(&mut self, presented: &mut Presented);
+    /// Restore delivery evidence does not signal a committed present.
+    fn restore_fact(&mut self, _fact: RestoreFact) {}
 }
 
 pub struct ObservationIo<'a> {
@@ -164,6 +228,19 @@ mod tests {
         let mut game = crate::Game::new();
         let mut battle = crate::battle::Battle::new();
         body(&mut Cx::new(&mut battle, &mut game.world, &mut game.kernel))
+    }
+
+    #[test]
+    fn ship_spin_completes_on_natural_end_or_player_exit_only() {
+        for (outcome, completed) in [
+            (ShipSpinOutcome::Natural, true),
+            (ShipSpinOutcome::Cancelled, true),
+            (ShipSpinOutcome::Interrupted, false),
+            (ShipSpinOutcome::Unavailable, false),
+            (ShipSpinOutcome::NotVideo, false),
+        ] {
+            assert_eq!(outcome.is_completed(), completed, "{outcome:?}");
+        }
     }
 
     #[test]

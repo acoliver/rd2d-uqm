@@ -368,6 +368,8 @@ impl From<PlayerSlot> for u8 {
 #[serde(deny_unknown_fields)]
 pub struct CaptureStep {
     pub label: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub when: Option<CaptureWhen>,
     /// Require this capture to differ from the previous one.
     ///
     /// Set it wherever the script has just driven a visible transition. A frozen
@@ -377,6 +379,15 @@ pub struct CaptureStep {
     /// idle menu sampled twice, produces identical pixels.
     #[serde(default)]
     pub expect_change: bool,
+}
+
+#[derive(Debug, Clone, Copy, Deserialize, Serialize, PartialEq, Eq, Hash)]
+#[serde(rename_all = "snake_case")]
+pub enum CaptureWhen {
+    ShipSpinPlaying,
+    /// The spin ended naturally or the player left it while it was playing.
+    ShipSpinCompleted,
+    ShipSpinPickerRestored,
 }
 
 /// An `assert_activity` step: assert the live activity word satisfies

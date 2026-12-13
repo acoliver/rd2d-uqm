@@ -11,6 +11,7 @@ use super::font::{FontId, FontLease};
 use super::geometry::{Color, DrawMode, Extent, Line, Point, Rect, TextAlign};
 use super::image::{self, Image, ImageRef};
 use super::renderer::Renderer;
+use super::restore_frame::{CopyDirection, InvocationCopy, RestoreInvocation};
 use super::state::{self, Graphics};
 use std::ffi::CStr;
 use std::num::NonZeroU64;
@@ -436,6 +437,30 @@ impl ContextLease {
     pub fn restore_screen_region(&self, rect: Rect) {
         self.in_context(|g, context| {
             g.enqueue_copy(context, Some(rect), Screen::Extra, Screen::Main);
+        });
+    }
+
+    /// Queue the same Main-to-Extra copy, opting in to executed-save tracking.
+    pub fn save_screen_region_for(&self, rect: Rect, id: RestoreInvocation) {
+        self.copy_for(rect, id, CopyDirection::Save);
+    }
+
+    /// Queue the same Extra-to-Main copy, opting in to executed-restore tracking.
+    /// A stale or foreign ID cannot qualify, but does not suppress the drawing.
+    pub fn restore_screen_region_for(&self, rect: Rect, id: RestoreInvocation) {
+        self.copy_for(rect, id, CopyDirection::Restore);
+    }
+
+    fn copy_for(&self, rect: Rect, id: RestoreInvocation, direction: CopyDirection) {
+        self.in_context(|g, context| {
+            g.enqueue_drawing(
+                context,
+                DrawCommand::InvocationCopy(InvocationCopy {
+                    rect,
+                    id,
+                    direction,
+                }),
+            );
         });
     }
 

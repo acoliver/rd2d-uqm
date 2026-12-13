@@ -222,6 +222,98 @@ fn a_truncated_frame_table_completes_naturally_once_past_its_last_frame() {
 }
 
 #[test]
+fn a_table_admitted_bad_picture_after_the_first_blit_does_not_complete_naturally() {
+    in_child(
+        "video::legacy::tests::a_table_admitted_bad_picture_after_the_first_blit_does_not_complete_naturally",
+        |renderer| {
+            use crate::video::{VideoError, decoder::DukVideoDecoder};
+            use std::time::{Duration, Instant};
+
+            struct PlaybackLog(std::sync::Mutex<Option<String>>);
+            impl log::Log for PlaybackLog {
+                fn enabled(&self, _: &log::Metadata<'_>) -> bool {
+                    true
+                }
+                fn log(&self, record: &log::Record<'_>) {
+                    let message = record.args().to_string();
+                    if message.starts_with("video blit_first ") {
+                        eprintln!("{message}");
+                    }
+                    if let Some(terminal) = message.strip_prefix("video terminal reason=") {
+                        eprintln!("{message}");
+                        *self.0.lock().unwrap() = terminal.split_whitespace().next().map(str::to_owned);
+                    }
+                }
+                fn flush(&self) {}
+            }
+            static LOGGER: PlaybackLog = PlaybackLog(std::sync::Mutex::new(None));
+            log::set_logger(&LOGGER).unwrap();
+            log::set_max_level(log::LevelFilter::Debug);
+
+            let frm = addon("logo/logo.frm");
+            let hdr = addon("logo/logo.hdr");
+            let tbl = addon("logo/logo.tbl");
+            let duk = addon("logo/logo.duk");
+            assert!(frm.len() >= 8 && frm.len().is_multiple_of(4));
+            assert_eq!(&frm[..4], &[0; 4]);
+            let mut bad_duk = duk.clone();
+            for entry in frm[4..].as_chunks::<4>().0 {
+                let offset = u32::from_be_bytes(*entry) as usize;
+                assert!(offset > 0);
+                // Leave the frame offsets and audio sizes intact: play() predecodes audio.
+                bad_duk[offset + 4..offset + 8].fill(0);
+            }
+
+            for (table, pictures, natural) in [
+                (&frm[..4], duk.as_slice(), true),
+                (frm.as_slice(), bad_duk.as_slice(), false),
+            ] {
+                let mut decoder = DukVideoDecoder::open_from_data(&hdr, &tbl, table, pictures)
+                    .expect("frame table opens");
+                let first = decoder.decode_frame(0).expect("valid first picture");
+                assert_eq!(first.timestamp, 0.0);
+                if natural {
+                    assert!(matches!(decoder.decode_frame(1), Err(VideoError::Eof)));
+                } else {
+                    assert!(decoder.frame_count() > 1);
+                    assert!(matches!(
+                        decoder.decode_frame(1),
+                        Err(VideoError::BadFile(reason)) if reason == "Frame data too short"
+                    ));
+                }
+
+                let mount = TempMount::new();
+                mount.write("logo.frm", table);
+                mount.write("logo.duk", pictures);
+                mount.write("logo.hdr", &hdr);
+                mount.write("logo.tbl", &tbl);
+                mount.write("video.rmp", b"fixture.video = 3DOVID:logo.duk\n");
+                let content = mount.content(c"video.rmp");
+                let descriptor = LoadedVideo::load(&content, c"fixture.video").unwrap();
+                let playback = descriptor.play().expect("playback must start despite later corruption");
+                assert!(playback.process_frame(renderer), "frame zero must play");
+                assert_eq!(playback.blitted_frames.get(), 1);
+                assert_eq!(playback.last_visible_seconds.get(), Some(0.0));
+                assert!(!playback.naturally_completed());
+
+                let deadline = Instant::now() + Duration::from_secs(30);
+                while playback.is_playing() && Instant::now() < deadline {
+                    std::thread::sleep(Duration::from_millis(1));
+                    playback.process_frame(renderer);
+                }
+                assert!(!playback.is_playing(), "playback must reach a terminal state");
+                assert_eq!(playback.blitted_frames.get(), 1, "no second picture blits");
+                assert_eq!(playback.naturally_completed(), natural);
+                assert_eq!(
+                    LOGGER.0.lock().unwrap().take().as_deref(),
+                    Some(if natural { "finished" } else { "decode_error" }),
+                );
+            }
+        },
+    );
+}
+
+#[test]
 fn dropping_a_replaced_movie_keeps_the_replacement_playing() {
     in_child(
         "video::legacy::tests::dropping_a_replaced_movie_keeps_the_replacement_playing",

@@ -280,6 +280,8 @@ mod tests {
             checkpoint: None,
             failure: None,
             native_battle: None,
+            #[cfg(feature = "debug-process")]
+            ship_spin: None,
         }
     }
 

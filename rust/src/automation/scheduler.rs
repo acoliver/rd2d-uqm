@@ -164,6 +164,8 @@ pub struct SchedulerState {
 pub enum SchedulerEvent {
     /// An input callback admitted by the watchdog.
     AdmittedInput,
+    /// A semantic capture boundary observed by the current mode.
+    CaptureCheckpoint(super::script::CaptureWhen),
     /// A committed present carrying a capture generation (0 = no capture).
     CommittedPresent { generation: CaptureGeneration },
     /// Real navigation entered the requested planet's inner system.
@@ -389,7 +391,23 @@ pub fn scheduler_reduce(
     }
 
     match event {
+        SchedulerEvent::AdmittedInput if matches!(current_action, Action::Capture(step) if step.when.is_some()) => {
+            SchedulerTransition {
+                new_state: *state,
+                effects: EffectPlan::none(),
+            }
+        }
         SchedulerEvent::AdmittedInput => reduce_admitted_input(state, config, current_action, sv),
+        SchedulerEvent::CaptureCheckpoint(when)
+            if matches!(current_action, Action::Capture(step) if step.when == Some(when))
+                && state.phase == ActionPhase::WaitingForInput =>
+        {
+            reduce_admitted_input(state, config, current_action, sv)
+        }
+        SchedulerEvent::CaptureCheckpoint(_) => SchedulerTransition {
+            new_state: *state,
+            effects: EffectPlan::none(),
+        },
         SchedulerEvent::CommittedPresent { generation } => {
             reduce_committed_present(state, config, generation, current_action, sv)
         }
@@ -2436,6 +2454,7 @@ mod tests {
     fn capture_arms_then_completes_on_matching_present() {
         let actions = [
             Action::Capture(CaptureStep {
+                when: None,
                 label: "shot".into(),
                 expect_change: false,
             }),
@@ -2471,10 +2490,12 @@ mod tests {
         // a nonzero stale generation (1 < 2) — exercises the Stale branch.
         let actions = [
             Action::Capture(CaptureStep {
+                when: None,
                 label: "shot1".into(),
                 expect_change: false,
             }),
             Action::Capture(CaptureStep {
+                when: None,
                 label: "shot2".into(),
                 expect_change: false,
             }),
@@ -2530,6 +2551,7 @@ mod tests {
     fn capture_rejects_zero_generation() {
         let actions = [
             Action::Capture(CaptureStep {
+                when: None,
                 label: "shot".into(),
                 expect_change: false,
             }),
@@ -2555,6 +2577,7 @@ mod tests {
     fn capture_rejects_future_generation() {
         let actions = [
             Action::Capture(CaptureStep {
+                when: None,
                 label: "shot".into(),
                 expect_change: false,
             }),
@@ -2580,6 +2603,7 @@ mod tests {
     fn waiting_capture_input_does_not_advance() {
         let actions = [
             Action::Capture(CaptureStep {
+                when: None,
                 label: "shot".into(),
                 expect_change: false,
             }),
@@ -2805,6 +2829,7 @@ mod tests {
     fn capture_completion_leaves_activity_assertion_for_runtime_verification() {
         let actions = [
             Action::Capture(crate::automation::script::CaptureStep {
+                when: None,
                 label: "before-activity".into(),
                 expect_change: false,
             }),
@@ -2902,6 +2927,7 @@ mod tests {
     fn capture_generation_overflow_is_terminal() {
         let actions = [
             Action::Capture(CaptureStep {
+                when: None,
                 label: "shot".into(),
                 expect_change: false,
             }),

@@ -15,15 +15,18 @@
 //! reads or verifies evidence: all checks arrive as inputs. The only
 //! evidence this module re-derives is the digests of the bytes it retains,
 //! and it refuses a binding whose checked inputs do not match.
+//!
+//! Only the Linux runner and the tests use this module, so it follows the
+//! cfg of its siblings in `native_runner`.
+#![cfg(any(target_os = "linux", test))]
 
 use super::write_json_atomic;
 use crate::automation::native_checkpoint::{
     CheckpointClass, NativeCheckpoint, NativeCheckpointPlan,
 };
 use crate::automation::native_window::{
-    native_window_trace_semantic_snapshot, NativeTracePrefix, NativeWindowAck,
-    NativeWindowBounds, NativeWindowChildState,
-    NATIVE_WINDOW_ACK_SCHEMA,
+    native_window_trace_semantic_snapshot, NativeTracePrefix, NativeWindowAck, NativeWindowBounds,
+    NativeWindowChildState, NATIVE_WINDOW_ACK_SCHEMA,
 };
 use crate::automation::script::Action;
 use crate::automation::trace::{PresentationEvidence, RecordKind, TraceRecord};
@@ -283,15 +286,12 @@ fn validate_obligation<'a>(
                     visual.action_index
                 ));
             };
-            let frame = marker
-                .presentation
-                .as_ref()
-                .ok_or_else(|| {
-                    format!(
-                        "checkpoint action {} marker lacks presentation evidence",
-                        visual.action_index
-                    )
-                })?;
+            let frame = marker.presentation.as_ref().ok_or_else(|| {
+                format!(
+                    "checkpoint action {} marker lacks presentation evidence",
+                    visual.action_index
+                )
+            })?;
             if frame.count != state.committed_presentation {
                 return Err(format!(
                     "checkpoint action {} marker frame differs from the committed presentation",
@@ -400,8 +400,8 @@ fn validate_binding(
     Ok(())
 }
 
-fn receipt_obligation(obligation: &CheckedObligation) -> ReceiptObligation {
-    match obligation {
+fn receipt_obligation(obligation: &CheckedObligation) -> Result<ReceiptObligation, String> {
+    Ok(match obligation {
         CheckedObligation::Semantic {
             action_index,
             checkpoint_id,
@@ -412,10 +412,8 @@ fn receipt_obligation(obligation: &CheckedObligation) -> ReceiptObligation {
             class: *class,
         },
         CheckedObligation::Visual(visual) => {
-            // The digests are re-derived from bytes already validated as
-            // nonempty, so the expectation cannot fire after validation.
-            let reference = png_digest(&visual.reference_png).expect("validated nonempty");
-            let native = png_digest(&visual.native_png).expect("validated nonempty");
+            let reference = png_digest(&visual.reference_png)?;
+            let native = png_digest(&visual.native_png)?;
             ReceiptObligation::Visual(ReceiptVisualObligation {
                 action_index: visual.action_index,
                 checkpoint_id: visual.checkpoint_id.clone(),
@@ -428,7 +426,7 @@ fn receipt_obligation(obligation: &CheckedObligation) -> ReceiptObligation {
                 pixels_verified: visual.pixels_verified,
             })
         }
-    }
+    })
 }
 
 /// Retain one durable receipt for one presentation binding and return the
@@ -458,7 +456,7 @@ pub(super) fn retain_verified_receipt(
     let prefix = state
         .trace_prefix
         .as_ref()
-        .expect("validation above requires a committed trace prefix");
+        .ok_or_else(|| "checkpoint receipt requires a committed trace prefix".to_string())?;
 
     // The exact acknowledgement is computed before anything is written so
     // the receipt binds the same identity the controller would publish.
@@ -477,6 +475,10 @@ pub(super) fn retain_verified_receipt(
         }
     }
 
+    let receipt_obligations = obligations
+        .iter()
+        .map(receipt_obligation)
+        .collect::<Result<Vec<_>, _>>()?;
     let receipt = X11CheckpointReceipt {
         schema: X11_CHECKPOINT_RECEIPT_SCHEMA.to_string(),
         state: state.clone(),
@@ -489,7 +491,7 @@ pub(super) fn retain_verified_receipt(
                 .iter()
                 .map(CheckedObligation::action_index)
                 .collect(),
-            obligations: obligations.iter().map(receipt_obligation).collect(),
+            obligations: receipt_obligations,
         },
         observation: observation.map(|observed| X11ReceiptObservation {
             xid: observed.xid,
@@ -497,7 +499,10 @@ pub(super) fn retain_verified_receipt(
             client_bounds: observed.client_bounds,
         }),
     };
-    write_json_atomic(&receipt_dir.join(format!("{}.json", state.committed_presentation)), &receipt)?;
+    write_json_atomic(
+        &receipt_dir.join(format!("{}.json", state.committed_presentation)),
+        &receipt,
+    )?;
     Ok(intended_ack)
 }
 
@@ -507,13 +512,13 @@ pub(super) fn retain_verified_receipt(
 /// verified bytes were not well-formed records.
 #[cfg(test)]
 fn parse_prefix_records(prefix_bytes: &[u8]) -> Result<Vec<TraceRecord>, String> {
-    let text =
-        std::str::from_utf8(prefix_bytes).map_err(|error| format!("checkpoint prefix UTF-8: {error}"))?;
+    let text = std::str::from_utf8(prefix_bytes)
+        .map_err(|error| format!("checkpoint prefix UTF-8: {error}"))?;
     text.lines()
         .enumerate()
         .map(|(sequence, line)| {
-            let record: TraceRecord =
-                serde_json::from_str(line).map_err(|error| format!("parse trace record: {error}"))?;
+            let record: TraceRecord = serde_json::from_str(line)
+                .map_err(|error| format!("parse trace record: {error}"))?;
             if record.sequence != sequence as u64 || !record.has_valid_schema() {
                 return Err("checkpoint prefix record sequence or schema differs".to_string());
             }
@@ -602,6 +607,8 @@ pub(super) mod tests {
             checkpoint: None,
             failure: None,
             native_battle: None,
+            #[cfg(feature = "debug-process")]
+            ship_spin: None,
         };
         let mut capture = presented.clone();
         capture.sequence = 1;
@@ -751,13 +758,19 @@ pub(super) mod tests {
             obligation["capture_trace_sequence"],
             serde_json::json!(records[1].sequence)
         );
-        assert_eq!(obligation["reference_filename"], serde_json::json!("menu.png"));
+        assert_eq!(
+            obligation["reference_filename"],
+            serde_json::json!("menu.png")
+        );
         assert_eq!(
             obligation["retained_png"],
             serde_json::json!("checkpoint-0.png")
         );
         assert_eq!(obligation["pixels_verified"], serde_json::json!(true));
-        assert_eq!(receipt["observation"]["xid"], serde_json::json!(0x3c00001u64));
+        assert_eq!(
+            receipt["observation"]["xid"],
+            serde_json::json!(0x3c00001u64)
+        );
         assert_eq!(receipt["observation"]["pid"], serde_json::json!(1234));
     }
 
@@ -796,6 +809,8 @@ pub(super) mod tests {
             checkpoint: None,
             failure: None,
             native_battle: None,
+            #[cfg(feature = "debug-process")]
+            ship_spin: None,
         };
         let mut marker = presented.clone();
         marker.sequence = 1;
@@ -869,7 +884,7 @@ pub(super) mod tests {
             &plan,
             &state,
             None,
-            &[obligation.clone()],
+            std::slice::from_ref(&obligation),
             journal.as_bytes(),
         )
         .expect_err("visual without XID");
@@ -886,7 +901,7 @@ pub(super) mod tests {
             &plan,
             &state,
             Some(&wrong_pid),
-            &[obligation.clone()],
+            std::slice::from_ref(&obligation),
             journal.as_bytes(),
         )
         .expect_err("wrong PID");
@@ -900,7 +915,7 @@ pub(super) mod tests {
             &plan,
             &state,
             Some(&observation()),
-            &[obligation.clone()],
+            std::slice::from_ref(&obligation),
             &tampered,
         )
         .expect_err("tampered prefix");
@@ -914,7 +929,7 @@ pub(super) mod tests {
             &plan,
             &state,
             Some(&observation()),
-            &[obligation.clone()],
+            std::slice::from_ref(&obligation),
             journal.as_bytes(),
         )
         .expect("first receipt retained");

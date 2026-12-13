@@ -1,10 +1,14 @@
 //! Automation's implementation of the engine's ordered observation boundaries.
 
+#[cfg(feature = "debug-process")]
+use super::trace::ShipSpinCheckpoint;
 use super::{coordinator::AutomationObserver, input_admission, input_ffi};
 use std::sync::Arc;
 use uqm_engine::battle::Cx;
+use uqm_engine::graphics::present::RestoreFact;
 use uqm_engine::observe::{
     CampaignView, CheckpointView, Injected, InputSetup, InputView, Observer, Presented,
+    ShipSpinInvocation,
 };
 
 pub(crate) struct Handle(pub(crate) Arc<AutomationObserver>);
@@ -168,14 +172,16 @@ impl Observer for Handle {
         self.admit(view, &world, setup)
     }
 
+    fn capture_ship_spin_restore(&self, invocation: ShipSpinInvocation) -> bool {
+        self.0.requests_ship_spin_restore(invocation)
+    }
+
     fn battle_diagnostics(&self) -> bool {
-        self.0
-            .enter_callback()
-            .is_some_and(|_callback| {
-                self.0.battle_trace_enabled
-                    || self.0.native_diagnostics()
-                    || self.0.observes_pkunk_rebirth()
-            })
+        self.0.enter_callback().is_some_and(|_callback| {
+            self.0.battle_trace_enabled
+                || self.0.native_diagnostics()
+                || self.0.observes_pkunk_rebirth()
+        })
     }
 
     fn battle_tick(&mut self, tick: &uqm_engine::observe::battle::BattleTick) {
@@ -226,8 +232,59 @@ impl Observer for Handle {
                 .battle
                 .flagship_destroyed
                 .store(true, std::sync::atomic::Ordering::SeqCst),
+            CheckpointView::ShipSpinStarted(invocation) => {
+                self.0.observe_restore_spin_start(invocation);
+                self.0.observe_spin_capture(view);
+                log::debug!(
+                    "ship_spin started ship_index={} invocation={}",
+                    invocation.ship_index,
+                    invocation.sequence(),
+                );
+                #[cfg(feature = "debug-process")]
+                self.0.trace_ship_spin(ShipSpinCheckpoint::Started {
+                    invocation: invocation.into(),
+                });
+            }
+            CheckpointView::ShipSpinTerminal {
+                invocation,
+                outcome,
+            } => {
+                self.0.observe_restore_spin_terminal(invocation, outcome);
+                log::debug!(
+                    "ship_spin terminal ship_index={} invocation={} outcome={outcome:?}",
+                    invocation.ship_index,
+                    invocation.sequence(),
+                );
+                #[cfg(feature = "debug-process")]
+                self.0.trace_ship_spin(ShipSpinCheckpoint::Terminal {
+                    invocation: invocation.into(),
+                    outcome: outcome.into(),
+                });
+            }
+            CheckpointView::ShipSpinPickerRetired(invocation) => {
+                self.0.observe_restore_picker_retirement(invocation);
+                self.0.observe_spin_capture(view);
+            }
+            // These two observations are used only by the frame-aware hook.
+            CheckpointView::ShipSpinPlaying(_) | CheckpointView::ShipSpinPickerRestored(_) => {}
             view => self.0.observe_ui_checkpoint(view),
         }
+    }
+
+    fn ship_spin_frame(
+        &mut self,
+        view: &CheckpointView<'_>,
+        renderer: &uqm_engine::graphics::renderer::Renderer,
+    ) {
+        self.checkpoint(view);
+        if self.0.observe_spin_capture(view) {
+            renderer.drain();
+            renderer.swap_buffers(uqm_engine::graphics::present::Redraw::Yes);
+        }
+    }
+
+    fn restore_fact(&mut self, fact: RestoreFact) {
+        self.0.observe_restore_fact(fact);
     }
 
     fn presented(&mut self, presented: &mut Presented) {

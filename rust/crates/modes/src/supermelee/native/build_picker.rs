@@ -45,6 +45,7 @@ pub(crate) mod live {
         KEY_MENU_CANCEL, KEY_MENU_DOWN, KEY_MENU_LEFT, KEY_MENU_RIGHT, KEY_MENU_SELECT,
         KEY_MENU_SPECIAL, KEY_MENU_UP,
     };
+    use uqm_engine::observe::ShipSpinInvocation;
     use uqm_engine::world::activity::activity_flags::CHECK_ABORT;
 
     pub(crate) struct BuildPicker {
@@ -153,11 +154,26 @@ pub(crate) mod live {
         draw_ship_strings(cx, state, state.current_ship);
     }
 
-    fn pick(
+    fn retire_latest_spin(
+        cx: &mut uqm_engine::battle::Cx<'_>,
+        io: &mut uqm_engine::observe::Io<'_>,
+        latest_spin: &mut Option<ShipSpinInvocation>,
+    ) {
+        if let Some(invocation) = latest_spin.take() {
+            cx.kernel.renderer.retire_ship_spin_restore(invocation);
+            io.observer
+                .checkpoint(&uqm_engine::observe::CheckpointView::ShipSpinPickerRetired(
+                    invocation,
+                ));
+        }
+    }
+
+    pub(crate) fn pick(
         state: &mut MeleeSession,
         cx: &mut uqm_engine::battle::Cx<'_>,
         io: &mut uqm_engine::observe::Io<'_>,
         input: &uqm_engine::input::InputSession,
+        latest_spin: &mut Option<ShipSpinInvocation>,
     ) -> u32 {
         let time = input.now().0;
         input.set_paused(false);
@@ -173,7 +189,10 @@ pub(crate) mod live {
         }
         let current_ship = state.current_ship;
         if keys[KEY_MENU_SPECIAL as usize] != 0 && current_ship != 255 {
-            crate::front_end::fmv::do_ship_spin(cx, io, current_ship as u16, None);
+            retire_latest_spin(cx, io, latest_spin);
+            let invocation = ShipSpinInvocation::new(current_ship as u16);
+            *latest_spin = Some(invocation);
+            crate::front_end::fmv::do_ship_spin(cx, io, invocation, None);
             return 1;
         }
         let selected = navigate(
@@ -210,17 +229,19 @@ pub(crate) mod live {
         }
         draw_pick_frame(cx, state);
         state.phase = crate::supermelee::session::MenuPhase::Building;
+        let mut latest_spin = None;
         {
             let mut frame = crate::supermelee::native::menu::live::admission::SessionFrame::new(
                 state,
                 |state: &mut MeleeSession,
                  cx: &mut uqm_engine::battle::Cx<'_>,
                  io: &mut uqm_engine::observe::Io<'_>| {
-                    pick(state, cx, io, input) != 0
+                    pick(state, cx, io, input, &mut latest_spin) != 0
                 },
             );
             cx.run_input_frame(io, false, &mut frame);
         }
+        retire_latest_spin(cx, io, &mut latest_spin);
         state.build_pick_confirmed != 0
     }
 }

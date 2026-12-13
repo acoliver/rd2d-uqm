@@ -2,7 +2,7 @@
 
 use super::frame::{notify_present, PresentationBoundary};
 use super::live::*;
-use uqm_engine::threading::loop_timing::measure;
+use uqm_engine::{threading::loop_timing::measure, world::activity::activity_flags::CHECK_ABORT};
 
 fn run_loop(reset: bool, step: &mut InputLoop<'_, '_, '_, '_>) {
     let controls = step.input;
@@ -18,10 +18,7 @@ fn run_loop(reset: bool, step: &mut InputLoop<'_, '_, '_, '_>) {
             uqm_engine::graphics::events::process_events(&renderer, controls);
         });
         if process_utility_keys(&renderer, controls) {
-            step.cx
-                .world
-                .activity_control()
-                .raise_flags(uqm_engine::world::activity::activity_flags::CHECK_ABORT);
+            step.cx.world.activity_control().raise_flags(CHECK_ABORT);
             if !step.frame.handles_utility_abort() {
                 break;
             }
@@ -32,6 +29,15 @@ fn run_loop(reset: bool, step: &mut InputLoop<'_, '_, '_, '_>) {
                 uqm_engine::threading::yield_task();
             });
         });
+        // The yield can pump more events. A queued receipt does not need a swap.
+        if !renderer.quit_posted()
+            && !controls.exit_requested()
+            && step.cx.world.activity() & CHECK_ABORT == 0
+        {
+            measure("input.restore_delivery", || {
+                renderer.observe_restore_delivery()
+            });
+        }
         if step
             .input(uqm_engine::observe::InputView::BeforeUpdate)
             .stop

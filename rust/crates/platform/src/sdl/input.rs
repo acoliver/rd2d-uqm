@@ -3,7 +3,7 @@
 use sdl2::event::{Event, WindowEvent};
 use sdl2::keyboard::Mod;
 use sdl2::sys;
-use uqm_engine::host::HostEvent;
+use uqm_engine::host::{HostEvent, WindowSurfaceChange, WindowSurfaceChangeReason};
 
 /// Drain SDL's event queue.
 pub fn poll() -> Vec<HostEvent> {
@@ -80,13 +80,30 @@ pub fn translate(event: &Event) -> Option<HostEvent> {
             down: false,
         },
         Event::Quit { .. } => HostEvent::Quit,
-        Event::Window { win_event, .. } => HostEvent::Window {
-            detail: format!("{event:?}"),
-            exposed: matches!(win_event, WindowEvent::Exposed),
-        },
+        Event::Window {
+            window_id,
+            win_event,
+            ..
+        } => {
+            let reason = match win_event {
+                WindowEvent::Resized(..) => Some(WindowSurfaceChangeReason::Resized),
+                WindowEvent::SizeChanged(..) => Some(WindowSurfaceChangeReason::SizeChanged),
+                WindowEvent::DisplayChanged(_) => Some(WindowSurfaceChangeReason::DisplayChanged),
+                _ => None,
+            };
+            HostEvent::Window {
+                detail: format!("{event:?}"),
+                exposed: matches!(win_event, WindowEvent::Exposed),
+                surface_change: reason.map(|reason| WindowSurfaceChange {
+                    window_id: *window_id,
+                    reason,
+                }),
+            }
+        }
         Event::Display { .. } => HostEvent::Window {
             detail: format!("{event:?}"),
             exposed: false,
+            surface_change: None,
         },
         _ => return None,
     })
@@ -107,6 +124,63 @@ pub fn set_text_input(on: bool) {
 mod tests {
     use super::*;
     use sdl2::keyboard::Keycode;
+    use uqm_engine::host::{WindowSurfaceChange, WindowSurfaceChangeReason};
+
+    #[test]
+    fn surface_invalidation_keeps_window_id_and_reason_for_only_typed_window_changes() {
+        use WindowSurfaceChangeReason as Reason;
+        for (window_id, win_event, reason) in [
+            (37, WindowEvent::Resized(640, 480), Reason::Resized),
+            (91, WindowEvent::SizeChanged(640, 480), Reason::SizeChanged),
+            (91, WindowEvent::DisplayChanged(37), Reason::DisplayChanged),
+        ] {
+            let event = Event::Window {
+                timestamp: 7,
+                window_id,
+                win_event,
+            };
+            assert_eq!(
+                translate(&event),
+                Some(HostEvent::Window {
+                    detail: format!("{event:?}"),
+                    exposed: false,
+                    surface_change: Some(WindowSurfaceChange { window_id, reason }),
+                }),
+                "typed surface change for {event:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn surface_invalidation_leaves_expose_and_other_diagnostics_untyped() {
+        use sdl2::event::DisplayEvent;
+        let window = |win_event| Event::Window {
+            timestamp: 7,
+            window_id: 37,
+            win_event,
+        };
+        let display = Event::Display {
+            timestamp: 7,
+            display_index: 37,
+            display_event: DisplayEvent::Connected,
+        };
+        for (event, exposed) in [
+            (window(WindowEvent::Exposed), true),
+            (window(WindowEvent::Moved(640, 480)), false),
+            (window(WindowEvent::FocusGained), false),
+            (window(WindowEvent::Close), false),
+            (display, false),
+        ] {
+            assert_eq!(
+                translate(&event),
+                Some(HostEvent::Window {
+                    detail: format!("{event:?}"),
+                    exposed,
+                    surface_change: None,
+                })
+            );
+        }
+    }
 
     #[test]
     fn keys_carry_numlock_and_window_events_carry_their_description() {
@@ -131,7 +205,10 @@ mod tests {
             window_id: 1,
             win_event: WindowEvent::Resized(1280, 960),
         };
-        let Some(HostEvent::Window { detail, exposed }) = translate(&resized) else {
+        let Some(HostEvent::Window {
+            detail, exposed, ..
+        }) = translate(&resized)
+        else {
             panic!("window event");
         };
         assert!(detail.contains("Resized(1280, 960)") && detail.contains("timestamp: 7"));

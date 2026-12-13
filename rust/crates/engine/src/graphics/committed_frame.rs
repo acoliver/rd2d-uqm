@@ -31,6 +31,10 @@ impl CommittedFrame {
         }
     }
 
+    pub(super) fn main(&self) -> &Canvas {
+        &self.main
+    }
+
     pub fn view(&self) -> PresentFrame<'_> {
         let mut layers = vec![Layer::Screen {
             screen: Screen::Main as i32,

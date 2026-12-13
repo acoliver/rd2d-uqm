@@ -2,7 +2,7 @@
 
 pub use super::observe_port::{
     CheckpointView, DeviceObservation, Injected, InputSetup, InputView, Observer, PeerSetup,
-    Presented, ResponseChoices, StarMapView, Unobserved,
+    Presented, ResponseChoices, ShipSpinInvocation, ShipSpinOutcome, StarMapView, Unobserved,
 };
 pub mod battle;
 use super::{Kernel, World};

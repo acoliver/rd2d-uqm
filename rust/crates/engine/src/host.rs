@@ -36,15 +36,19 @@ mod fallback;
 #[cfg(any(test, feature = "test-support"))]
 pub use fallback::queue_input;
 mod platform;
+mod restore_delivery;
 mod system;
 pub use clock::Clock;
 pub use display::{Display, Layer, PresentFrame, SpriteStamp, TailSpriteBatch};
-pub use event::HostEvent;
+pub use event::{HostEvent, WindowSurfaceChange, WindowSurfaceChangeReason};
 #[cfg(any(test, feature = "test-support"))]
 pub use platform::install_test;
 pub use platform::{
     advance_to, async_wait_ms, dispatch, install_platform, is_replay, now_ms, now_ticks, platform,
     process_async, steps, AudioOutput, AudioPort, FillAudio, Platform,
+};
+pub use restore_delivery::{
+    RestoreArmed, RestoreDelivery, RestoreDeliveryKey, RestoreDeliveryStatus, RestoreReceipt,
 };
 pub use system::{
     elapsed, sleep, sleep_precise, spawn, thread_number, unix_millis, yield_now, Deadline, System,

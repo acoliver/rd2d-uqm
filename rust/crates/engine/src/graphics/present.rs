@@ -6,8 +6,12 @@ use super::geometry::Rect;
 use super::presentation_diagnostics::PresentationSample;
 use super::presented_frame::PresentedFrame;
 use super::renderer::Renderer;
+use super::restore_frame::{matches_restore_view, InvocationState, RestoreFrameCandidate};
 use super::state::{VideoMode, GFXFLAGS_FULLSCREEN};
-use crate::host::{Display, TailSpriteBatch};
+use crate::host::{
+    Display, RestoreArmed, RestoreDeliveryStatus, RestoreReceipt, TailSpriteBatch,
+    WindowSurfaceChange,
+};
 use crate::threading::loop_timing::{begin_presentation_source, measure, TailCheckpoint};
 #[cfg(test)]
 #[path = "present_tests.rs"]
@@ -15,6 +19,13 @@ mod callback_tests;
 #[path = "window_frame_marker.rs"]
 mod window_frame_marker;
 use window_frame_marker::WindowFrameMarker;
+
+/// Exact-acquisition restore evidence, separate from committed presents.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum RestoreFact {
+    Armed(RestoreArmed),
+    Receipt(RestoreReceipt),
+}
 
 /// Watches the frames the display shows (automation and replay capture).
 pub trait PresentObserver {
@@ -26,6 +37,8 @@ pub trait PresentObserver {
     /// After `renderer` showed the frame, with its readback if one was
     /// captured.
     fn presented(&mut self, renderer: &Renderer, frame: Option<PresentedFrame>);
+    /// A restore marker at publication, or its later receipt. Neither is a present.
+    fn restore_fact(&mut self, _renderer: &Renderer, _fact: RestoreFact) {}
 }
 
 /// The display and the observer of what it shows.
@@ -95,6 +108,16 @@ impl Renderer {
         source: PresentationSource,
         sprite_tail: Option<&TailSpriteBatch>,
     ) {
+        // Spend the one opportunity even if the normal swap is skipped or suppressed.
+        let pending_restore = if matches!(source, PresentationSource::InputLoopComplete) {
+            self.with(|g| {
+                g.restore_invocation
+                    .as_mut()
+                    .and_then(InvocationState::take_finished_restore)
+            })
+        } else {
+            None
+        };
         let mut observer = self.with(|g| {
             g.display
                 .as_mut()
@@ -111,7 +134,7 @@ impl Renderer {
         let prepared = measure("render.prepare", || self.prepare_frame(redraw, fade));
         let mut tail = None;
         if let Some((mut presentation, committed)) = prepared {
-            let frame = measure("render.display", || {
+            let (frame, qualified, armed) = measure("render.display", || {
                 let mut view = committed.view();
                 let expected = presentation.marker.as_mut().map(|marker| {
                     let (attempt, layer) = marker.next();
@@ -133,6 +156,9 @@ impl Renderer {
                             }]
                         )
                 });
+                let qualified = pending_restore.and_then(|(id, original)| {
+                    (sprite_tail.is_none() && matches_restore_view(&view, &original)).then_some(id)
+                });
                 let mut capture = |count, samples: &[PresentationSample]| {
                     tail = begin_presentation_source(count, source.label());
                     if let Some(expected) = expected {
@@ -148,27 +174,54 @@ impl Renderer {
                     }
                     generation
                 };
-                let frame = match sprite_tail {
-                    Some(batch) => presentation.display.present_with_tail_sprite_batch(
+                let request = qualified.and_then(|id| id.ship_spin());
+                let (frame, armed) = match (sprite_tail, request) {
+                    (Some(batch), _) => (
+                        presentation.display.present_with_tail_sprite_batch(
+                            &view,
+                            batch,
+                            &mut capture,
+                        ),
+                        None,
+                    ),
+                    (None, Some(request)) => presentation.display.present_with_restore_request(
                         &view,
-                        batch,
+                        Some(request),
                         &mut capture,
                     ),
-                    None => presentation.display.present(&view, &mut capture),
+                    (None, None) => (presentation.display.present(&view, &mut capture), None),
                 };
+                if let Some(armed) = armed {
+                    assert_eq!(Some(armed.invocation()), request, "armed the wrong restore");
+                }
                 if let Some(tail) = &mut tail {
                     tail.mark(TailCheckpoint::DisplayDone);
                 }
-                frame
+                (frame, qualified, armed)
             });
-            self.with(|g| {
+            let published_armed = self.with(|g| {
                 assert!(g.display.is_none(), "display replaced during presentation");
                 g.display = Some(presentation);
+                // A display/capture callback may have superseded the invocation.
+                if let Some(id) = qualified.filter(|&id| {
+                    g.restore_invocation
+                        .as_ref()
+                        .is_some_and(|state| state.owns(id))
+                }) {
+                    g.restore_candidate = Some(RestoreFrameCandidate::new(id, committed, armed));
+                    g.restore_armed = armed;
+                    armed
+                } else {
+                    None
+                }
             });
             if let Some(tail) = &mut tail {
                 tail.mark(TailCheckpoint::DisplayRestored);
             }
             if let Some(observer) = observer.as_mut() {
+                if let Some(armed) = published_armed {
+                    observer.restore_fact(self, RestoreFact::Armed(armed));
+                }
                 measure("render.present_observer", || {
                     observer.presented(self, frame)
                 });
@@ -229,6 +282,56 @@ impl Renderer {
                 }
             });
         }
+    }
+
+    /// Service an armed restore on the owning game thread, independently of
+    /// any swap. The marker is published with the candidate before this can
+    /// return a receipt. The caller receives the fact outside the state borrow.
+    pub fn service_restore_delivery(&self) -> Option<RestoreReceipt> {
+        self.with(|g| {
+            let armed = g.restore_armed?;
+            match g.display.as_mut()?.display.service_restore_delivery(armed) {
+                RestoreDeliveryStatus::Pending => None,
+                RestoreDeliveryStatus::Invalidated => {
+                    g.restore_armed = None;
+                    if g.restore_candidate
+                        .as_ref()
+                        .is_some_and(|candidate| candidate.armed() == Some(armed))
+                    {
+                        g.restore_candidate = None;
+                    }
+                    None
+                }
+                RestoreDeliveryStatus::Receipt(receipt) => {
+                    g.restore_armed = None;
+                    Some(receipt)
+                }
+            }
+        })
+    }
+
+    /// Service receipt observation on the owning game thread without a swap.
+    pub fn observe_restore_delivery(&self) {
+        let observer = self.with(|g| {
+            g.restore_armed?;
+            g.display.as_mut()?.observer.take()
+        });
+        let Some(mut observer) = observer else {
+            // In particular, don't drain while publication holds the observer.
+            return;
+        };
+        if let Some(receipt) = self.service_restore_delivery() {
+            observer.restore_fact(self, RestoreFact::Receipt(receipt));
+        }
+        self.restore_observer(Some(observer));
+    }
+
+    pub(crate) fn window_surface_changed(&self, change: WindowSurfaceChange) {
+        self.with(|g| {
+            if let Some(presentation) = g.display.as_mut() {
+                presentation.display.window_surface_changed(change);
+            }
+        });
     }
 
     /// Record a diagnostic sample with the display, if there is one.
@@ -521,3 +624,7 @@ mod tests {
         assert!(!renderer.initialized());
     }
 }
+
+#[cfg(test)]
+#[path = "restore_frame_present_tests.rs"]
+mod restore_frame_present_tests;

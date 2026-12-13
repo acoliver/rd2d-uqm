@@ -295,7 +295,14 @@ fn dispatch(cx: &mut Cx<'_>, io: &mut Io<'_>, decision: ActivityDecision) {
                     game_options: |cx, io| {
                         uqm_modes::front_end::gameopt::game_options(cx, io, None)
                     },
-                    ship_spin: uqm_modes::front_end::fmv::do_ship_spin,
+                    ship_spin: |cx, io, index, music| {
+                        uqm_modes::front_end::fmv::do_ship_spin(
+                            cx,
+                            io,
+                            uqm_engine::observe::ShipSpinInvocation::new(index),
+                            music,
+                        );
+                    },
                 },
             );
         }

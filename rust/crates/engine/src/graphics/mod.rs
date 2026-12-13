@@ -24,7 +24,14 @@ pub mod present;
 pub mod presentation_diagnostics;
 pub mod presented_frame;
 pub mod renderer;
+pub mod restore_frame;
 pub mod screen;
 pub mod software_scalers;
 pub mod state;
 pub mod surface;
+
+#[cfg(test)]
+mod executed_restore_tests;
+
+#[cfg(test)]
+mod restore_frame_tests;

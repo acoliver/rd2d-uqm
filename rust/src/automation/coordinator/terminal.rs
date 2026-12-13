@@ -13,6 +13,7 @@ impl AutomationObserver {
     }
 
     pub(super) fn set_terminal(&self, class: TerminalClass) {
+        self.retire_restore_observation();
         self.run.terminal.get_or_init(|| Terminal {
             class,
             activity: self.activity.raise_flags(0x4000),

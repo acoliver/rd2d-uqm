@@ -14,14 +14,14 @@ pub(super) mod text;
 use args::rgb as parse_rgb;
 use records::PresentationState;
 use std::ffi::{CStr, CString};
+use std::ops::ControlFlow::{self, Break, Continue};
 use uqm_engine::battle::Cx;
 use uqm_engine::graphics::{
     context::ContextLease, drawable::ContextFrame, drawable::LoadedDrawable, geometry::Color,
     geometry::Rect,
 };
 use uqm_engine::input::InputSession;
-use uqm_engine::observe::CheckpointView;
-use uqm_engine::observe::Io;
+use uqm_engine::observe::{CheckpointView, Io, ShipSpinInvocation, ShipSpinOutcome};
 use uqm_engine::sound::music;
 use uqm_engine::sound::resource_types::LoadedMusic;
 use uqm_engine::strings::owned_table::LoadedTextTable;
@@ -178,52 +178,96 @@ fn show_slides(
 }
 
 pub fn show_presentation(cx: &mut Cx<'_>, io: &mut Io<'_>, presentation: &CStr) -> bool {
+    present(cx, io, presentation, None).0
+}
+
+pub(super) fn show_ship_spin(
+    cx: &mut Cx<'_>,
+    io: &mut Io<'_>,
+    invocation: ShipSpinInvocation,
+) -> ShipSpinOutcome {
+    let index = invocation.ship_index;
+    let name = CString::new(format!("slides.spins.{index:02}"))
+        .unwrap_or_else(|error| panic!("ship spin resource contains NUL: {error}"));
+    present(cx, io, &name, Some(invocation)).1
+}
+
+fn spin_terminal(
+    cx: &Cx<'_>,
+    io: &mut Io<'_>,
+    spin: Option<ShipSpinInvocation>,
+    outcome: ShipSpinOutcome,
+) {
+    if let Some(invocation) = spin {
+        io.observer.ship_spin_frame(
+            &CheckpointView::ShipSpinTerminal {
+                invocation,
+                outcome,
+            },
+            &cx.kernel.renderer,
+        );
+    }
+}
+
+fn present(
+    cx: &mut Cx<'_>,
+    io: &mut Io<'_>,
+    presentation: &CStr,
+    spin: Option<ShipSpinInvocation>,
+) -> (bool, ShipSpinOutcome) {
     let content = cx.kernel.content();
     let Some(kind) = content.kind(presentation.to_str().unwrap_or("")) else {
-        return false;
+        spin_terminal(cx, io, spin, ShipSpinOutcome::Unavailable);
+        return (false, ShipSpinOutcome::Unavailable);
     };
     log::debug!(
         "presentation={} kind={kind}",
         presentation.to_string_lossy()
     );
     match kind {
-        "STRTAB" => show_slides(
-            cx,
-            io,
-            LoadedTextTable::load(&cx.kernel.content(), presentation).ok(),
-            presentation == c"slides.ending",
-            presentation,
-        ),
+        "STRTAB" => {
+            let shown = show_slides(
+                cx,
+                io,
+                LoadedTextTable::load(&cx.kernel.content(), presentation).ok(),
+                presentation == c"slides.ending",
+                presentation,
+            );
+            spin_terminal(cx, io, spin, ShipSpinOutcome::NotVideo);
+            (shown, ShipSpinOutcome::NotVideo)
+        }
         "3DOVID" => show_video(
             cx,
             io,
             LoadedVideo::load(&cx.kernel.content(), presentation).ok(),
             presentation == c"slides.ending",
+            spin,
         ),
         _ => {
             log::warn!(
                 "Tried to present '{}', of non-presentable type '{kind}'",
                 presentation.to_string_lossy()
             );
-            false
+            spin_terminal(cx, io, spin, ShipSpinOutcome::NotVideo);
+            (false, ShipSpinOutcome::NotVideo)
         }
     }
 }
 
-fn video_input(cx: &mut Cx<'_>, video: &VideoPlayback) -> bool {
+fn video_input(cx: &mut Cx<'_>, video: &VideoPlayback) -> ControlFlow<ShipSpinOutcome> {
     let runtime = cx.kernel.input_runtime();
     let input = runtime.input();
     if !video.is_playing() {
-        return false;
+        return Break(ShipSpinOutcome::Interrupted);
     }
     if menu(input, KEY_MENU_SELECT) || menu(input, KEY_MENU_CANCEL) || menu(input, KEY_MENU_SPECIAL)
     {
         log::debug!("video terminal reason=skip_while_playing");
-        return false;
+        return Break(ShipSpinOutcome::Cancelled);
     }
     if cx.world.activity() & CHECK_ABORT != 0 {
         log::debug!("video terminal reason=check_abort");
-        return false;
+        return Break(ShipSpinOutcome::Interrupted);
     }
     if menu(input, KEY_MENU_LEFT) || menu(input, KEY_MENU_RIGHT) {
         let position = video.position() as i32;
@@ -235,11 +279,15 @@ fn video_input(cx: &mut Cx<'_>, video: &VideoPlayback) -> bool {
         video.seek(position.max(0) as u32);
     } else {
         if !video.process_frame(&cx.kernel.renderer) {
-            return false;
+            return Break(if video.naturally_completed() {
+                ShipSpinOutcome::Natural
+            } else {
+                ShipSpinOutcome::Interrupted
+            });
         }
         runtime.sleep(cx, ONE_SECOND / 40);
     }
-    true
+    Continue(())
 }
 
 fn fade_clear_screen(cx: &mut Cx<'_>) {
@@ -251,7 +299,13 @@ fn fade_clear_screen(cx: &mut Cx<'_>) {
     context.fade_screen(253, 0);
 }
 
-fn show_video(cx: &mut Cx<'_>, io: &mut Io<'_>, video: Option<LoadedVideo>, ending: bool) -> bool {
+fn show_video(
+    cx: &mut Cx<'_>,
+    io: &mut Io<'_>,
+    video: Option<LoadedVideo>,
+    ending: bool,
+    spin: Option<ShipSpinInvocation>,
+) -> (bool, ShipSpinOutcome) {
     fade_clear_screen(cx);
     let Some(playback) = video.as_ref().and_then(|video| match video.play() {
         Ok(playback) => Some(playback),
@@ -260,28 +314,53 @@ fn show_video(cx: &mut Cx<'_>, io: &mut Io<'_>, video: Option<LoadedVideo>, endi
             None
         }
     }) else {
+        spin_terminal(cx, io, spin, ShipSpinOutcome::Unavailable);
         if ending {
             io.observer
                 .checkpoint(&CheckpointView::PresentationCancelled);
         }
-        return false;
+        return (false, ShipSpinOutcome::Unavailable);
     };
     if ending {
         io.observer.checkpoint(&CheckpointView::PresentationStarted);
     }
     cx.kernel.input_controls().set_menu_sounds(0, 0);
-    cx.run_input(io, true, |cx, _| video_input(cx, &playback));
-    let completed = playback.naturally_completed();
+    // Admission can stop the loop before the video frame callback runs.
+    let mut outcome = ShipSpinOutcome::Interrupted;
+    cx.run_input(io, true, |cx, io| {
+        const EARLY_VISIBLE_FRAMES: u64 = 8;
+        let before = playback.visible_frames();
+        match video_input(cx, &playback) {
+            Continue(()) => {
+                if let Some(invocation) = spin.filter(|_| {
+                    before < EARLY_VISIBLE_FRAMES
+                        && playback.visible_frames() >= EARLY_VISIBLE_FRAMES
+                }) {
+                    io.observer.ship_spin_frame(
+                        &CheckpointView::ShipSpinPlaying(invocation),
+                        &cx.kernel.renderer,
+                    );
+                }
+                true
+            }
+            Break(reason) => {
+                outcome = reason;
+                false
+            }
+        }
+    });
+    spin_terminal(cx, io, spin, outcome);
     drop(playback);
     fade_clear_screen(cx);
     if ending {
-        io.observer.checkpoint(if completed {
-            &CheckpointView::PresentationCompleted
-        } else {
-            &CheckpointView::PresentationCancelled
-        });
+        io.observer
+            .checkpoint(if outcome == ShipSpinOutcome::Natural {
+                &CheckpointView::PresentationCompleted
+            } else {
+                &CheckpointView::PresentationCancelled
+            });
     }
-    true
+    (true, outcome)
 }
 
 #[cfg(test)]

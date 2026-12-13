@@ -7,6 +7,7 @@ use super::colormap::ColorMap;
 use super::font::Glyph;
 use super::geometry::{Color, DrawMode, HotSpot, Rect};
 use super::image::ImageRef;
+use super::restore_frame::InvocationCopy;
 use super::state::VideoMode;
 use std::collections::VecDeque;
 use std::sync::Arc;
@@ -80,6 +81,7 @@ pub enum DrawCommand {
         source: Screen,
         dest: Screen,
     },
+    InvocationCopy(InvocationCopy),
     CopyToImage {
         image: ImageRef,
         rect: Rect,
@@ -111,6 +113,7 @@ impl DrawCommand {
                 | Self::FilledImage { .. }
                 | Self::FontChar { .. }
                 | Self::Copy { .. }
+                | Self::InvocationCopy(_)
                 | Self::CopyToImage { .. }
         )
     }
@@ -125,6 +128,7 @@ impl std::fmt::Debug for DrawCommand {
             Self::FilledImage { .. } => "FilledImage",
             Self::FontChar { .. } => "FontChar",
             Self::Copy { .. } => "Copy",
+            Self::InvocationCopy(_) => "InvocationCopy",
             Self::CopyToImage { .. } => "CopyToImage",
             Self::ScissorEnable(_) => "ScissorEnable",
             Self::ScissorDisable => "ScissorDisable",

@@ -16,6 +16,7 @@ use super::font::{Fonts, Glyph};
 use super::geometry::{DrawMode, Point, Rect};
 use super::image::{self, Image, ImageRef};
 use super::present::Presentation;
+use super::restore_frame::{CopyDirection, InvocationCopy, InvocationState, RestoreFrameCandidate};
 use crate::host::SpriteStamp;
 use std::sync::Arc;
 
@@ -67,6 +68,11 @@ pub(crate) struct Graphics {
     /// Commands queued by the current step, pushed when it ends.
     pending: Vec<DrawCommand>,
     pub screens: Vec<Canvas>,
+    pub(super) restore_invocation: Option<InvocationState>,
+    pub(super) restore_candidate: Option<RestoreFrameCandidate>,
+    pub(super) restore_armed: Option<crate::host::RestoreArmed>,
+    #[cfg(test)]
+    pub(super) executed_copies: Vec<(Screen, Screen, PixelRect)>,
     pub bbox: BoundingBox,
     pub scale: i32,
     pub scale_mode: i32,
@@ -96,6 +102,11 @@ impl Graphics {
             queue: Queue::new(),
             pending: Vec::new(),
             screens: Vec::new(),
+            restore_invocation: None,
+            restore_candidate: None,
+            restore_armed: None,
+            #[cfg(test)]
+            executed_copies: Vec::new(),
             bbox: BoundingBox::new(),
             scale: GSCALE_IDENTITY,
             scale_mode: 1,
@@ -252,19 +263,43 @@ pub(super) fn replay_sprites(target: &mut Canvas, stamps: &[SpriteStamp]) {
     }
 }
 
-pub(super) fn execute_drawing(g: &mut Graphics, command: DrawCommand) {
+/// For a screen copy, report the source, destination and post-blit destination rect.
+/// An executed but completely clipped copy still reports an empty rect.
+pub(super) fn execute_drawing(
+    g: &mut Graphics,
+    command: DrawCommand,
+) -> Option<(Screen, Screen, PixelRect)> {
     if matches!(
         command,
         DrawCommand::Image { .. } | DrawCommand::FilledImage { .. } | DrawCommand::FontChar { .. }
     ) {
-        return execute_image(g, command);
+        execute_image(g, command);
+        return None;
     }
     let Graphics {
         images,
         screens,
         bbox,
+        restore_invocation,
         ..
     } = g;
+    let (command, bound) = match command {
+        DrawCommand::InvocationCopy(InvocationCopy {
+            rect,
+            id,
+            direction,
+        }) => {
+            let (source, dest) = match direction {
+                CopyDirection::Save => (Screen::Main, Screen::Extra),
+                CopyDirection::Restore => (Screen::Extra, Screen::Main),
+            };
+            (
+                DrawCommand::Copy { rect, source, dest },
+                Some((id, direction)),
+            )
+        }
+        command => (command, None),
+    };
     match command {
         DrawCommand::SetMipmap { image, mipmap, hot } => {
             image::set_mipmap(images, &image, &mipmap, hot);
@@ -312,7 +347,11 @@ pub(super) fn execute_drawing(g: &mut Graphics, command: DrawCommand) {
                 bbox.register_rect(rect);
             }
             let (from, to) = pair(screens, source, dest);
-            image::copy_rect(from, rect, to, rect.corner);
+            let coverage = image::copy_rect(from, rect, to, rect.corner);
+            if let (Some((id, direction)), Some(invocation)) = (bound, restore_invocation) {
+                invocation.observe_copy(id, direction, coverage, from, to);
+            }
+            return Some((source, dest, coverage));
         }
         DrawCommand::ReleaseImage(image) => drop(image),
         DrawCommand::Image { .. }
@@ -320,10 +359,12 @@ pub(super) fn execute_drawing(g: &mut Graphics, command: DrawCommand) {
         | DrawCommand::FontChar { .. } => {
             unreachable!("executed by execute_image")
         }
+        DrawCommand::InvocationCopy(_) => unreachable!("normalized before execution"),
         DrawCommand::ReinitVideo(_) | DrawCommand::Callback(_) => {
             unreachable!("executed outside the graphics state")
         }
     }
+    None
 }
 
 /// A queued glyph, marking its box on the main screen.

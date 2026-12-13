@@ -52,15 +52,23 @@ impl PresentationTail {
     pub(crate) fn finish(mut self) {
         assert_eq!(self.next, self.stamps.len() - 1);
         self.stamps[self.next] = elapsed_us(self.origin);
-        PRESENT_SOURCES.with_borrow_mut(|slot| {
-            slot.as_mut().expect("active presentation report").rows[self.index].tail =
-                Some(self.stamps);
+        let recorded = PRESENT_SOURCES.with_borrow_mut(|slot| {
+            let Some(slot) = slot.as_mut() else {
+                return false;
+            };
+            let Some(row) = slot.rows.get_mut(self.index) else {
+                return false;
+            };
+            row.tail = Some(self.stamps);
+            true
         });
+        assert!(recorded, "active presentation report");
     }
 }
 
 fn elapsed_us(origin: Instant) -> u64 {
-    u64::try_from(origin.elapsed().as_micros()).expect("trace duration fits in u64 microseconds")
+    u64::try_from(origin.elapsed().as_micros())
+        .unwrap_or_else(|_| panic!("trace duration fits in u64 microseconds"))
 }
 
 impl PresentationSources {
@@ -114,7 +122,7 @@ impl PresentationSources {
                  capture_done_us={capture} display_done_us={display} display_restored_us={restore} \
                  observer_done_us={observer} swap_done_us={swap}"
             )
-            .expect("formatting into a String");
+            .unwrap_or_else(|_| panic!("formatting into a String"));
         }
         Ok(report)
     }

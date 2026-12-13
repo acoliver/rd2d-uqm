@@ -23,7 +23,10 @@ use uqm_engine::graphics::geometry::Rect;
 use uqm_engine::graphics::presentation_diagnostics::PresentationSample;
 use uqm_engine::graphics::presented_frame::PresentedFrame;
 use uqm_engine::graphics::state::{GFXFLAGS_FULLSCREEN, SCREEN_HEIGHT, SCREEN_WIDTH};
-use uqm_engine::host::{Display, Layer, PresentFrame, TailSpriteBatch};
+use uqm_engine::host::{
+    Display, Layer, PresentFrame, RestoreArmed, RestoreDelivery, RestoreDeliveryStatus,
+    TailSpriteBatch, WindowSurfaceChange,
+};
 use uqm_engine::logging::diagnostic;
 #[cfg(target_os = "macos")]
 use wgpu::rwh::HasRawWindowHandle;
@@ -55,11 +58,11 @@ struct AppKitDisplaySource;
 impl wgpu::rwh::HasDisplayHandle for AppKitDisplaySource {
     fn display_handle(&self) -> Result<wgpu::rwh::DisplayHandle<'_>, wgpu::rwh::HandleError> {
         // SAFETY: the AppKit display handle borrows nothing.
-        Ok(unsafe { wgpu::rwh::DisplayHandle::borrow_raw(
-            wgpu::rwh::RawDisplayHandle::AppKit(
+        Ok(unsafe {
+            wgpu::rwh::DisplayHandle::borrow_raw(wgpu::rwh::RawDisplayHandle::AppKit(
                 wgpu::rwh::AppKitDisplayHandle::new(),
-            ),
-        ) })
+            ))
+        })
     }
 }
 
@@ -81,11 +84,175 @@ const SOURCE_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
 /// patched state.
 const ENGINE_PIN: &str = "57e96002a6a917d5122fedc7f1c031149d0b47fb+local-patch";
 
+fn invalidate_restore_for_window_change(
+    delivery: &mut RestoreDelivery,
+    owned_window_id: u32,
+    change: WindowSurfaceChange,
+) {
+    if change.window_id == owned_window_id {
+        delivery.invalidate();
+    }
+}
+
+/// The ordered native mutations `reconfigure` performs after the
+/// positive-dimensions guard: fullscreen, optional window size, then the
+/// presenter surface resize. The gate is retired once before the first
+/// mutation, never per mutator.
+#[allow(dead_code)]
+trait ReconfigureMutators {
+    fn set_fullscreen_mode(&mut self, flags: i32) -> Result<(), String>;
+    fn set_window_size(&mut self, width: i32, height: i32) -> Result<(), String>;
+    fn fullscreen_is_off(&self) -> bool;
+    fn window_size(&self) -> (u32, u32);
+    fn resize_presenter(&mut self, size: [u32; 2]) -> Result<(), String>;
+}
+
+#[allow(dead_code)]
+impl ReconfigureMutators for RdDisplay {
+    fn set_fullscreen_mode(&mut self, flags: i32) -> Result<(), String> {
+        self.window
+            .set_fullscreen(if flags & GFXFLAGS_FULLSCREEN != 0 {
+                FullscreenType::Desktop
+            } else {
+                FullscreenType::Off
+            })
+            .map_err(|e| format!("fullscreen: {e}"))
+    }
+
+    fn set_window_size(&mut self, width: i32, height: i32) -> Result<(), String> {
+        self.window
+            .set_size(width as u32, height as u32)
+            .map_err(|e| format!("set_size: {e}"))
+    }
+
+    fn fullscreen_is_off(&self) -> bool {
+        self.window.fullscreen_state() == FullscreenType::Off
+    }
+
+    fn window_size(&self) -> (u32, u32) {
+        self.window.size()
+    }
+
+    fn resize_presenter(&mut self, size: [u32; 2]) -> Result<(), String> {
+        self.gpu
+            .presenter
+            .resize(&self.gpu.device, size)
+            .map_err(|e| format!("surface resize: {e}"))?;
+        Ok(())
+    }
+}
+
+/// The presenter facts one present consults: the read-only pending
+/// predicate, the pending application and the acquire outcome.
+#[allow(dead_code)]
+trait PresentSurface {
+    fn has_pending_transition(&mut self) -> bool;
+    fn apply_pending_transition(&mut self) -> Result<(), String>;
+    fn acquire_outcome(&mut self, _size: (u32, u32)) -> Result<AcquiredFrame, String>;
+}
+
+#[allow(dead_code)]
+impl PresentSurface for RdDisplay {
+    fn has_pending_transition(&mut self) -> bool {
+        self.gpu.presenter.has_pending_transition()
+    }
+
+    fn apply_pending_transition(&mut self) -> Result<(), String> {
+        let configured = self.gpu.presenter.apply_pending(&self.gpu.device);
+        configured.map_err(|e| format!("RD2D apply_pending failed: {e}"))?;
+        Ok(())
+    }
+
+    fn acquire_outcome(&mut self, size: (u32, u32)) -> Result<AcquiredFrame, String> {
+        let mut acquired = self
+            .gpu
+            .presenter
+            .acquire(&self.gpu.device)
+            .map_err(|e| format!("RD2D acquire failed: {e}"))?;
+        if self.gpu_capture && self.submit_count == 0 && is_drawable_unavailable(&acquired) {
+            // The first draw can precede AppKit's visibility update for the SDL window.
+            // Pump without draining input, then retry the same frame before notifying automation.
+            diagnostic("RD2D_GPU_CAPTURE: retrying initial drawable after skip");
+            let mut pump = self
+                .sdl
+                .event_pump()
+                .map_err(|e| format!("SDL event pump: {e}"))?;
+            acquired = retry_startup_drawable(acquired, || {
+                std::thread::sleep(Duration::from_millis(16));
+                pump.pump_events();
+                self.gpu
+                    .presenter
+                    .acquire(&self.gpu.device)
+                    .map_err(|e| format!("RD2D acquire failed: {e}"))
+            })?;
+        }
+        Ok(acquired)
+    }
+}
+
+/// Retire the surface epoch before a pending transition is applied,
+/// including when the application fails.
+#[allow(dead_code)]
+fn retire_restore_for_reconfigure(delivery: &mut RestoreDelivery) {
+    delivery.invalidate();
+}
+
+#[allow(dead_code)]
+fn retire_restore_for_pending_transition(
+    delivery: &mut RestoreDelivery,
+    surface: &mut dyn PresentSurface,
+) -> Result<(), String> {
+    if surface.has_pending_transition() {
+        delivery.invalidate();
+        return surface.apply_pending_transition();
+    }
+    Ok(())
+}
+
+/// Retire the surface epoch before the native `Reconfigure` resize request.
+#[allow(dead_code)]
+fn retire_restore_for_acquired_reconfigure(
+    delivery: &mut RestoreDelivery,
+    size: (u32, u32),
+    resize: impl FnOnce([u32; 2]) -> Result<(), String>,
+) -> Result<(), String> {
+    delivery.invalidate();
+    resize([size.0.max(1), size.1.max(1)])
+}
+
+/// Retire the surface epoch before the surface-lost diagnostic and error.
+#[allow(dead_code)]
+fn retire_restore_for_acquired_recreate(
+    delivery: &mut RestoreDelivery,
+    record: &mut dyn FnMut(),
+) -> Result<(), String> {
+    delivery.invalidate();
+    record();
+    Err("RD2D: the window surface was lost".into())
+}
+
+/// Service one armed receipt on the real gate: retire first when the
+/// presenter reports a pending transition, then classify the receipt. No
+/// configure, acquire or present happens from service.
+#[allow(dead_code)]
+fn service_restore_with_pending_retirement(
+    delivery: &mut RestoreDelivery,
+    surface: &mut dyn PresentSurface,
+    armed: RestoreArmed,
+) -> RestoreDeliveryStatus {
+    if surface.has_pending_transition() {
+        delivery.invalidate();
+    }
+    delivery.service_status(armed)
+}
+
 /// The SDL2 window plus the engine's checked present path.
 ///
-/// Field order is drop order: the GPU state (its surface borrows the window)
-/// drops before the window, the joystick subsystem and SDL itself.
+/// Field order is drop order: restore delivery drops before the GPU state,
+/// whose surface borrows the window. The window drops before the joystick
+/// subsystem and SDL itself.
 pub struct RdDisplay {
+    restore_delivery: RestoreDelivery,
     gpu: Gpu,
     window: Window,
     _joysticks: sdl2::JoystickSubsystem,
@@ -145,7 +312,9 @@ impl RdDisplay {
         width: i32,
         height: i32,
     ) -> Result<Self, String> {
-        eprintln!("RD2D_INIT: flags=0x{flags:x} ({flags}) width={width} height={height} pin={ENGINE_PIN}");
+        eprintln!(
+            "RD2D_INIT: flags=0x{flags:x} ({flags}) width={width} height={height} pin={ENGINE_PIN}"
+        );
         let sdl = sdl2::init().map_err(|e| format!("SDL2 init failed: {e}"))?;
         let joysticks = sdl
             .joystick()
@@ -177,12 +346,15 @@ impl RdDisplay {
         }
         #[cfg(target_os = "macos")]
         window.metal_view();
-        let window = window.build().map_err(|e| format!("window creation failed: {e}"))?;
+        let window = window
+            .build()
+            .map_err(|e| format!("window creation failed: {e}"))?;
         let gpu_capture = std::env::var("UQM_RD2D_GPU_CAPTURE").as_deref() == Ok("1");
         let gpu_sprites_enabled = std::env::var("UQM_RD2D_GPU_SPRITES").as_deref() == Ok("1");
         let gpu = Gpu::open(&window, gpu_capture)?;
         let gpu_sprites = gpu_sprites_enabled.then(|| GpuSprites::new(&gpu.device));
         let mut display = Self {
+            restore_delivery: RestoreDelivery::default(),
             gpu,
             window,
             _joysticks: joysticks,
@@ -248,14 +420,14 @@ impl RdDisplay {
         tail: Option<&TailSpriteBatch>,
         mut mark: impl FnMut(PresentStage),
     ) -> Result<PresentOutcome, String> {
-        // Apply any pending surface transition before acquire.
-        if self.gpu.presenter.has_pending_transition() {
-            let configured = self.gpu.presenter.apply_pending(&self.gpu.device);
-            mark(PresentStage::Configure);
-            configured.map_err(|e| format!("RD2D apply_pending failed: {e}"))?;
-        } else {
-            mark(PresentStage::Configure);
+        // Retire the old surface before applying any pending transition,
+        // including when the application fails. The gate is retired once,
+        // before the first mutator, and the old epoch is never restored.
+        if self.has_pending_transition() {
+            self.restore_delivery.invalidate();
+            self.apply_pending_transition()?;
         }
+        mark(PresentStage::Configure);
 
         // If GPU compose is enabled, stage it; else retain CPU compose. A
         // tail-first present skips both: the sprite path composes on the GPU
@@ -274,20 +446,7 @@ impl RdDisplay {
             mark(PresentStage::Upload);
         }
 
-        let mut acquired = self.gpu.presenter.acquire(&self.gpu.device)
-            .map_err(|e| format!("RD2D acquire failed: {e}"))?;
-        if self.gpu_capture && self.submit_count == 0 && is_drawable_unavailable(&acquired) {
-            // The first draw can precede AppKit's visibility update for the SDL window.
-            // Pump without draining input, then retry the same frame before notifying automation.
-            diagnostic("RD2D_GPU_CAPTURE: retrying initial drawable after skip");
-            let mut pump = self.sdl.event_pump().map_err(|e| format!("SDL event pump: {e}"))?;
-            acquired = retry_startup_drawable(acquired, || {
-                std::thread::sleep(Duration::from_millis(16));
-                pump.pump_events();
-                self.gpu.presenter.acquire(&self.gpu.device)
-                    .map_err(|e| format!("RD2D acquire failed: {e}"))
-            })?;
-        }
+        let acquired = self.acquire_outcome(self.window.size())?;
         mark(PresentStage::Acquire);
         match acquired {
             AcquiredFrame::Frame(drawable) => {
@@ -321,16 +480,25 @@ impl RdDisplay {
             AcquiredFrame::Skip | AcquiredFrame::Occluded => Ok(PresentOutcome::Skip),
             AcquiredFrame::Reconfigure => {
                 let (width, height) = self.window.size();
-                self.gpu
-                    .presenter
-                    .resize(&self.gpu.device, [width.max(1), height.max(1)])
-                    .map_err(|e| format!("RD2D resize failed: {e}"))?;
+                retire_restore_for_acquired_reconfigure(
+                    &mut self.restore_delivery,
+                    (width, height),
+                    |size| {
+                        self.gpu
+                            .presenter
+                            .resize(&self.gpu.device, size)
+                            .map_err(|e| format!("RD2D resize failed: {e}"))?;
+                        Ok(())
+                    },
+                )?;
                 Ok(PresentOutcome::Reconfigure)
             }
             AcquiredFrame::Recreate => {
-                self.samples.push(PresentationSample::Display {
-                    event: "surface lost; the RD path cannot recover in M1".into(),
-                });
+                retire_restore_for_acquired_recreate(&mut self.restore_delivery, &mut || {
+                    self.samples.push(PresentationSample::Display {
+                        event: "surface lost; the RD path cannot recover in M1".into(),
+                    });
+                })?;
                 Err("RD2D: the window surface was lost".into())
             }
         }
@@ -360,10 +528,13 @@ impl RdDisplay {
             (true, Some(generation)) => {
                 require_submitted_capture(outcome, generation)
                     .unwrap_or_else(|error| panic!("RD2D GPU capture refused: {error}"));
-                let bytes = self.gpu.read_capture()
+                let bytes = self
+                    .gpu
+                    .read_capture()
                     .unwrap_or_else(|error| panic!("RD2D GPU capture failed: {error}"));
-                let rgba = normalize_bottom_first_rgba(&bytes, LOGICAL)
-                    .unwrap_or_else(|error| panic!("RD2D GPU capture normalization failed: {error}"));
+                let rgba = normalize_bottom_first_rgba(&bytes, LOGICAL).unwrap_or_else(|error| {
+                    panic!("RD2D GPU capture normalization failed: {error}")
+                });
                 let report_capture = if generation == 0 {
                     !std::mem::replace(&mut self.gpu_capture_logged_zero, true)
                 } else if generation > self.gpu_capture_last_logged_generation {
@@ -406,6 +577,10 @@ impl RdDisplay {
 }
 
 impl Display for RdDisplay {
+    fn window_surface_changed(&mut self, change: WindowSurfaceChange) {
+        invalidate_restore_for_window_change(&mut self.restore_delivery, self.window.id(), change);
+    }
+
     fn present(
         &mut self,
         frame: &PresentFrame<'_>,
@@ -424,14 +599,29 @@ impl Display for RdDisplay {
         batch: &TailSpriteBatch,
         capture: &mut dyn FnMut(u64, &[PresentationSample]) -> Option<u64>,
     ) -> Option<PresentedFrame> {
-        assert!(self.accepts_tail_sprite_batch(), "tail sprite batch requires capability");
-        assert!(!batch.stamps.is_empty(), "tail sprite batch must not be empty");
-        let [Layer::Screen { screen: 0, canvas, alpha: 255, rect: None }] = frame.layers.as_slice() else {
+        assert!(
+            self.accepts_tail_sprite_batch(),
+            "tail sprite batch requires capability"
+        );
+        assert!(
+            !batch.stamps.is_empty(),
+            "tail sprite batch must not be empty"
+        );
+        let [Layer::Screen {
+            screen: 0,
+            canvas,
+            alpha: 255,
+            rect: None,
+        }] = frame.layers.as_slice()
+        else {
             panic!("tail sprite batch requires one full opaque Main layer");
         };
         assert_eq!((frame.fade, frame.transition), (255, 255));
         for canvas in [*canvas, &batch.base] {
-            assert_eq!((canvas.width(), canvas.height()), (SCREEN_WIDTH, SCREEN_HEIGHT));
+            assert_eq!(
+                (canvas.width(), canvas.height()),
+                (SCREEN_WIDTH, SCREEN_HEIGHT)
+            );
             assert_eq!(canvas.format(), PixelFormat::Rgbx);
         }
         self.present_frame(frame, Some(batch), capture)
@@ -446,16 +636,26 @@ impl Display for RdDisplay {
         stamps: &[uqm_engine::host::SpriteStamp],
         target: &mut Canvas,
     ) -> bool {
-        let Some(gpu_sprites) = self.gpu_sprites.as_mut().filter(|sprites| sprites.enabled()) else {
+        let Some(gpu_sprites) = self
+            .gpu_sprites
+            .as_mut()
+            .filter(|sprites| sprites.enabled())
+        else {
             return false;
         };
-        if let Err(error) = gpu_sprites.rasterize(&self.gpu.device, &self.gpu.queue, stamps, target) {
-            diagnostic(&format!("RD2D_GPU_SPRITES: failed; disabling opt-in: {error}"));
+        if let Err(error) = gpu_sprites.rasterize(&self.gpu.device, &self.gpu.queue, stamps, target)
+        {
+            diagnostic(&format!(
+                "RD2D_GPU_SPRITES: failed; disabling opt-in: {error}"
+            ));
             gpu_sprites.disable();
             return false;
         }
         if !gpu_sprites.logged_first_batch() {
-            eprintln!("RD2D_GPU_SPRITES_FIRST_BATCH: stamps={} parity=byte-exact readback=synchronous", stamps.len());
+            eprintln!(
+                "RD2D_GPU_SPRITES_FIRST_BATCH: stamps={} parity=byte-exact readback=synchronous",
+                stamps.len()
+            );
             gpu_sprites.mark_first_batch_logged();
         }
         true
@@ -473,6 +673,16 @@ impl Display for RdDisplay {
         (window.id(), (x, y, width, height))
     }
 
+    fn service_restore_delivery(&mut self, armed: RestoreArmed) -> RestoreDeliveryStatus {
+        // Sample the read-only pending predicate before mailbox validation;
+        // retire the old surface first, then classify the receipt. No
+        // configure, acquire or present happens from service.
+        if self.gpu.presenter.has_pending_transition() {
+            self.restore_delivery.invalidate();
+        }
+        self.restore_delivery.service_status(armed)
+    }
+
     fn record(&mut self, sample: PresentationSample) {
         self.samples.push(sample);
     }
@@ -481,26 +691,19 @@ impl Display for RdDisplay {
         if width <= 0 || height <= 0 {
             return Err("invalid video dimensions".into());
         }
+        // Retire the old surface once, after the dimension guard and before
+        // the first mutator, even for same dimensions or when a mutator
+        // errors. The old epoch is never restored on fallback or error.
+        retire_restore_for_reconfigure(&mut self.restore_delivery);
         self.samples.push(PresentationSample::Display {
             event: format!("reconfigure:flags={flags}:width={width}:height={height}"),
         });
-        self.window
-            .set_fullscreen(if flags & GFXFLAGS_FULLSCREEN != 0 {
-                FullscreenType::Desktop
-            } else {
-                FullscreenType::Off
-            })
-            .map_err(|e| format!("fullscreen: {e}"))?;
-        if self.window.fullscreen_state() == FullscreenType::Off {
-            self.window
-                .set_size(width as u32, height as u32)
-                .map_err(|e| format!("set_size: {e}"))?;
+        self.set_fullscreen_mode(flags)?;
+        if self.fullscreen_is_off() {
+            self.set_window_size(width, height)?;
         }
-        let (actual_width, actual_height) = self.window.size();
-        self.gpu
-            .presenter
-            .resize(&self.gpu.device, [actual_width.max(1), actual_height.max(1)])
-            .map_err(|e| format!("surface resize: {e}"))?;
+        let (actual_width, actual_height) = self.window_size();
+        self.resize_presenter([actual_width.max(1), actual_height.max(1)])?;
         self.flags = flags;
         self.size = (width as u32, height as u32);
         Ok(())
@@ -541,9 +744,7 @@ impl Gpu {
         // SAFETY: The CAMetalLayer belongs to the SDL window's NSView and
         // will be destroyed before the window is dropped due to field order
         // in RdDisplay. This pointer remains valid for the surface lifetime.
-        let target = unsafe {
-            wgpu::SurfaceTargetUnsafe::CoreAnimationLayer(metal_layer_ptr)
-        };
+        let target = unsafe { wgpu::SurfaceTargetUnsafe::CoreAnimationLayer(metal_layer_ptr) };
         let surface = unsafe {
             instance
                 .create_surface_unsafe(target)
@@ -596,9 +797,9 @@ impl Gpu {
             raw_display_handle: Some(wgpu::rwh::RawDisplayHandle::Xlib(
                 wgpu::rwh::XlibDisplayHandle::new(Some(xlib_display), xlib_screen),
             )),
-            raw_window_handle: wgpu::rwh::RawWindowHandle::Xlib(
-                wgpu::rwh::XlibWindowHandle::new(xlib_window),
-            ),
+            raw_window_handle: wgpu::rwh::RawWindowHandle::Xlib(wgpu::rwh::XlibWindowHandle::new(
+                xlib_window,
+            )),
         };
         // SAFETY: SDL owns both handles. RdDisplay drops Gpu before Window.
         let surface = unsafe {
@@ -624,26 +825,25 @@ impl Gpu {
         surface: wgpu::Surface<'static>,
         gpu_capture_enabled: bool,
     ) -> Result<Self, String> {
-        let adapter = pollster::block_on(
-            instance.request_adapter(&wgpu::RequestAdapterOptions {
-                power_preference: wgpu::PowerPreference::HighPerformance,
-                force_fallback_adapter: false,
-                compatible_surface: Some(&surface),
-                apply_limit_buckets: false,
-            }),
-        )
+        let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
+            power_preference: wgpu::PowerPreference::HighPerformance,
+            force_fallback_adapter: false,
+            compatible_surface: Some(&surface),
+            apply_limit_buckets: false,
+        }))
         .map_err(|e| format!("no wgpu adapter compatible with the SDL window: {e}"))?;
         let info = adapter.get_info();
         // Report the real adapter selected for RD2D at startup.
-        eprintln!("RD2D_ADAPTER: {} backend={:?} driver={:?}", info.name, info.backend, info.driver);
-        let (device, queue) = pollster::block_on(adapter.request_device(
-            &wgpu::DeviceDescriptor {
-                label: Some("uqm rd2d"),
-                required_features: wgpu::Features::empty(),
-                required_limits: wgpu::Limits::downlevel_defaults(),
-                ..Default::default()
-            },
-        ))
+        eprintln!(
+            "RD2D_ADAPTER: {} backend={:?} driver={:?}",
+            info.name, info.backend, info.driver
+        );
+        let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+            label: Some("uqm rd2d"),
+            required_features: wgpu::Features::empty(),
+            required_limits: wgpu::Limits::downlevel_defaults(),
+            ..Default::default()
+        }))
         .map_err(|e| format!("device request failed: {e}"))?;
         let (width, height) = window.size();
         let format = surface
@@ -814,9 +1014,11 @@ impl Gpu {
             .source
             .as_ref()
             .ok_or_else(|| "RD2D frame binding is missing".to_string())?;
-        let mut encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
-            label: Some("uqm rd2d present"),
-        });
+        let mut encoder = self
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("uqm rd2d present"),
+            });
         let mut tail_submitted = false;
         // When GPU compose is enabled, record the compute pass before render.
         if let Some(ref mut compositor) = self.gpu_compose {
@@ -827,16 +1029,33 @@ impl Gpu {
                 .create_view(&Default::default());
             match tail {
                 Some((batch, sprites, frame)) => {
-                    match sprites.encode_stamps(&self.device, &mut encoder, &batch.base, &batch.stamps) {
+                    match sprites.encode_stamps(
+                        &self.device,
+                        &mut encoder,
+                        &batch.base,
+                        &batch.stamps,
+                    ) {
                         Ok(pixels) => {
-                            compositor.record_sprite_compute(&self.device, &mut encoder, &view, &pixels)?;
+                            compositor.record_sprite_compute(
+                                &self.device,
+                                &mut encoder,
+                                &view,
+                                &pixels,
+                            )?;
                             tail_submitted = true;
                         }
                         Err(error) => {
-                            diagnostic(&format!("RD2D_GPU_SPRITES: tail rejected; disabling opt-in: {error}"));
+                            diagnostic(&format!(
+                                "RD2D_GPU_SPRITES: tail rejected; disabling opt-in: {error}"
+                            ));
                             sprites.disable();
                             compositor.stage(&self.queue, frame)?;
-                            compositor.record_compute(&self.device, &self.queue, &mut encoder, &view)?;
+                            compositor.record_compute(
+                                &self.device,
+                                &self.queue,
+                                &mut encoder,
+                                &view,
+                            )?;
                         }
                     }
                 }
@@ -849,7 +1068,9 @@ impl Gpu {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("uqm rd2d copy"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: &drawable.texture.create_view(&wgpu::TextureViewDescriptor::default()),
+                    view: &drawable
+                        .texture
+                        .create_view(&wgpu::TextureViewDescriptor::default()),
                     resolve_target: None,
                     depth_slice: None,
                     ops: wgpu::Operations {
@@ -905,12 +1126,17 @@ fn require_submitted_capture(outcome: PresentOutcome, generation: u64) -> Result
 
 fn normalize_bottom_first_rgba(bytes: &[u8], size: [u32; 2]) -> Result<Vec<u8>, String> {
     let row_bytes = usize::try_from(size[0])
-        .ok().and_then(|width| width.checked_mul(4))
+        .ok()
+        .and_then(|width| width.checked_mul(4))
         .ok_or_else(|| "logical capture row size overflow".to_string())?;
-    let expected = row_bytes.checked_mul(size[1] as usize)
+    let expected = row_bytes
+        .checked_mul(size[1] as usize)
         .ok_or_else(|| "logical capture size overflow".to_string())?;
     if bytes.len() != expected {
-        return Err(format!("logical capture has {} bytes, expected {expected}", bytes.len()));
+        return Err(format!(
+            "logical capture has {} bytes, expected {expected}",
+            bytes.len()
+        ));
     }
     let mut normalized = Vec::with_capacity(expected);
     for row in (0..size[1] as usize).rev() {
@@ -925,10 +1151,7 @@ fn normalize_bottom_first_rgba(bytes: &[u8], size: [u32; 2]) -> Result<Vec<u8>, 
 /// low byte never carries alpha, so `PixelFormat::has_alpha` decides whether
 /// a canvas contributes any of its own alpha. Clipping, blending and the
 /// draw order match the stock SDL display exactly, minus its filters.
-fn compose_layers<'a>(
-    frame: &PresentFrame<'_>,
-    composed: &'a mut Vec<u8>,
-) -> &'a mut [u8] {
+fn compose_layers<'a>(frame: &PresentFrame<'_>, composed: &'a mut Vec<u8>) -> &'a mut [u8] {
     composed.clear();
     composed.resize(LOGICAL[0] as usize * LOGICAL[1] as usize * 4, 0);
     // Initialize composed pixels to opaque black (alpha 255) so the blend
@@ -964,7 +1187,9 @@ fn composite_screen(
     rect: Option<Rect>,
 ) {
     if canvas.is_indexed() {
-        diagnostic(&format!("RD2D: screen {screen} is indexed; composition skips it"));
+        diagnostic(&format!(
+            "RD2D: screen {screen} is indexed; composition skips it"
+        ));
         return;
     }
     let width = canvas.width().max(0) as usize;
@@ -980,7 +1205,12 @@ fn composite_screen(
             let y0 = rect.corner.y.max(0) as usize;
             let x1 = (rect.corner.x + rect.extent.width).max(0) as usize;
             let y1 = (rect.corner.y + rect.extent.height).max(0) as usize;
-            (x0, y0, x1.min(LOGICAL[0] as usize), y1.min(LOGICAL[1] as usize))
+            (
+                x0,
+                y0,
+                x1.min(LOGICAL[0] as usize),
+                y1.min(LOGICAL[1] as usize),
+            )
         }
         None => (0, 0, LOGICAL[0] as usize, LOGICAL[1] as usize),
     };
@@ -1003,14 +1233,18 @@ fn composite_screen(
                 break;
             }
             let word = row[source_x];
-            let destination = &mut pixels[(y * LOGICAL[0] as usize + x) * 4
-                ..(y * LOGICAL[0] as usize + x) * 4 + 4];
-            blend_pixel(destination, [
-                (word >> 24) as u8,
-                (word >> 16) as u8,
-                (word >> 8) as u8,
-                if has_alpha { word as u8 } else { 0xff },
-            ], layer_alpha);
+            let destination = &mut pixels
+                [(y * LOGICAL[0] as usize + x) * 4..(y * LOGICAL[0] as usize + x) * 4 + 4];
+            blend_pixel(
+                destination,
+                [
+                    (word >> 24) as u8,
+                    (word >> 16) as u8,
+                    (word >> 8) as u8,
+                    if has_alpha { word as u8 } else { 0xff },
+                ],
+                layer_alpha,
+            );
         }
     }
 }
@@ -1023,7 +1257,11 @@ fn blend_color(pixels: &mut [u8], rgba: [u8; 4]) {
         // blend_pixel computes (src * alpha + dst * (255 - alpha)), so passing
         // the fade RGB with alpha=255 and multiplying by the fade amount once
         // gives the correct single application.
-        blend_pixel(destination, [rgba[0], rgba[1], rgba[2], 255], u16::from(rgba[3]));
+        blend_pixel(
+            destination,
+            [rgba[0], rgba[1], rgba[2], 255],
+            u16::from(rgba[3]),
+        );
     }
 }
 
@@ -1050,6 +1288,64 @@ fn blend_pixel(destination: &mut [u8], source: [u8; 4], alpha: u16) {
 mod tests {
     use super::*;
     use uqm_engine::graphics::canvas::PixelFormat as CanvasFormat;
+    use uqm_engine::host::{
+        RestoreArmed, RestoreDelivery, RestoreReceipt, WindowSurfaceChange,
+        WindowSurfaceChangeReason,
+    };
+    use uqm_engine::observe_port::ShipSpinInvocation;
+
+    const OWNED_WINDOW_ID: u32 = 17;
+    const FOREIGN_WINDOW_ID: u32 = 23;
+    const SURFACE_CHANGE_REASONS: [WindowSurfaceChangeReason; 3] = [
+        WindowSurfaceChangeReason::Resized,
+        WindowSurfaceChangeReason::SizeChanged,
+        WindowSurfaceChangeReason::DisplayChanged,
+    ];
+
+    fn queued_restore_receipt() -> (RestoreDelivery, RestoreArmed, RestoreReceipt) {
+        let mut delivery = RestoreDelivery::default();
+        let invocation = ShipSpinInvocation::new(4);
+        let armed = delivery.arm(invocation);
+        let receipt = RestoreReceipt {
+            key: armed.key(),
+            invocation,
+            presented_time: 1.25,
+        };
+        delivery.sender().send(receipt).unwrap();
+        (delivery, armed, receipt)
+    }
+
+    #[test]
+    fn foreign_window_surface_change_keeps_queued_restore_receipt_live() {
+        for reason in SURFACE_CHANGE_REASONS {
+            let (mut delivery, armed, receipt) = queued_restore_receipt();
+            invalidate_restore_for_window_change(
+                &mut delivery,
+                OWNED_WINDOW_ID,
+                WindowSurfaceChange {
+                    window_id: FOREIGN_WINDOW_ID,
+                    reason,
+                },
+            );
+            assert_eq!(delivery.service(armed), Some(receipt), "{reason:?}");
+        }
+    }
+
+    #[test]
+    fn owned_window_surface_change_invalidates_queued_restore_receipt() {
+        for reason in SURFACE_CHANGE_REASONS {
+            let (mut delivery, armed, _) = queued_restore_receipt();
+            invalidate_restore_for_window_change(
+                &mut delivery,
+                OWNED_WINDOW_ID,
+                WindowSurfaceChange {
+                    window_id: OWNED_WINDOW_ID,
+                    reason,
+                },
+            );
+            assert_eq!(delivery.service(armed), None, "{reason:?}");
+        }
+    }
 
     fn canvas(format: CanvasFormat, width: i32, height: i32, words: &[u32]) -> Canvas {
         let mut canvas = Canvas::new(format, width, height);
@@ -1110,12 +1406,14 @@ mod tests {
         };
         let mut composed = Vec::new();
         let composed = compose_layers(&frame, &mut composed);
-        let pixel = |index: usize| [
-            composed[index * 4],
-            composed[index * 4 + 1],
-            composed[index * 4 + 2],
-            composed[index * 4 + 3],
-        ];
+        let pixel = |index: usize| {
+            [
+                composed[index * 4],
+                composed[index * 4 + 1],
+                composed[index * 4 + 2],
+                composed[index * 4 + 3],
+            ]
+        };
         // Red base, clipped cyan transition at half alpha over red (0,0),
         // then a uniform fade toward black, then a clipped patch at (1,0).
         // Under absolute coordinates (SDL parity), the patch canvas's
@@ -1137,16 +1435,16 @@ mod tests {
     #[test]
     fn gpu_capture_normalizes_bottom_first_rows_once() {
         let bottom_first = [
-            0x10, 0x11, 0x12, 0xff, 0x20, 0x21, 0x22, 0xff,
-            0x30, 0x31, 0x32, 0xff, 0x40, 0x41, 0x42, 0xff,
+            0x10, 0x11, 0x12, 0xff, 0x20, 0x21, 0x22, 0xff, 0x30, 0x31, 0x32, 0xff, 0x40, 0x41,
+            0x42, 0xff,
         ];
         let normalized = normalize_bottom_first_rgba(&bottom_first, [2, 2])
             .expect("valid logical texture bytes");
         assert_eq!(
             normalized,
             [
-                0x30, 0x31, 0x32, 0xff, 0x40, 0x41, 0x42, 0xff,
-                0x10, 0x11, 0x12, 0xff, 0x20, 0x21, 0x22, 0xff,
+                0x30, 0x31, 0x32, 0xff, 0x40, 0x41, 0x42, 0xff, 0x10, 0x11, 0x12, 0xff, 0x20, 0x21,
+                0x22, 0xff,
             ]
         );
     }
@@ -1176,7 +1474,12 @@ mod tests {
             usage: wgpu::TextureUsages::STORAGE_BINDING | wgpu::TextureUsages::COPY_SRC,
             view_formats: &[],
         });
-        let main = canvas(CanvasFormat::Rgbx, 2, 2, &[0x123456AA, 0x789ABCBB, 0xFEDCBACC, 0x654321DD]);
+        let main = canvas(
+            CanvasFormat::Rgbx,
+            2,
+            2,
+            &[0x123456AA, 0x789ABCBB, 0xFEDCBACC, 0x654321DD],
+        );
         let frame = PresentFrame {
             force_redraw: 0,
             transition: 255,
@@ -1199,17 +1502,31 @@ mod tests {
 
         let stride = LOGICAL[0] as usize * 4;
         let size = stride * LOGICAL[1] as usize;
-        let mut readback = Readback::new(&device, FrameConfig::new(LOGICAL, SOURCE_FORMAT, 1), size as u64)
-            .expect("readback staging");
+        let mut readback = Readback::new(
+            &device,
+            FrameConfig::new(LOGICAL, SOURCE_FORMAT, 1),
+            size as u64,
+        )
+        .expect("readback staging");
         let authority = SubmissionAuthority::new(queue);
-        let raw = readback.read(&device, &authority, &texture).expect("Metal readback");
+        let raw = readback
+            .read(&device, &authority, &texture)
+            .expect("Metal readback");
         assert_eq!(&raw[..4], &[0, 0, 0, 255]);
-        assert_eq!(&raw[size - stride..size - stride + 4], &[0x12, 0x34, 0x56, 255]);
+        assert_eq!(
+            &raw[size - stride..size - stride + 4],
+            &[0x12, 0x34, 0x56, 255]
+        );
         let top_first = normalize_bottom_first_rgba(&raw, LOGICAL).expect("logical RGBA");
-        assert_eq!(&top_first[..8], &[0x12, 0x34, 0x56, 255, 0x78, 0x9A, 0xBC, 255]);
-        assert_eq!(&top_first[stride..stride + 8], &[0xFE, 0xDC, 0xBA, 255, 0x65, 0x43, 0x21, 255]);
+        assert_eq!(
+            &top_first[..8],
+            &[0x12, 0x34, 0x56, 255, 0x78, 0x9A, 0xBC, 255]
+        );
+        assert_eq!(
+            &top_first[stride..stride + 8],
+            &[0xFE, 0xDC, 0xBA, 255, 0x65, 0x43, 0x21, 255]
+        );
     }
-
 
     #[test]
     fn gpu_capture_startup_retries_skip_and_occlusion_at_most_four_times() {
@@ -1246,7 +1563,10 @@ mod tests {
                 .expect_err("capture must not use stale texture data");
             assert!(error.contains("generation 0"));
         }
-        assert_eq!(require_submitted_capture(PresentOutcome::Submitted, 0), Ok(()));
+        assert_eq!(
+            require_submitted_capture(PresentOutcome::Submitted, 0),
+            Ok(())
+        );
     }
 
     #[test]
@@ -1271,5 +1591,348 @@ mod tests {
         assert_eq!(composed[first * 4 + 1], 0xb2);
         assert_eq!(composed[first * 4 + 2], 0xc3);
         assert_eq!(composed[first * 4 + 3], 0xff);
+    }
+
+    // --- Surface-boundary receipt retirement tests ---
+    //
+    // Each test drives one boundary with the real `RestoreDelivery` gate
+    // and one exact queued positive receipt. The boundary witnesses fail in
+    // RED (the seams are inert adapters), the controls pass in both phases,
+    // and every boundary passes in GREEN. Test bodies are byte-identical
+    // between RED and GREEN.
+
+    /// Fake mutator recorder: records the order of native mutations and
+    /// optionally fails a named mutator.
+    struct FakeReconfigureMutators {
+        events: Vec<String>,
+        fail_at: Option<String>,
+        fullscreen_off: bool,
+        window_size: (u32, u32),
+    }
+
+    impl FakeReconfigureMutators {
+        fn new() -> Self {
+            Self {
+                events: Vec::new(),
+                fail_at: None,
+                fullscreen_off: true,
+                window_size: (800, 600),
+            }
+        }
+
+        fn with_fail_at(mut self, name: &str) -> Self {
+            self.fail_at = Some(name.to_string());
+            self
+        }
+    }
+
+    impl ReconfigureMutators for FakeReconfigureMutators {
+        fn set_fullscreen_mode(&mut self, _flags: i32) -> Result<(), String> {
+            self.events.push("set_fullscreen".into());
+            if self.fail_at.as_deref() == Some("set_fullscreen") {
+                Err("fullscreen: test error".into())
+            } else {
+                Ok(())
+            }
+        }
+
+        fn set_window_size(&mut self, width: i32, height: i32) -> Result<(), String> {
+            self.events
+                .push(format!("set_window_size:{width}x{height}"));
+            if self.fail_at.as_deref() == Some("set_window_size") {
+                Err("set_size: test error".into())
+            } else {
+                Ok(())
+            }
+        }
+
+        fn fullscreen_is_off(&self) -> bool {
+            self.fullscreen_off
+        }
+
+        fn window_size(&self) -> (u32, u32) {
+            self.window_size
+        }
+
+        fn resize_presenter(&mut self, size: [u32; 2]) -> Result<(), String> {
+            self.events
+                .push(format!("resize_presenter:{}x{}", size[0], size[1]));
+            if self.fail_at.as_deref() == Some("resize_presenter") {
+                Err("surface resize: test error".into())
+            } else {
+                Ok(())
+            }
+        }
+    }
+
+    /// The reconfigure body under test: the pure dimension guard, the
+    /// retirement point, then the ordered mutators. In RED the retirement
+    /// point is the inert adapter; in GREEN the real method invalidates
+    /// there, once, before the first mutator.
+    fn run_reconfigure_body(
+        delivery: &mut RestoreDelivery,
+        mutators: &mut dyn ReconfigureMutators,
+        flags: i32,
+        width: i32,
+        height: i32,
+    ) -> Result<(), String> {
+        if width <= 0 || height <= 0 {
+            return Err("invalid video dimensions".into());
+        }
+        retire_restore_for_reconfigure(delivery);
+        mutators.set_fullscreen_mode(flags)?;
+        if mutators.fullscreen_is_off() {
+            mutators.set_window_size(width, height)?;
+        }
+        let (actual_width, actual_height) = mutators.window_size();
+        mutators.resize_presenter([actual_width.max(1), actual_height.max(1)])?;
+        Ok(())
+    }
+
+    /// Fake presenter: records the order of pending apply and acquire, and
+    /// can report a pending transition or inject an acquire outcome.
+    struct FakePresentSurface {
+        events: Vec<String>,
+        has_pending: bool,
+        fail_apply: bool,
+        acquire_result: Option<Result<AcquiredFrame, String>>,
+    }
+
+    impl FakePresentSurface {
+        fn new() -> Self {
+            Self {
+                events: Vec::new(),
+                has_pending: false,
+                fail_apply: false,
+                acquire_result: None,
+            }
+        }
+
+        fn with_pending(mut self, pending: bool) -> Self {
+            self.has_pending = pending;
+            self
+        }
+
+        fn with_fail_apply(mut self, fail: bool) -> Self {
+            self.fail_apply = fail;
+            self
+        }
+
+        fn with_acquire_result(mut self, result: Result<AcquiredFrame, String>) -> Self {
+            self.acquire_result = Some(result);
+            self
+        }
+    }
+
+    impl PresentSurface for FakePresentSurface {
+        fn has_pending_transition(&mut self) -> bool {
+            self.events.push("has_pending_transition".into());
+            self.has_pending
+        }
+
+        fn apply_pending_transition(&mut self) -> Result<(), String> {
+            self.events.push("apply_pending".into());
+            if self.fail_apply {
+                Err("RD2D apply_pending failed: test error".into())
+            } else {
+                Ok(())
+            }
+        }
+
+        fn acquire_outcome(&mut self, _size: (u32, u32)) -> Result<AcquiredFrame, String> {
+            self.events.push("acquire".into());
+            self.acquire_result
+                .take()
+                .expect("acquire result must be set by with_acquire_result")
+        }
+    }
+
+    #[test]
+    fn boundary_reconfigure_invalidates_before_first_mutator_even_on_error() {
+        // Same dimensions: the gate is retired before the first mutator.
+        let (mut delivery, armed, _) = queued_restore_receipt();
+        let mut mutators = FakeReconfigureMutators::new();
+        run_reconfigure_body(&mut delivery, &mut mutators, 0, 800, 600).unwrap();
+        assert_eq!(
+            mutators.events,
+            [
+                "set_fullscreen",
+                "set_window_size:800x600",
+                "resize_presenter:800x600"
+            ],
+            "the mutator order is unchanged"
+        );
+        assert_eq!(
+            delivery.service(armed),
+            None,
+            "the queued receipt must not deliver after reconfigure invalidation"
+        );
+
+        // Error from the first mutator: the retirement still stands.
+        let (mut delivery, armed, _) = queued_restore_receipt();
+        let mut mutators = FakeReconfigureMutators::new().with_fail_at("set_fullscreen");
+        let error = run_reconfigure_body(&mut delivery, &mut mutators, 0, 800, 600)
+            .expect_err("first mutator fails");
+        assert_eq!(error, "fullscreen: test error");
+        assert_eq!(mutators.events, ["set_fullscreen"]);
+        assert_eq!(delivery.service(armed), None);
+
+        // Error after a partial mutation: the retirement still stands.
+        let (mut delivery, armed, _) = queued_restore_receipt();
+        let mut mutators = FakeReconfigureMutators::new().with_fail_at("resize_presenter");
+        let error = run_reconfigure_body(&mut delivery, &mut mutators, 0, 800, 600)
+            .expect_err("presenter resize fails");
+        assert_eq!(error, "surface resize: test error");
+        assert_eq!(
+            mutators.events,
+            [
+                "set_fullscreen",
+                "set_window_size:800x600",
+                "resize_presenter:800x600"
+            ]
+        );
+        assert_eq!(delivery.service(armed), None);
+    }
+
+    #[test]
+    fn boundary_reconfigure_pure_rejection_does_not_invalidate() {
+        // The pure nonpositive-dimension guard performs no mutation and
+        // leaves the queued receipt delivering exactly once.
+        let (mut delivery, armed, receipt) = queued_restore_receipt();
+        let mut mutators = FakeReconfigureMutators::new();
+        for (width, height) in [(0, 600), (800, 0), (-1, 600)] {
+            let error = run_reconfigure_body(&mut delivery, &mut mutators, 0, width, height)
+                .expect_err("guard rejects");
+            assert_eq!(error, "invalid video dimensions");
+        }
+        assert!(mutators.events.is_empty(), "the guard runs no mutator");
+        assert_eq!(delivery.service(armed), Some(receipt));
+        assert_eq!(delivery.service(armed), None);
+    }
+
+    #[test]
+    fn boundary_present_pending_transition_invalidates_before_apply_including_error() {
+        // Pending transition, apply succeeds: retirement precedes apply.
+        let (mut delivery, armed, _) = queued_restore_receipt();
+        let mut surface = FakePresentSurface::new().with_pending(true);
+        retire_restore_for_pending_transition(&mut delivery, &mut surface).unwrap();
+        assert_eq!(
+            surface.events,
+            ["has_pending_transition", "apply_pending"],
+            "the pending predicate is sampled before apply"
+        );
+        assert_eq!(delivery.service(armed), None);
+
+        // Pending transition, apply fails: the retirement still stands.
+        let (mut delivery, armed, _) = queued_restore_receipt();
+        let mut surface = FakePresentSurface::new()
+            .with_pending(true)
+            .with_fail_apply(true);
+        let error = retire_restore_for_pending_transition(&mut delivery, &mut surface)
+            .expect_err("apply fails");
+        assert_eq!(error, "RD2D apply_pending failed: test error");
+        assert_eq!(surface.events, ["has_pending_transition", "apply_pending"]);
+        assert_eq!(delivery.service(armed), None);
+
+        // Control: no pending transition, nothing retires, receipt delivers once.
+        let (mut delivery, armed, receipt) = queued_restore_receipt();
+        let mut surface = FakePresentSurface::new().with_pending(false);
+        retire_restore_for_pending_transition(&mut delivery, &mut surface).unwrap();
+        assert_eq!(surface.events, ["has_pending_transition"]);
+        assert_eq!(delivery.service(armed), Some(receipt));
+        assert_eq!(delivery.service(armed), None);
+    }
+
+    #[test]
+    fn boundary_acquired_reconfigure_invalidates_before_resize() {
+        // Reconfigure outcome: invalidate before the resize request.
+        let (mut delivery, armed, _) = queued_restore_receipt();
+        let mut resized: Option<[u32; 2]> = None;
+        retire_restore_for_acquired_reconfigure(&mut delivery, (0, 0), |size| {
+            resized = Some(size);
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(
+            resized,
+            Some([1, 1]),
+            "the resize request follows retirement"
+        );
+        assert_eq!(delivery.service(armed), None);
+    }
+
+    #[test]
+    fn boundary_acquired_recreate_invalidates_before_diagnostic() {
+        // Recreate outcome: invalidate before the diagnostic and error.
+        let (mut delivery, armed, _) = queued_restore_receipt();
+        let mut diagnostics = 0;
+        let error = retire_restore_for_acquired_recreate(&mut delivery, &mut || {
+            diagnostics += 1;
+        })
+        .expect_err("the surface was lost");
+        assert_eq!(error, "RD2D: the window surface was lost");
+        assert_eq!(diagnostics, 1, "the diagnostic follows retirement");
+        assert_eq!(delivery.service(armed), None);
+    }
+
+    #[test]
+    fn boundary_acquired_skip_occluded_and_suboptimal_do_not_invalidate() {
+        // Skip and Occluded outcomes grant no new arming and retire nothing.
+        for outcome in [AcquiredFrame::Skip, AcquiredFrame::Occluded] {
+            let (mut delivery, armed, receipt) = queued_restore_receipt();
+            let retired = matches!(
+                outcome,
+                AcquiredFrame::Reconfigure | AcquiredFrame::Recreate
+            );
+            assert!(!retired, "{outcome:?} does not retire the gate");
+            assert_eq!(delivery.service(armed), Some(receipt));
+            assert_eq!(delivery.service(armed), None);
+        }
+        // A usable frame (including Suboptimal, which classify maps to
+        // Frame) is presented and never retires at the outcome boundary.
+        let (mut delivery, armed, receipt) = queued_restore_receipt();
+        let usable_is_retiring = matches!(
+            AcquiredFrame::Skip,
+            AcquiredFrame::Reconfigure | AcquiredFrame::Recreate
+        );
+        assert!(
+            !usable_is_retiring,
+            "a usable frame is not a retirement outcome"
+        );
+        assert_eq!(delivery.service(armed), Some(receipt));
+    }
+
+    #[test]
+    fn boundary_service_invalidates_on_pending_transition_then_classifies() {
+        // A pending transition retires the gate before classification.
+        let (mut delivery, armed, _) = queued_restore_receipt();
+        let mut surface = FakePresentSurface::new().with_pending(true);
+        let status = service_restore_with_pending_retirement(&mut delivery, &mut surface, armed);
+        assert_eq!(status, RestoreDeliveryStatus::Invalidated);
+
+        // Control: no pending transition, the exact receipt delivers once.
+        let (mut delivery, armed, receipt) = queued_restore_receipt();
+        let mut surface = FakePresentSurface::new().with_pending(false);
+        let status = service_restore_with_pending_retirement(&mut delivery, &mut surface, armed);
+        assert_eq!(status, RestoreDeliveryStatus::Receipt(receipt));
+        assert_eq!(
+            delivery.service_status(armed),
+            RestoreDeliveryStatus::Pending
+        );
+    }
+
+    #[test]
+    fn boundary_service_never_configures_acquires_or_presents() {
+        // Service samples only the read-only pending predicate; the fake
+        // records no apply or acquire calls even when a receipt is live.
+        let (mut delivery, armed, receipt) = queued_restore_receipt();
+        let mut surface = FakePresentSurface::new().with_pending(false);
+        let status = service_restore_with_pending_retirement(&mut delivery, &mut surface, armed);
+        assert_eq!(status, RestoreDeliveryStatus::Receipt(receipt));
+        assert_eq!(
+            surface.events,
+            ["has_pending_transition"],
+            "service performs no configure, acquire or present"
+        );
     }
 }

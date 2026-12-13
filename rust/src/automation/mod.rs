@@ -96,6 +96,8 @@ pub mod script;
 pub mod setup;
 pub mod ship_element;
 pub mod ship_resources;
+#[cfg(feature = "debug-process")]
+mod ship_spin_trace;
 pub mod star_flight;
 pub mod story_actions;
 pub mod suite;

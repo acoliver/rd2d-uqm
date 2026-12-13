@@ -3,6 +3,17 @@
 use super::*;
 
 impl AutomationObserver {
+    #[cfg(feature = "debug-process")]
+    pub(crate) fn trace_ship_spin(&self, checkpoint: super::super::trace::ShipSpinCheckpoint) {
+        if !self.native_diagnostics() || self.in_transaction() {
+            return;
+        }
+        let inner = self.inner.lock();
+        if self.terminal_class().is_none() {
+            self.write_event(&inner, Event::NativeShipSpin(checkpoint));
+        }
+    }
+
     pub(super) fn write_trace(&self, inner: &CoordInner, event: Event<'_>) {
         self.write_action_phase(inner);
         self.write_event(inner, event);

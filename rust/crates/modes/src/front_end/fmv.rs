@@ -1,11 +1,10 @@
 //! Splash, introduction, victory and ship-spin presentations, ported from uqm/fmv.c.
 
-use super::intro::show_presentation;
+use super::intro::{show_presentation, show_ship_spin};
 use crate::ui::util::wait_for_any_button;
-use std::ffi::CString;
 use uqm_engine::battle::Cx;
 use uqm_engine::graphics::{context::ContextLease, drawable::LoadedDrawable, geometry::Point};
-use uqm_engine::observe::Io;
+use uqm_engine::observe::{CheckpointView, Io, ShipSpinInvocation};
 use uqm_engine::sound::music;
 use uqm_engine::sound::music::MusicRequest;
 use uqm_engine::sound::resource_types::LoadedMusic;
@@ -17,7 +16,16 @@ fn fade(cx: &mut Cx<'_>, context: &ContextLease, kind: u32, interval: u32) {
     cx.kernel.input_runtime().sleep_until(cx, deadline);
 }
 
-pub fn do_ship_spin(cx: &mut Cx<'_>, io: &mut Io<'_>, index: u16, music: Option<&LoadedMusic>) {
+pub fn do_ship_spin(
+    cx: &mut Cx<'_>,
+    io: &mut Io<'_>,
+    invocation: ShipSpinInvocation,
+    music: Option<&LoadedMusic>,
+) {
+    const ARILOU: u16 = 1;
+    let index = invocation.ship_index;
+    io.observer
+        .checkpoint(&CheckpointView::ShipSpinStarted(invocation));
     let context = ContextLease::require(&cx.kernel.renderer, cx.kernel.screen_context);
     let (width, height) = context.screen_dimensions();
     let screen = uqm_engine::graphics::geometry::Rect {
@@ -27,19 +35,27 @@ pub fn do_ship_spin(cx: &mut Cx<'_>, io: &mut Io<'_>, index: u16, music: Option<
             height: height as i16,
         },
     };
-    context.save_screen_region(screen);
+    let restore = (index == ARILOU && io.observer.capture_ship_spin_restore(invocation))
+        .then(|| context.renderer().begin_ship_spin_restore(invocation));
+    if let Some(key) = restore {
+        context.save_screen_region_for(screen, key);
+    } else {
+        context.save_screen_region(screen);
+    }
     if music.is_some() {
         music::stop_requested_music();
     }
     uqm_engine::battle::hyperspace::free_hyper_data(cx.kernel);
-    let name = CString::new(format!("slides.spins.{index:02}"))
-        .unwrap_or_else(|error| panic!("ship spin resource contains NUL: {error}"));
-    show_presentation(cx, io, &name);
+    let outcome = show_ship_spin(cx, io, invocation);
     fade(cx, &context, 252, ONE_SECOND / 4);
     context.finish_color_transforms();
     let clip = context.clip_rect();
     context.clear_clip();
-    context.restore_screen_region(screen);
+    if let Some(key) = restore {
+        context.restore_screen_region_for(screen, key);
+    } else {
+        context.restore_screen_region(screen);
+    }
     context.set_clip(clip);
     if let Some(music) = music {
         music::remember_music(
@@ -51,6 +67,20 @@ pub fn do_ship_spin(cx: &mut Cx<'_>, io: &mut Io<'_>, index: u16, music: Option<
     }
     fade(cx, &context, 253, ONE_SECOND / 4);
     context.finish_color_transforms();
+    if let Some(key) = restore {
+        if outcome.is_completed() {
+            // Leave publication to the ordinary outer input callback completion.
+            context.renderer().finish_restore_invocation(key);
+        } else {
+            context.renderer().retire_restore_invocation(key);
+        }
+    }
+    if outcome.is_completed() {
+        io.observer.ship_spin_frame(
+            &CheckpointView::ShipSpinPickerRestored(invocation),
+            &cx.kernel.renderer,
+        );
+    }
 }
 
 pub fn splash_screen(cx: &mut Cx<'_>, io: &mut Io<'_>, process: impl FnOnce(&mut Cx<'_>, u32)) {
@@ -86,3 +116,7 @@ pub fn victory(cx: &mut Cx<'_>, io: &mut Io<'_>) {
     show_presentation(cx, io, c"slides.ending");
     context.fade_screen(252, 0);
 }
+
+#[cfg(test)]
+#[path = "ship_spin_tests.rs"]
+mod tests;

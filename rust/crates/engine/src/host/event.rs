@@ -1,5 +1,20 @@
 //! What the window system reports to the engine, in the engine's terms.
 
+/// Window-scoped notifications that can invalidate a presentation surface.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WindowSurfaceChangeReason {
+    Resized,
+    SizeChanged,
+    DisplayChanged,
+}
+
+/// A surface change reported for a specific window, not a physical display.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct WindowSurfaceChange {
+    pub window_id: u32,
+    pub reason: WindowSurfaceChangeReason,
+}
+
 /// One event from the platform's queue.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum HostEvent {
@@ -46,5 +61,6 @@ pub enum HostEvent {
     Window {
         detail: String,
         exposed: bool,
+        surface_change: Option<WindowSurfaceChange>,
     },
 }

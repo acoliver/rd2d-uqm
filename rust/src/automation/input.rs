@@ -257,6 +257,8 @@ pub fn input_trace_record(
         checkpoint: None,
         failure: None,
         native_battle: None,
+        #[cfg(feature = "debug-process")]
+        ship_spin: None,
     }
 }
 
@@ -299,6 +301,8 @@ pub fn semantic_trace_record(
         checkpoint: None,
         failure: None,
         native_battle: None,
+        #[cfg(feature = "debug-process")]
+        ship_spin: None,
     }
 }
 
