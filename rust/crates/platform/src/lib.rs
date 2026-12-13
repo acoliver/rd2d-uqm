@@ -14,6 +14,7 @@ pub mod net;
 pub mod os;
 #[cfg(target_os = "macos")]
 pub mod qos;
+mod rd2d;
 pub mod rodio_device;
 pub mod sdl;
 pub mod system;
