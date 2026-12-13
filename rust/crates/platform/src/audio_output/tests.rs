@@ -13,9 +13,35 @@ fn a_panicking_mixer_leaves_silence_and_a_working_one_fills_the_buffer() {
 
 #[test]
 fn the_pump_starts_and_stops_with_or_without_a_device() {
-    if let Some(output) = start(Box::new(|output: &mut [f32]| output.fill(0.0))) {
+    let fill: FillAudio = Box::new(|output: &mut [f32]| output.fill(0.0));
+    if let Some(output) = start(AudioMode::Device, fill) {
         output.stop().unwrap();
     }
+}
+
+#[test]
+fn the_silent_selection_never_asks_the_system_for_a_device() {
+    let asked = Arc::new(AtomicBool::new(false));
+    let probe = asked.clone();
+    let owner = Arc::new(());
+    let retained = Arc::downgrade(&owner);
+    let fill: FillAudio = Box::new(move |output| {
+        let _ = &owner;
+        output.fill(0.0);
+    });
+    let output = start_selected::<()>(AudioMode::Silent, fill, move |_, _, _| {
+        probe.store(true, Ordering::Release);
+        Ok(())
+    });
+    assert!(output.is_none());
+    assert!(!asked.load(Ordering::Acquire), "no device was opened");
+    assert!(
+        retained.upgrade().is_none(),
+        "the mixer callback is released"
+    );
+    // The same selection function still opens a device when one is asked for.
+    let opened = start_selected(AudioMode::Device, Box::new(|_| {}), |_, _, _| Ok(()));
+    opened.unwrap().stop().unwrap();
 }
 
 #[test]

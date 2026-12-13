@@ -22,7 +22,13 @@ pub mod system;
 /// Build and install the process platform: the replay clock and audio for a
 /// replay, the OS clock and rodio otherwise.
 pub fn install(replay: bool) {
-    uqm_engine::host::install_platform(host::new(replay));
+    install_with(replay, uqm_engine::host::AudioMode::Device);
+}
+
+/// As `install`, with the audio selection made explicitly: `Silent` opens no
+/// sound device of either kind.
+pub fn install_with(replay: bool, audio: uqm_engine::host::AudioMode) {
+    uqm_engine::host::install_platform(host::new_with(replay, audio));
 }
 
 /// Keep upstream's per-user location; packaged content never changes this path.

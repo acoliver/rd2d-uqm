@@ -33,6 +33,8 @@ use worldrunner_render_post::{FrameConfig, Readback};
 mod gpu_compose;
 mod gpu_sprites;
 pub mod host;
+mod input;
+mod joystick;
 use gpu_compose::GpuCompose;
 use gpu_sprites::GpuSprites;
 

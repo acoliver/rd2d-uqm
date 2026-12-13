@@ -52,6 +52,9 @@ pub fn init_audio(
         platform,
     };
     log::info!("initAudio: Using Rust mixer backend");
+    if platform.audio_mode() == crate::host::AudioMode::Silent {
+        log::info!("initAudio: silent selection, no output device is opened");
+    }
     if !start_mixer() {
         return Err(super::types::AudioError::NotInitialized);
     }

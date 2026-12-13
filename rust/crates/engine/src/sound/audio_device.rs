@@ -5,7 +5,7 @@
 use std::sync::mpsc::{self, Sender};
 use std::sync::{Arc, Mutex};
 
-use crate::host::clock::{Clock, ReplayClock};
+use crate::host::clock::Clock;
 use crate::host::AudioPort;
 use crate::logging::diagnostic;
 
@@ -99,14 +99,15 @@ pub fn is_playing(handle: u32) -> bool {
     send(AudioCommand::IsPlaying(handle, tx)) && rx.recv().unwrap_or(false)
 }
 
-/// Replay stand-in: clips are bookkeeping on the replay clock, no device is opened.
+/// Clips are bookkeeping on a clock and no device is opened: the replay
+/// stand-in on the replay clock, the silent selection on the real one.
 pub struct ReplayAudioPort {
-    clock: Arc<ReplayClock>,
+    clock: Arc<dyn Clock>,
     sounds: Mutex<super::replay_audio::ReplayAudio>,
 }
 
 impl ReplayAudioPort {
-    pub fn new(clock: Arc<ReplayClock>) -> Self {
+    pub fn new(clock: Arc<dyn Clock>) -> Self {
         Self {
             clock,
             sounds: Mutex::default(),

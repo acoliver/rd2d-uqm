@@ -7,9 +7,12 @@ use std::thread::JoinHandle;
 
 use rodio::{OutputStream, Sink};
 
-use uqm_engine::host::AudioPort;
+use std::sync::Arc;
+
+use uqm_engine::host::clock::RealClock;
+use uqm_engine::host::{AudioMode, AudioPort};
 use uqm_engine::logging::diagnostic;
-use uqm_engine::sound::audio_device::{AudioCommand, PcmClip};
+use uqm_engine::sound::audio_device::{AudioCommand, PcmClip, ReplayAudioPort};
 
 pub struct RodioDevice {
     sender: Mutex<Option<Sender<AudioCommand>>>,
@@ -21,6 +24,33 @@ pub static RODIO: RodioDevice = RodioDevice {
     sender: Mutex::new(None),
     thread: Mutex::new(None),
 };
+
+/// The clip port the process selected: the OS device, or clip bookkeeping on
+/// the real clock that opens nothing.
+pub struct ClipPort {
+    mode: AudioMode,
+    silent: ReplayAudioPort,
+}
+
+impl ClipPort {
+    pub fn new(mode: AudioMode) -> Self {
+        Self {
+            mode,
+            silent: ReplayAudioPort::new(Arc::new(RealClock)),
+        }
+    }
+
+    pub fn mode(&self) -> AudioMode {
+        self.mode
+    }
+
+    pub fn port(&self) -> &dyn AudioPort {
+        match self.mode {
+            AudioMode::Device => &RODIO,
+            AudioMode::Silent => &self.silent,
+        }
+    }
+}
 
 fn locked<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     mutex
@@ -178,6 +208,38 @@ mod tests {
             "nothing runs after shutdown"
         );
     }
+    #[test]
+    fn the_silent_selection_plays_clips_on_the_clock_without_starting_the_device() {
+        let clips = ClipPort::new(AudioMode::Silent);
+        let port = clips.port();
+        assert!(port.start());
+        let (reply, handle) = mpsc::channel();
+        let clip = PcmClip::from_bytes(&[0; 32000], 8000, 1, 16, false)
+            .unwrap_or_else(|| panic!("two second clip"));
+        assert!(port.send(AudioCommand::Play(clip, reply)));
+        let handle = handle
+            .recv()
+            .unwrap_or_else(|error| panic!("play reply: {error}"));
+        assert_ne!(handle, 0, "a silent run still tracks the clip");
+        let (reply, playing) = mpsc::channel();
+        assert!(port.send(AudioCommand::IsPlaying(handle, reply)));
+        assert!(
+            playing.recv().unwrap_or(false),
+            "the clip is playing for its length"
+        );
+        assert!(port.send(AudioCommand::Stop(handle)));
+        let (reply, playing) = mpsc::channel();
+        assert!(port.send(AudioCommand::IsPlaying(handle, reply)));
+        assert!(!playing.recv().unwrap_or(true));
+        port.shutdown().unwrap();
+        assert!(
+            locked(&RODIO.sender).is_none(),
+            "the OS device never started"
+        );
+        assert!(locked(&RODIO.thread).is_none());
+        assert_eq!(ClipPort::new(AudioMode::Device).mode(), AudioMode::Device);
+    }
+
     #[test]
     fn a_panicked_audio_worker_is_reported_and_can_be_restarted() {
         let device = RodioDevice {

@@ -3,7 +3,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{mpsc, Arc};
 use std::time::{Duration, Instant};
 
-use uqm_engine::host::{AudioOutput, FillAudio};
+use uqm_engine::host::{AudioMode, AudioOutput, FillAudio};
 
 #[derive(Default)]
 struct CallbackStats {
@@ -50,10 +50,24 @@ impl AudioOutput for CpalOutput {
     }
 }
 
+/// The selected mixer output. Silent opens no device and starts no worker.
 /// Failed acquisition returns no output owner. It cannot leave an idle worker
 /// pretending to own a working device.
-pub fn start(fill: FillAudio) -> Option<Box<dyn AudioOutput>> {
-    start_with(fill, open)
+pub fn start(mode: AudioMode, fill: FillAudio) -> Option<Box<dyn AudioOutput>> {
+    start_selected(mode, fill, open)
+}
+
+fn start_selected<R: 'static>(
+    mode: AudioMode,
+    fill: FillAudio,
+    open: impl FnOnce(FillAudio, Arc<AtomicBool>, Arc<CallbackStats>) -> Result<R, String>
+        + Send
+        + 'static,
+) -> Option<Box<dyn AudioOutput>> {
+    match mode {
+        AudioMode::Device => start_with(fill, open),
+        AudioMode::Silent => None,
+    }
 }
 
 fn start_with<R: 'static>(

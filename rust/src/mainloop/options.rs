@@ -109,6 +109,18 @@ pub struct ParsedOptions {
     pub replay_summary: Option<String>,
 }
 
+impl ParsedOptions {
+    /// The audio selection the platform is built with: `--sound=none` (or the
+    /// `audiodriver` setting) opens no sound device of any kind.
+    pub fn audio_mode(&self) -> uqm_engine::host::AudioMode {
+        if self.sound_driver == AUDIO_DRIVER_NOSOUND {
+            uqm_engine::host::AudioMode::Silent
+        } else {
+            uqm_engine::host::AudioMode::Device
+        }
+    }
+}
+
 impl Default for ParsedOptions {
     fn default() -> Self {
         Self {
@@ -978,6 +990,26 @@ mod tests {
     fn test_sound_driver() {
         let opts = parse(&["uqm", "--sound", "none"]);
         assert_eq!(opts.sound_driver, AUDIO_DRIVER_NOSOUND);
+    }
+
+    #[test]
+    fn sound_none_selects_the_silent_platform_and_the_default_a_device() {
+        use uqm_engine::host::AudioMode;
+        for args in [
+            &["uqm", "--sound", "none"][..],
+            &["uqm", "--sound=nosound"][..],
+        ] {
+            assert_eq!(parse(args).audio_mode(), AudioMode::Silent, "{args:?}");
+        }
+        assert_eq!(parse(&["uqm"]).audio_mode(), AudioMode::Device);
+        assert_eq!(
+            parse(&["uqm", "--sound", "mixsdl"]).audio_mode(),
+            AudioMode::Device
+        );
+        // The SDL environment variable no longer selects anything.
+        std::env::set_var("SDL_AUDIODRIVER", "dummy");
+        assert_eq!(parse(&["uqm"]).audio_mode(), AudioMode::Device);
+        std::env::remove_var("SDL_AUDIODRIVER");
     }
 
     #[test]

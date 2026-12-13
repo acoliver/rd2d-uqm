@@ -36,6 +36,7 @@ worldrunner-render-gpu = { path = "../../../vendor/real-disunity-57e96002/crates
 worldrunner-render-post = { path = "../../../vendor/real-disunity-57e96002/crates/render-post", version = "0.1.0" }
 # Pinned to the vendor snapshot's winit (scene-viewer Cargo.toml: winit = 0.30.13).
 winit = "=0.30.13"
+gilrs = "0.11.2"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = "=0.6.5"
