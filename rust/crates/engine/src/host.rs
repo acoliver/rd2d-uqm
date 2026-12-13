@@ -45,7 +45,7 @@ pub use event::{HostEvent, WindowSurfaceChange, WindowSurfaceChangeReason};
 pub use platform::install_test;
 pub use platform::{
     advance_to, async_wait_ms, dispatch, install_platform, is_replay, now_ms, now_ticks, platform,
-    process_async, steps, AudioOutput, AudioPort, FillAudio, Platform,
+    process_async, steps, AudioMode, AudioOutput, AudioPort, FillAudio, Platform,
 };
 pub use restore_delivery::{
     RestoreArmed, RestoreDelivery, RestoreDeliveryKey, RestoreDeliveryStatus, RestoreReceipt,

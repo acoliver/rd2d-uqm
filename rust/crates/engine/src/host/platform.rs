@@ -30,9 +30,22 @@ pub trait AudioPort: Send + Sync {
     fn shutdown(&self) -> Result<(), String>;
 }
 
+/// Whether the process plays through an output device. Silent opens no
+/// device on either audio port; clips and streams keep their own bookkeeping.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum AudioMode {
+    #[default]
+    Device,
+    Silent,
+}
+
 pub trait Platform: Send + Sync {
     fn clock(&self) -> &dyn Clock;
     fn audio(&self) -> &dyn AudioPort;
+    /// The audio selection made when this platform was built.
+    fn audio_mode(&self) -> AudioMode {
+        AudioMode::Device
+    }
     /// The game's callback queue and alarms.
     fn dispatch(&self) -> &Dispatch;
     /// Everything the window system has queued since the last poll.

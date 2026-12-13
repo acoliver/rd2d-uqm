@@ -3,13 +3,13 @@
 
 use std::sync::Arc;
 
-use super::rodio_device::RODIO;
+use super::rodio_device::ClipPort;
 use super::system::{OsDisk, OsSystem};
 use crate::sdl::{input, SdlDisplay};
 use uqm_engine::callback::Dispatch;
 use uqm_engine::host::clock::{Clock, RealClock, ReplayClock};
 use uqm_engine::host::{
-    AudioOutput, AudioPort, Display, Files, FillAudio, HostEvent, Net, Platform, System,
+    AudioMode, AudioOutput, AudioPort, Display, Files, FillAudio, HostEvent, Net, Platform, System,
 };
 use uqm_engine::sound::audio_device::ReplayAudioPort;
 
@@ -32,6 +32,7 @@ fn open_display(
 
 struct OsPlatform {
     clock: RealClock,
+    clips: ClipPort,
     dispatch: Dispatch,
     system: OsSystem,
 }
@@ -41,7 +42,10 @@ impl Platform for OsPlatform {
         &self.clock
     }
     fn audio(&self) -> &dyn AudioPort {
-        &RODIO
+        self.clips.port()
+    }
+    fn audio_mode(&self) -> AudioMode {
+        self.clips.mode()
     }
     fn dispatch(&self) -> &Dispatch {
         &self.dispatch
@@ -53,7 +57,7 @@ impl Platform for OsPlatform {
         input::set_text_input(on);
     }
     fn audio_output(&self, fill: FillAudio) -> Option<Box<dyn AudioOutput>> {
-        super::audio_output::start(fill)
+        super::audio_output::start(self.clips.mode(), fill)
     }
     fn joysticks(&self) -> Result<Box<dyn uqm_engine::host::Joysticks>, String> {
         crate::sdl::joystick::start()
@@ -95,6 +99,9 @@ impl Platform for ReplayPlatform {
     fn dispatch(&self) -> &Dispatch {
         &self.dispatch
     }
+    fn audio_mode(&self) -> AudioMode {
+        AudioMode::Silent
+    }
     /// A replay has no window system: its input is the script's.
     fn poll_input(&self) -> Vec<HostEvent> {
         Vec::new()
@@ -125,8 +132,14 @@ impl Platform for ReplayPlatform {
 }
 
 /// Build the process platform: the replay clock and audio for a replay, the
-/// OS clock and rodio otherwise.
+/// OS clock and the sound device otherwise.
 pub fn new(replay: bool) -> Box<dyn Platform> {
+    new_with(replay, AudioMode::Device)
+}
+
+/// Build the process platform with an explicit audio selection. A replay is
+/// always silent; a live run with `AudioMode::Silent` opens no sound device.
+pub fn new_with(replay: bool, audio: AudioMode) -> Box<dyn Platform> {
     if replay {
         let clock = Arc::new(ReplayClock::default());
         Box::new(ReplayPlatform {
@@ -138,6 +151,7 @@ pub fn new(replay: bool) -> Box<dyn Platform> {
     } else {
         Box::new(OsPlatform {
             clock: RealClock,
+            clips: ClipPort::new(audio),
             dispatch: Dispatch::new(),
             system: OsSystem::new(),
         })

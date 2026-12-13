@@ -51,7 +51,7 @@ fn run() -> i32 {
         eprintln!("Logging setup failed: {error}");
         return 1;
     }
-    uqm_platform::install(parsed.replay.is_some());
+    uqm_platform::install_with(parsed.replay.is_some(), parsed.audio_mode());
     let status = launch(&args, &parsed);
     if let Err(error) = logging::finish() {
         eprintln!("Log finalization failed: {error}");
