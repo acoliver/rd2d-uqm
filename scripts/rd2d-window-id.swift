@@ -2,12 +2,12 @@
 import CoreGraphics
 import Foundation
 
-// Resolve exactly one on-screen layer-0 window for a PID and optional expected
-// client geometry. The proof harness passes the expected size so an extra
-// same-PID window cannot be mistaken for the proof window: discovery succeeds
-// only when the unique layer-0 candidate matches the expected identity.
-guard CommandLine.arguments.count >= 2, CommandLine.arguments.count <= 4 else {
-    FileHandle.standardError.write("usage: rd2d-window-id <pid> [expected-width expected-height]\n".data(using: .utf8)!)
+// Resolve exactly one on-screen layer-0 window for a PID and its expected
+// client geometry. The geometry is required so an extra same-PID window cannot
+// be mistaken for the proof window: discovery succeeds only when the unique
+// layer-0 candidate matches the expected size.
+guard CommandLine.arguments.count == 4 else {
+    FileHandle.standardError.write("usage: rd2d-window-id <pid> <expected-width> <expected-height>\n".data(using: .utf8)!)
     exit(2)
 }
 guard let pid = Int(CommandLine.arguments[1]) else {
