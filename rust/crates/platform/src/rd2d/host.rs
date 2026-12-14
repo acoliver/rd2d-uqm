@@ -12,6 +12,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use winit::event_loop::EventLoop;
 
+use super::input::InputAdapter;
+use super::joystick::JoystickHost;
 use super::WinitWindow;
 
 /// The platform window-token counter. Tokens are opaque engine identities,
@@ -68,32 +70,66 @@ pub fn with_event_loop<T>(
 }
 
 /// Pump pending window-system events without blocking, translating them
-/// into the engine's `HostEvent` stream. Called at the existing poll
-/// boundaries; a nonblocking timeout keeps the game loop responsive.
-///
-/// This is the temporary keyboard/close translation. Chunk 2's `InputAdapter`
-/// replaces it; until then it covers the keys the menu and utility paths read
-/// plus window close, resize and surface changes.
+/// into the engine's `HostEvent` stream: window close, resize and surface
+/// changes are translated here; keyboard, text and mouse go through the
+/// shared `InputAdapter`; joystick events come from the shared `JoystickHost`.
+/// Called at the existing poll boundaries; a nonblocking timeout keeps the
+/// game loop responsive.
 pub(crate) fn pump_app_events() -> Vec<uqm_engine::host::HostEvent> {
     use winit::platform::pump_events::EventLoopExtPumpEvents;
-    let mut handler = PumpHandler::default();
-    let _ = with_event_loop(|loop_| {
-        loop_.pump_app_events(Some(std::time::Duration::ZERO), &mut handler);
-        Ok(())
+    let result: Result<Vec<uqm_engine::host::HostEvent>, String> = PUMP.with(|slot| {
+        let mut borrow = slot.borrow_mut();
+        if borrow.is_none() {
+            *borrow = Some(PumpHandler::new());
+        }
+        let handler = borrow
+            .as_mut()
+            .ok_or("pump handler unavailable")
+            .map_err(String::from)?;
+        with_event_loop(|loop_| {
+            loop_.pump_app_events(Some(std::time::Duration::ZERO), handler);
+            Ok(())
+        })?;
+        Ok(borrow.as_mut().ok_or("pump handler unavailable")?.drain())
     });
-    handler.drain()
+    result.unwrap_or_default()
 }
 
 /// The winit application handler that collects translated window events.
-#[derive(Default)]
+/// One instance lives per thread for the process lifetime, so the input
+/// adapter's held-key, text-mode and modifier state persists across pumps.
 struct PumpHandler {
     events: Vec<uqm_engine::host::HostEvent>,
+    adapter: InputAdapter,
+    joysticks: JoystickHost,
 }
 
 impl PumpHandler {
+    fn new() -> Self {
+        let joysticks = match JoystickHost::gilrs() {
+            Ok(host) => host,
+            // gilrs failed to start for a reason other than "no backend";
+            // the game still runs, without joysticks.
+            Err(error) => {
+                eprintln!("RD2D_JOYSTICK: unavailable: {error}");
+                JoystickHost::gilrs_disabled()
+            }
+        };
+        Self {
+            events: Vec::new(),
+            adapter: InputAdapter::new(),
+            joysticks,
+        }
+    }
+
     fn drain(&mut self) -> Vec<uqm_engine::host::HostEvent> {
         std::mem::take(&mut self.events)
     }
+}
+
+thread_local! {
+    /// The process pump handler, created on the game thread on first use.
+    static PUMP: RefCell<Option<PumpHandler>> = const { RefCell::new(None) };
 }
 
 impl winit::application::ApplicationHandler for PumpHandler {
@@ -120,53 +156,39 @@ impl winit::application::ApplicationHandler for PumpHandler {
                     }),
                 });
             }
-            winit::event::WindowEvent::KeyboardInput {
-                event: key,
-                is_synthetic: false,
-                ..
-            } => {
-                let down = matches!(key.state, winit::event::ElementState::Pressed);
-                let repeat = key.repeat;
-                let key = translate_key(&key);
-                if down {
-                    self.events.push(HostEvent::KeyDown {
-                        key,
-                        numlock: false,
-                        repeat,
-                    });
-                } else {
-                    self.events.push(HostEvent::KeyUp {
-                        key,
-                        numlock: false,
-                    });
-                }
+            ref other => {
+                self.adapter.on_window_event(other, &mut self.events);
+                self.joysticks.poll(&mut self.events);
             }
-            _ => {}
         }
     }
 }
 
-/// Translate a winit key event into the engine's SDL2 keycode space.
-/// Temporary until chunk 2's InputAdapter lands.
-fn translate_key(key: &winit::event::KeyEvent) -> i32 {
-    use winit::keyboard::{Key, NamedKey};
-    match &key.logical_key {
-        Key::Character(text) => {
-            let lower = text.to_lowercase();
-            let mut chars = lower.chars();
-            chars.next().unwrap_or(' ') as i32
-        }
-        Key::Named(named) => match named {
-            NamedKey::Escape => 27,
-            NamedKey::Enter => 13,
-            NamedKey::Tab => 9,
-            NamedKey::Backspace => 8,
-            NamedKey::Space => 32,
-            NamedKey::Delete => 127,
-            _ => 0,
-        },
-        _ => 0,
-    }
+/// Mirror of `Platform::set_text_input` into the live adapter and its window.
+pub(crate) fn set_text_input(on: bool) {
+    PUMP.with(|slot| {
+        let mut pump = slot.borrow_mut();
+        let Some(handler) = pump.as_mut() else { return };
+        CURRENT_WINDOW.with(|window| {
+            let windows = window.borrow();
+            let Some(window) = windows.as_ref() else {
+                return;
+            };
+            handler.adapter.set_text_input(window, on);
+        });
+    });
+}
+
+thread_local! {
+    /// The live RD window, set on open so text input can reach the IME.
+    /// winit windows are `!Send`, so this stays on the game thread.
+    static CURRENT_WINDOW: RefCell<Option<std::sync::Arc<WinitWindow>>> =
+        const { RefCell::new(None) };
+}
+
+/// Record the live RD window for text input mirroring.
+pub(crate) fn set_current_window(window: std::sync::Arc<WinitWindow>) {
+    CURRENT_WINDOW.with(|slot| *slot.borrow_mut() = Some(window));
 }
 
 #[cfg(all(feature = "debug-process", target_os = "macos"))]

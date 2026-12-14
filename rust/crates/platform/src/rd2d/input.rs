@@ -5,9 +5,6 @@
 //! against main-row digits, left against right modifiers) come from the
 //! physical key; layout-sensitive names come from the key without modifiers.
 
-// The window host calls this adapter once it owns the winit event loop.
-#![allow(dead_code)]
-
 use uqm_engine::host::HostEvent;
 use uqm_engine::input_port::keynames::sdl2_keys as sdl;
 use winit::event::{ElementState, Ime, KeyEvent, MouseButton, WindowEvent};

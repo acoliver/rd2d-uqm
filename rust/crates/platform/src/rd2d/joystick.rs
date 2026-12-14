@@ -7,9 +7,6 @@
 //! instance id is new on every plug, distinct from its arrival index and from
 //! the engine's persisted slot; events for an instance that is gone are dropped.
 
-// The window host owns this registry once it polls devices with the window.
-#![allow(dead_code)]
-
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use uqm_engine::host::{HostEvent, JoystickDevice, JoystickInfo, Joysticks};
@@ -230,6 +227,12 @@ impl JoystickHost {
         Ok(Self::new(Box::new(GilrsSource::new()?)))
     }
 
+    /// A host with no source: for a machine whose joystick backend failed
+    /// to start. It reports no devices and never produces events.
+    pub(crate) fn gilrs_disabled() -> Self {
+        Self::new(Box::new(DisabledSource))
+    }
+
     fn registry(&self) -> MutexGuard<'_, Registry> {
         self.registry
             .lock()
@@ -242,6 +245,13 @@ impl JoystickHost {
         registry.pump();
         out.append(&mut registry.pending);
     }
+}
+
+/// The engine's joystick port: a fresh gilrs registry. `JoystickHost` clones
+/// are cheap and share one registry, so this reports the same devices the
+/// window pump polls when both exist.
+pub(crate) fn joysticks() -> Result<Box<dyn Joysticks>, String> {
+    Ok(Box::new(JoystickHost::gilrs()?))
 }
 
 struct Registration {
@@ -361,6 +371,16 @@ fn layout_of(
         axes,
         hats,
         buttons,
+    }
+}
+
+/// A source that never reports a device: the joystick backend failed to
+/// start, and the game runs without joysticks rather than erroring out.
+struct DisabledSource;
+
+impl RawSource for DisabledSource {
+    fn next_event(&mut self) -> Option<RawEvent> {
+        None
     }
 }
 

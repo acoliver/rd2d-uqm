@@ -2,14 +2,14 @@
 //! platform-owned winit window through the local engine snapshot under
 //! `vendor/real-disunity-57e96002` (base 57e96002 plus a local patch).
 //!
-//! The winit window stays on the game thread, so `sdl/input.rs::poll` and
-//! window events work unchanged. The wgpu surface is created from the
-//! window's raw handle. Each present composes the ordered layers into one
-//! logical `{SCREEN_WIDTH}x{SCREEN_HEIGHT}` RGBA buffer on the CPU (the same
-//! order as the stock display, but no filters and no scanlines), uploads it
-//! as a persistent bottom-first RGBA8 texture and uses the engine's checked
-//! nearest-copy draw (`CopyOutput`/`CopySource`) to scale it into each
-//! acquired drawable.
+//! The winit window stays on the game thread; `rd2d::host` pumps its events
+//! through the `InputAdapter`. The wgpu surface is created from the window's
+//! raw handle. Each present composes the ordered layers into one logical
+//! `{SCREEN_WIDTH}x{SCREEN_HEIGHT}` RGBA buffer on the CPU (the same order as
+//! the stock display, but no filters and no scanlines), uploads it as a
+//! persistent bottom-first RGBA8 texture and uses the engine's checked
+//! nearest-copy draw (`CopyOutput`/`CopySource`) to scale it into a centered
+//! aspect-preserving viewport of each acquired drawable.
 //!
 //! RD is the only desktop presenter; a failed RD startup is a hard error and
 //! a failed present exits visibly, never a silent fallback.
@@ -33,8 +33,8 @@ use worldrunner_render_post::{FrameConfig, Readback};
 mod gpu_compose;
 mod gpu_sprites;
 pub mod host;
-mod input;
-mod joystick;
+pub(crate) mod input;
+pub(crate) mod joystick;
 use gpu_compose::GpuCompose;
 use gpu_sprites::GpuSprites;
 
@@ -117,6 +117,9 @@ pub use winit::window::Window as WinitWindow;
 /// The logical composition size: the M1 fixed-window RD path never presents
 /// at another size (no xBRZ, no scanlines).
 const LOGICAL: [u32; 2] = [SCREEN_WIDTH as u32, SCREEN_HEIGHT as u32];
+
+/// The game image's aspect ratio: width over height of the composed frame.
+const GAME_ASPECT: f64 = LOGICAL[0] as f64 / LOGICAL[1] as f64;
 
 /// The persistent frame texture format: RGBA8 linear, uploaded directly from
 /// the composed pixels without gamma conversion. The surface is BGRA8 and
@@ -394,6 +397,7 @@ impl RdDisplay {
                 .create_window(attributes)
                 .map_err(|e| format!("window creation failed: {e}"))?,
         );
+        crate::rd2d::host::set_current_window(window.clone());
         let surface_window = SurfaceWindow::capture(&window)?;
         let gpu_capture = std::env::var("UQM_RD2D_GPU_CAPTURE").as_deref() == Ok("1");
         let gpu_sprites_enabled = std::env::var("UQM_RD2D_GPU_SPRITES").as_deref() == Ok("1");
@@ -1062,6 +1066,8 @@ impl Gpu<'static> {
             }
         }
         {
+            let size = drawable.texture.size();
+            let (vx, vy, vw, vh) = aspect_viewport((size.width, size.height), GAME_ASPECT);
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("uqm rd2d copy"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -1080,6 +1086,10 @@ impl Gpu<'static> {
                 occlusion_query_set: None,
                 multiview_mask: None,
             });
+            pass.set_viewport(vx as f32, vy as f32, vw as f32, vh as f32, 0.0, 1.0);
+            // The scissor must name the viewport itself, not the origin
+            // corner: a rect at (0, 0) clips away the whole offset viewport.
+            pass.set_scissor_rect(vx, vy, vw, vh);
             source.record(&mut pass);
         }
         let commands = encoder.finish();
@@ -1090,6 +1100,32 @@ impl Gpu<'static> {
         mark(PresentStage::Present);
         Ok(tail_submitted)
     }
+}
+
+/// The destination viewport rectangle inside the acquired drawable that
+/// preserves the game's aspect ratio: the game image fills one dimension and
+/// is letterboxed or pillarboxed in the other, nearest-sampled by the copy
+/// draw. Returns `(x, y, width, height)` in physical pixels of the drawable.
+///
+/// The drawable's coordinate origin is bottom-left (wgpu convention); the
+/// game frame is centered inside it.
+pub(crate) fn aspect_viewport(drawable: (u32, u32), game_aspect: f64) -> (u32, u32, u32, u32) {
+    let (dw, dh) = (drawable.0.max(1) as f64, drawable.1.max(1) as f64);
+    let drawable_aspect = dw / dh;
+    let (vw, vh) = if drawable_aspect > game_aspect {
+        // Drawable is wider than the game: pillarbox (bars left and right).
+        let vh = dh;
+        let vw = vh * game_aspect;
+        (vw, vh)
+    } else {
+        // Drawable is taller than the game: letterbox (bars top and bottom).
+        let vw = dw;
+        let vh = vw / game_aspect;
+        (vw, vh)
+    };
+    let vx = ((dw - vw) / 2.0).round() as u32;
+    let vy = ((dh - vh) / 2.0).round() as u32;
+    (vx, vy, vw.round() as u32, vh.round() as u32)
 }
 
 fn is_drawable_unavailable(outcome: &AcquiredFrame) -> bool {
@@ -1310,6 +1346,25 @@ mod tests {
         };
         delivery.sender().send(receipt).unwrap();
         (delivery, armed, receipt)
+    }
+
+    #[test]
+    fn the_viewport_preserves_aspect_with_letterbox_and_pillarbox() {
+        let game = 4.0 / 3.0;
+        // 4:3 drawable: the viewport fills it exactly.
+        assert_eq!(aspect_viewport((640, 480), game), (0, 0, 640, 480));
+        // 16:10 drawable (the chunk 1 fullscreen capture, 3456x2168): the
+        // game is pillarboxed, width limited by height.
+        let (vx, vy, vw, vh) = aspect_viewport((3456, 2168), game);
+        assert_eq!((vx, vy), (283, 0));
+        assert_eq!((vw, vh), (2891, 2168));
+        assert!((vw as f64 / vh as f64 - game).abs() < 0.01);
+        // A taller-than-4:3 drawable (a portrait window): the game is
+        // letterboxed, height limited by width.
+        let (vx, vy, vw, vh) = aspect_viewport((800, 1200), game);
+        assert_eq!((vx, vy), (0, 300));
+        assert_eq!((vw, vh), (800, 600));
+        assert!((vw as f64 / vh as f64 - game).abs() < 0.001);
     }
 
     #[test]

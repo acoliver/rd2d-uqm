@@ -91,7 +91,6 @@ audio_heart = [
     "uqm-platform/audio_heart",
 ]
 debug-process = ["uqm-engine/debug-process", "uqm-modes/debug-process", "uqm-platform/debug-process"]
-bundled-sdl = ["uqm-platform/bundled-sdl"]
 test-support = ["uqm-engine/test-support", "uqm-content/test-support", "uqm-modes/test-support"]
 
 [[bin]]

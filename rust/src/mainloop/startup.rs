@@ -219,7 +219,7 @@ fn start_media(
             parsed.resolution_height,
         )
         .map_err(|error| {
-            log::error!("{error}");
+            log::error!("video subsystem: {error}");
             1
         })?;
     services.display = true;

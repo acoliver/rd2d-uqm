@@ -7,7 +7,6 @@ fn launch(root: &Path, arguments: &[&str]) -> std::io::Result<Output> {
         .args(arguments)
         .current_dir(root)
         .env("HOME", root)
-        .env("SDL_VIDEODRIVER", "uqm-intentionally-unavailable")
         .env("RUST_LOG", "debug")
         .env_remove("UQM_CONFIG_DIR")
         .env_remove("UQM_SAVE_DIR")
@@ -77,6 +76,15 @@ fn failed_display_admission_reports_nonzero_and_keeps_one_log_destination() {
     let root = tempfile::tempdir().unwrap();
     std::fs::create_dir(root.path().join("content")).unwrap();
     std::fs::write(root.path().join("content/version"), b"0.8.0\n").unwrap();
+    // The RD presenter refuses a non-positive window size before it touches
+    // the window system, so the config's invalid resolution is the portable
+    // display-admission failure the test drives.
+    std::fs::create_dir(root.path().join("config")).unwrap();
+    std::fs::write(
+        root.path().join("config/uqm.cfg"),
+        b"reswidth = INT32:0\nresheight = INT32:0\n",
+    )
+    .unwrap();
     let output = launch(
         root.path(),
         &[

@@ -51,12 +51,14 @@ impl Platform for OsPlatform {
     fn poll_input(&self) -> Vec<HostEvent> {
         crate::rd2d::host::pump_app_events()
     }
-    fn set_text_input(&self, _on: bool) {}
+    fn set_text_input(&self, on: bool) {
+        crate::rd2d::host::set_text_input(on);
+    }
     fn audio_output(&self, fill: FillAudio) -> Option<Box<dyn AudioOutput>> {
         super::audio_output::start(self.clips.mode(), fill)
     }
     fn joysticks(&self) -> Result<Box<dyn uqm_engine::host::Joysticks>, String> {
-        crate::sdl::joystick::start()
+        crate::rd2d::joystick::joysticks()
     }
     fn system(&self) -> &dyn System {
         &self.system
