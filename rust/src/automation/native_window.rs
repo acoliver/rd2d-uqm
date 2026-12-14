@@ -1,7 +1,13 @@
 //! Strict native-window acceptance state shared by runtime collection and detached replay.
 
+mod identity;
 mod provenance;
 mod retained;
+
+pub(crate) use identity::{
+    expected_window_id, verify_claimed_window, verify_client_crop,
+};
+pub use identity::NativeOsWindow;
 
 use std::{
     collections::BTreeSet,
@@ -115,6 +121,11 @@ pub struct NativeWindowChildState {
     /// and nonzero on committed v3 publications.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub window_token: Option<u64>,
+    /// The OS window the game says it owns, in that OS's own id space. The
+    /// observer checks it against the window it finds for this PID; it is
+    /// never the token. Required on committed v3 publications.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub os_window: Option<NativeOsWindow>,
     pub committed_presentation: u64,
     pub shown: bool,
     pub requested_client_bounds: NativeWindowBounds,
@@ -125,22 +136,11 @@ pub struct NativeWindowChildState {
 }
 
 impl NativeWindowChildState {
+    /// The schema and the identity fields it allows, which is the whole
+    /// identity contract: legacy SDL-era shapes keep their SDL id, committed
+    /// v3 carries a token and an OS window instead.
     fn has_valid_schema(&self) -> bool {
-        match self.schema.as_str() {
-            NATIVE_WINDOW_STATE_SCHEMA => self.trace_prefix.is_none(),
-            COMMITTED_WINDOW_STATE_SCHEMA => self
-                .trace_prefix
-                .as_ref()
-                .is_some_and(|prefix| prefix.byte_length > 0 && is_lower_hex(&prefix.sha256, 64))
-                && self.window_token.is_none(),
-            COMMITTED_NATIVE_WINDOW_STATE_SCHEMA => self
-                .trace_prefix
-                .as_ref()
-                .is_some_and(|prefix| prefix.byte_length > 0 && is_lower_hex(&prefix.sha256, 64))
-                && self.window_token.is_some_and(|token| token != 0)
-                && self.sdl_window_id.is_none(),
-            _ => false,
-        }
+        identity::state_identity_is_valid(self)
     }
 }
 
@@ -1633,21 +1633,22 @@ pub(crate) fn record_native_window_presentation(
     let Some(config) = active_native_window_config() else {
         return Ok(());
     };
-    let Some((platform_window_id, (x, y, width, height))) =
+    let Some((token, platform_window_number, (x, y, width, height))) =
         renderer.native_window(committed_presentation == 1)
     else {
         return Err("graphics state is unavailable for native-window proof".to_string());
     };
+    let pid = std::process::id();
+    let os_window = identity::resolve_os_window(platform_window_number, pid, (x, y, width, height))?;
     let (trace_record_count, accepted_player_inputs, verified_battle_frames) =
         observer.native_window_semantic_snapshot();
     let state = NativeWindowChildState {
         schema: COMMITTED_NATIVE_WINDOW_STATE_SCHEMA.to_string(),
         nonce: config.nonce.clone(),
-        pid: std::process::id(),
+        pid,
         sdl_window_id: None,
-        // The SDL-era display hook returns the SDL window id here; the engine
-        // WindowToken arrives with the winit host (contract A/C merge).
-        window_token: u64::try_from(platform_window_id).ok(),
+        window_token: Some(token.0),
+        os_window: Some(os_window),
         committed_presentation,
         shown: true,
         requested_client_bounds: config.client_bounds,
@@ -1677,6 +1678,36 @@ pub(crate) fn record_native_window_presentation(
     Ok(())
 }
 
+/// The frame a native-window proof captures for a held presentation: the
+/// display's output-sized readback of the same committed generation, in place
+/// of the logical frame, so the reference has the size of the OS capture it is
+/// compared with. A display that has no output readback keeps its own frame
+/// (the exact comparison with the OS capture then fails on size). A readback
+/// that does not belong to the captured generation gets no frame, so the
+/// capture fails visibly instead of comparing against the wrong pixels.
+#[cfg(feature = "debug-process")]
+pub(crate) fn native_proof_reference_frame(
+    renderer: &uqm_engine::graphics::renderer::Renderer,
+    frame: Option<uqm_engine::graphics::presented_frame::PresentedFrame>,
+) -> Option<uqm_engine::graphics::presented_frame::PresentedFrame> {
+    if active_native_window_config().is_none() {
+        return frame;
+    }
+    let frame = frame?;
+    let Some(readback) = renderer.read_back_output() else {
+        return Some(frame);
+    };
+    match super::native_capture::held_reference_frame(&frame, readback) {
+        Ok(reference) => Some(reference),
+        Err(error) => {
+            uqm_engine::logging::diagnostic(&format!(
+                "NATIVE_PROOF: output readback rejected: {error}"
+            ));
+            None
+        }
+    }
+}
+
 #[cfg(feature = "debug-process")]
 pub(crate) fn publish_final_native_window_presentation(
     observer: &crate::automation::AutomationObserver,
@@ -1696,7 +1727,6 @@ pub fn publish_native_window_state(state: &NativeWindowChildState) -> Result<(),
     if !state.has_valid_schema()
         || state.nonce != config.nonce
         || state.pid != std::process::id()
-        || state.sdl_window_id.unwrap_or(0) == 0 && state.window_token.is_none()
         || state.requested_client_bounds != config.client_bounds
         || validate_bounds(state.client_bounds).is_err()
     {
@@ -1814,7 +1844,6 @@ fn validate_native_window_state_bytes(
     if !state.has_valid_schema()
         || state.nonce != expected_nonce
         || state.pid != expected_pid
-        || state.sdl_window_id.unwrap_or(0) == 0 && state.window_token.is_none()
         || state.requested_client_bounds != expected_bounds
         || validate_bounds(state.client_bounds).is_err()
     {
@@ -4202,6 +4231,7 @@ mod tests {
                 pid: receipt.binding.process.pid,
                 sdl_window_id: Some(17),
                 window_token: None,
+                os_window: None,
                 committed_presentation: 300,
                 shown: true,
                 requested_client_bounds: receipt.binding.client_bounds,
@@ -4287,6 +4317,7 @@ mod tests {
                         pid: receipt.binding.process.pid,
                         sdl_window_id: Some(17),
                         window_token: None,
+                        os_window: None,
                         committed_presentation: observation.committed_presentation,
                         shown: true,
                         requested_client_bounds: receipt.binding.client_bounds,
@@ -4568,6 +4599,7 @@ mod tests {
             state.schema = COMMITTED_NATIVE_WINDOW_STATE_SCHEMA.to_string();
             state.sdl_window_id = None;
             state.window_token = Some(17);
+            state.os_window = Some(NativeOsWindow::MacosWindowNumber(99));
             state.trace_prefix = Some(NativeTracePrefix {
                 byte_length: prefix_len as u64,
                 sha256: format!("{:x}", Sha256::digest(&trace[..prefix_len])),
@@ -5508,6 +5540,20 @@ mod tests {
     }
 
     #[test]
+    fn a_stale_frame_for_an_already_recorded_presentation_is_not_accepted_twice() {
+        let mut proof = NativeWindowProof::new(process(), bounds(), policy());
+        proof.observe_visible(observation(10)).unwrap();
+        for stale in [10, 9, 0] {
+            assert_eq!(
+                proof.observe_visible(observation(stale)),
+                Err(NativeWindowProofError::PresentationOrder),
+                "presentation {stale} repeated or went backwards"
+            );
+        }
+        proof.observe_visible(observation(11)).unwrap();
+    }
+
+    #[test]
     fn acknowledgement_requires_exact_nonce_and_presentation() {
         let root = tempfile::tempdir().unwrap();
         let path = root.path().join("native-window-ack.json");
@@ -5869,6 +5915,7 @@ mod tests {
             pid: std::process::id(),
             sdl_window_id: Some(17),
             window_token: None,
+            os_window: None,
             committed_presentation: 41,
             shown: true,
             requested_client_bounds: bounds,
@@ -6115,6 +6162,7 @@ mod tests {
                 pid: 42,
                 sdl_window_id: Some(7),
                 window_token: None,
+                os_window: None,
                 committed_presentation: 1,
                 shown: true,
                 requested_client_bounds: bounds,

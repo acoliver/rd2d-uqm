@@ -9,7 +9,7 @@ use uqm_engine::graphics::software_scalers::scale_screen;
 use uqm_engine::graphics::state::{
     GFXFLAGS_FULLSCREEN, GFXFLAGS_SCANLINES, SCREEN_HEIGHT, SCREEN_WIDTH,
 };
-use uqm_engine::host::{Display, Layer, PresentFrame};
+use uqm_engine::host::{Display, Layer, PresentFrame, WindowToken};
 use uqm_engine::logging::diagnostic;
 
 #[cfg(all(feature = "debug-process", target_os = "macos"))]
@@ -392,7 +392,7 @@ impl Display for SdlDisplay {
     }
 
     #[cfg(feature = "debug-process")]
-    fn native_window(&mut self, show: bool) -> (u32, (i32, i32, u32, u32)) {
+    fn native_window(&mut self, show: bool) -> (WindowToken, u32, (i32, i32, u32, u32)) {
         let window = self.canvas.window_mut();
         if show {
             window.show();
@@ -400,7 +400,10 @@ impl Display for SdlDisplay {
         }
         let (x, y) = window.position();
         let (width, height) = window.size();
-        (window.id(), (x, y, width, height))
+        // The SDL window id is this display's own token. SDL does not report
+        // the OS window number, so the evidence layer binds it by PID and
+        // geometry instead.
+        (WindowToken(u64::from(window.id())), 0, (x, y, width, height))
     }
 
     fn record(&mut self, sample: PresentationSample) {

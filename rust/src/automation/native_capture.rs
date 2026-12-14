@@ -118,6 +118,40 @@ pub(crate) fn validate_checkpoint_rgb(
     ))
 }
 
+/// The reference frame of a held presentation: the display's output-sized
+/// readback of the pass that produced `frame`.
+///
+/// The readback is a renderer-side reference, never an OS screenshot. It is
+/// bound to the committed generation of the captured frame, so a readback of
+/// an earlier or later pass cannot stand in for it, and its pixel count must
+/// match its stated size.
+///
+/// # Errors
+///
+/// A generation other than the frame's, or a readback whose size and byte
+/// length disagree.
+#[cfg(any(feature = "debug-process", test))]
+pub(crate) fn held_reference_frame(
+    frame: &uqm_engine::graphics::presented_frame::PresentedFrame,
+    readback: uqm_engine::host::OutputReadback,
+) -> Result<uqm_engine::graphics::presented_frame::PresentedFrame, String> {
+    if readback.generation != frame.generation {
+        return Err(format!(
+            "output readback is for generation {} but the held frame is generation {}",
+            readback.generation, frame.generation
+        ));
+    }
+    let reference = uqm_engine::graphics::presented_frame::PresentedFrame {
+        count: frame.count,
+        generation: readback.generation,
+        width: readback.width,
+        height: readback.height,
+        rgba: readback.rgba,
+    };
+    reference.validate().map_err(str::to_owned)?;
+    Ok(reference)
+}
+
 /// Decode one checkpoint PNG to exact stored 8-bit RGB samples.
 ///
 /// The encoded input is checked against `byte_budget`, and so is the decoded
@@ -369,6 +403,115 @@ mod tests {
                 .unwrap_or_else(|error| panic!("write PNG data: {error}"));
         }
         output
+    }
+
+    fn readback(generation: u64, width: u32, height: u32, rgba: Vec<u8>) -> uqm_engine::host::OutputReadback {
+        uqm_engine::host::OutputReadback {
+            generation,
+            width,
+            height,
+            rgba,
+        }
+    }
+
+    /// The held-frame proof as the X11 transaction runs it: the reference is
+    /// the readback of the held generation, the other side an OS capture.
+    fn compare_held_frame(
+        readback: &uqm_engine::host::OutputReadback,
+        committed_generation: u64,
+        native_png: &[u8],
+        width: u32,
+        height: u32,
+        byte_budget: u64,
+    ) -> Result<(), String> {
+        let frame = uqm_engine::graphics::presented_frame::PresentedFrame {
+            count: 1,
+            generation: committed_generation,
+            width,
+            height,
+            rgba: vec![0; width as usize * height as usize * 4],
+        };
+        let reference = held_reference_frame(&frame, readback.clone())?;
+        if (reference.width, reference.height) != (width, height) {
+            return Err(format!(
+                "output readback is {}x{} but the held client is {width}x{height}",
+                reference.width, reference.height
+            ));
+        }
+        validate_checkpoint_rgb(&reference.encode_png()?, native_png, width, height, byte_budget)
+    }
+
+    const HELD_PIXELS: [u8; 16] = [
+        10, 20, 30, 255, 40, 50, 60, 255, 70, 80, 90, 255, 1, 2, 3, 255,
+    ];
+
+    fn native_of(rgba: &[u8]) -> Vec<u8> {
+        sample_png(2, 2, png::ColorType::Rgba, png::BitDepth::Eight, None, rgba)
+    }
+
+    #[test]
+    fn a_native_capture_equal_to_the_same_generation_readback_is_accepted() {
+        let held = readback(7, 2, 2, HELD_PIXELS.to_vec());
+        assert_eq!(
+            compare_held_frame(&held, 7, &native_of(&HELD_PIXELS), 2, 2, 65536),
+            Ok(())
+        );
+        // Alpha is not part of the comparison.
+        let mut translucent = HELD_PIXELS;
+        translucent[3] = 9;
+        assert_eq!(
+            compare_held_frame(&held, 7, &native_of(&translucent), 2, 2, 65536),
+            Ok(())
+        );
+    }
+
+    #[test]
+    fn a_stale_or_resized_readback_cannot_vouch_for_the_held_frame() {
+        let native = native_of(&HELD_PIXELS);
+        let stale = readback(6, 2, 2, HELD_PIXELS.to_vec());
+        let error = compare_held_frame(&stale, 7, &native, 2, 2, 65536).unwrap_err();
+        assert!(error.contains("generation 6"), "{error}");
+        let resized = readback(7, 4, 1, HELD_PIXELS.to_vec());
+        let error = compare_held_frame(&resized, 7, &native, 2, 2, 65536).unwrap_err();
+        assert!(error.contains("4x1"), "{error}");
+    }
+
+    #[test]
+    fn a_readback_that_differs_from_the_native_capture_by_one_pixel_is_refused() {
+        let mut other = HELD_PIXELS;
+        other[4] ^= 1;
+        let held = readback(7, 2, 2, other.to_vec());
+        let error =
+            compare_held_frame(&held, 7, &native_of(&HELD_PIXELS), 2, 2, 65536).unwrap_err();
+        assert!(error.contains("1 of 4 pixels"), "{error}");
+    }
+
+    #[test]
+    fn a_readback_with_the_wrong_byte_length_is_refused() {
+        let short = readback(7, 2, 2, HELD_PIXELS[..12].to_vec());
+        assert!(compare_held_frame(&short, 7, &native_of(&HELD_PIXELS), 2, 2, 65536).is_err());
+    }
+
+    #[test]
+    fn the_held_reference_frame_keeps_the_captured_count_and_the_readback_pixels() {
+        use uqm_engine::graphics::presented_frame::PresentedFrame;
+        let frame = PresentedFrame {
+            count: 12,
+            generation: 7,
+            width: 1,
+            height: 1,
+            rgba: vec![0, 0, 0, 255],
+        };
+        let reference =
+            held_reference_frame(&frame, readback(7, 2, 2, HELD_PIXELS.to_vec())).unwrap();
+        assert_eq!(
+            (reference.count, reference.generation, reference.width, reference.height),
+            (12, 7, 2, 2)
+        );
+        assert_eq!(reference.rgba, HELD_PIXELS);
+        assert!(held_reference_frame(&frame, readback(8, 2, 2, HELD_PIXELS.to_vec())).is_err());
+        assert!(held_reference_frame(&frame, readback(7, 2, 2, vec![0; 15])).is_err());
+        assert!(held_reference_frame(&frame, readback(7, 0, 2, Vec::new())).is_err());
     }
 
     #[test]

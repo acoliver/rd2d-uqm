@@ -13,7 +13,7 @@ use uqm_engine::{
     },
     host::{
         Display, Layer, PresentFrame, RestoreArmed, RestoreDelivery, RestoreDeliveryStatus,
-        RestoreReceipt,
+        RestoreReceipt, WindowToken,
     },
     input::{
         frames::{InputState, KEY_MENU_CANCEL, KEY_MENU_SPECIAL},
@@ -241,7 +241,7 @@ impl Display for FakeDisplay {
 
     fn record(&mut self, _: PresentationSample) {}
     #[cfg(feature = "debug-process")]
-    fn native_window(&mut self, _: bool) -> (u32, (i32, i32, u32, u32)) {
+    fn native_window(&mut self, _: bool) -> (WindowToken, u32, (i32, i32, u32, u32)) {
         unreachable!()
     }
     fn reconfigure(&mut self, _: i32, _: i32, _: i32) -> Result<(), String> {

@@ -72,8 +72,8 @@ fn main() {
     let mut display = RdDisplay::open(0, None, 640, 480).expect("RdDisplay::open");
 
     println!("PHASE: before_resize_window_state");
-    let (id_before, bounds_before) = display.native_window(true);
-    println!("PHASE: window_before id={id_before} bounds={bounds_before:?}");
+    let (id_before, _, bounds_before) = display.native_window(true);
+    println!("PHASE: window_before id={id_before:?} bounds={bounds_before:?}");
 
     // Warm up the capture path without requesting a generation.
     present(&mut display, [200u8, 30, 30, 255], None);
@@ -99,8 +99,8 @@ fn main() {
         .expect("reconfigure to 960x720");
 
     println!("PHASE: after_resize_window_state");
-    let (id_after, bounds_after) = display.native_window(false);
-    println!("PHASE: window_after id={id_after} bounds={bounds_after:?}");
+    let (id_after, _, bounds_after) = display.native_window(false);
+    println!("PHASE: window_after id={id_after:?} bounds={bounds_after:?}");
 
     // Request generation 200 on the first present after resize. A single
     // explicit request that fails fast; production panics for GPU capture on a

@@ -13,7 +13,7 @@
 //! decoder rejects any document the encoder could not have produced.
 
 use super::native_window::{
-    NativeTracePrefix, NativeWindowAck, NativeWindowBounds, NativeWindowChildState,
+    NativeOsWindow, NativeTracePrefix, NativeWindowAck, NativeWindowBounds, NativeWindowChildState,
     NativeWindowPublication, NativeWindowSemanticSnapshot,
 };
 use serde::de::Error as _;
@@ -43,6 +43,7 @@ struct Run {
     pid: u32,
     sdl_window_id: Option<u32>,
     window_token: Option<u64>,
+    os_window: Option<NativeOsWindow>,
     shown: bool,
     requested_client_bounds: NativeWindowBounds,
     client_bounds: NativeWindowBounds,
@@ -70,6 +71,7 @@ type Identity<'a> = (
     u32,
     Option<u32>,
     Option<u64>,
+    Option<NativeOsWindow>,
     bool,
     NativeWindowBounds,
     NativeWindowBounds,
@@ -85,6 +87,7 @@ fn identity(publication: &NativeWindowPublication) -> Identity<'_> {
         state.pid,
         state.sdl_window_id,
         state.window_token,
+        state.os_window,
         state.shown,
         state.requested_client_bounds,
         state.client_bounds,
@@ -176,6 +179,7 @@ impl<'a> RunBuilder<'a> {
             pid: state.pid,
             sdl_window_id: state.sdl_window_id,
             window_token: state.window_token,
+            os_window: state.os_window,
             shown: state.shown,
             requested_client_bounds: state.requested_client_bounds,
             client_bounds: state.client_bounds,
@@ -269,6 +273,7 @@ fn decode_run(run: Run, output: &mut Vec<NativeWindowPublication>) -> Result<(),
                 pid: run.pid,
                 sdl_window_id: run.sdl_window_id,
                 window_token: run.window_token,
+                os_window: run.os_window,
                 committed_presentation: current[0],
                 shown: run.shown,
                 requested_client_bounds: run.requested_client_bounds,
@@ -346,6 +351,7 @@ mod tests {
                 pid: 4242,
                 sdl_window_id: Some(1),
                 window_token: None,
+                os_window: None,
                 committed_presentation: count,
                 shown: true,
                 requested_client_bounds: bounds(1280),

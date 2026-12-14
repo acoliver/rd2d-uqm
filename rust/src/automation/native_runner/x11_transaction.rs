@@ -258,7 +258,9 @@ mod tests {
             fs::create_dir(&receipts).unwrap();
             let plan = capture_plan();
             let (records, trace) = capture_prefix(&plan, 2, "menu");
-            let state = committed_state(&records, &trace, 2);
+            let mut state = committed_state(&records, &trace, 2);
+            // The grab below binds XID 12.
+            state.os_window = Some(crate::automation::native_window::NativeOsWindow::X11(12));
             let trace_path = automation.join("trace.jsonl");
             fs::write(&trace_path, trace.as_bytes()).unwrap();
             let state_path = automation.join("native-window-state.json");

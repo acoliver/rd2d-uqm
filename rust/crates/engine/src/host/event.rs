@@ -1,5 +1,11 @@
 //! What the window system reports to the engine, in the engine's terms.
 
+/// Opaque identity of a window the platform owns. Never an OS or winit id:
+/// the platform allocates tokens from its own counter, so restore receipts
+/// and evidence never depend on a window server's numbering scheme.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct WindowToken(pub u64);
+
 /// Window-scoped notifications that can invalidate a presentation surface.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum WindowSurfaceChangeReason {
@@ -11,7 +17,7 @@ pub enum WindowSurfaceChangeReason {
 /// A surface change reported for a specific window, not a physical display.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct WindowSurfaceChange {
-    pub window_id: u32,
+    pub window_id: WindowToken,
     pub reason: WindowSurfaceChangeReason,
 }
 

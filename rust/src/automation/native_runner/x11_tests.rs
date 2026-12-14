@@ -1,5 +1,6 @@
 use super::*;
 use std::collections::VecDeque;
+#[cfg(target_os = "linux")]
 use std::time::Duration;
 
 const EXPECTED: NativeWindowBounds = NativeWindowBounds {

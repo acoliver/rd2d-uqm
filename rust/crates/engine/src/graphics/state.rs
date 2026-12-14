@@ -505,7 +505,7 @@ mod thread_tests {
         use crate::graphics::geometry::Color;
         use crate::graphics::presentation_diagnostics::PresentationSample;
         use crate::graphics::presented_frame::PresentedFrame;
-        use crate::host::{Display, PresentFrame};
+        use crate::host::{Display, PresentFrame, WindowToken};
         use std::{cell::RefCell, rc::Rc};
 
         type Batches = Rc<RefCell<Vec<(PixelRect, Vec<Color>)>>>;
@@ -535,7 +535,7 @@ mod thread_tests {
             fn record(&mut self, _: PresentationSample) {}
 
             #[cfg(feature = "debug-process")]
-            fn native_window(&mut self, _: bool) -> (u32, (i32, i32, u32, u32)) {
+            fn native_window(&mut self, _: bool) -> (WindowToken, u32, (i32, i32, u32, u32)) {
                 unreachable!()
             }
 

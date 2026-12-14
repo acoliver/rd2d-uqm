@@ -5,7 +5,7 @@ use crate::graphics::{
     dcq::Screen,
     restore_frame_tests::{fixture, save, FULL, REPLACEMENT},
 };
-use crate::host::{Layer, PresentFrame};
+use crate::host::{Layer, PresentFrame, WindowToken};
 use std::{
     cell::{Cell, RefCell},
     rc::Rc,
@@ -77,7 +77,7 @@ impl Display for FakeDisplay {
     fn record(&mut self, _: PresentationSample) {}
 
     #[cfg(feature = "debug-process")]
-    fn native_window(&mut self, _: bool) -> (u32, (i32, i32, u32, u32)) {
+    fn native_window(&mut self, _: bool) -> (WindowToken, u32, (i32, i32, u32, u32)) {
         unreachable!()
     }
 

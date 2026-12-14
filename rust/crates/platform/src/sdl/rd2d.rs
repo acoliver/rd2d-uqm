@@ -25,7 +25,7 @@ use uqm_engine::graphics::presented_frame::PresentedFrame;
 use uqm_engine::graphics::state::{GFXFLAGS_FULLSCREEN, SCREEN_HEIGHT, SCREEN_WIDTH};
 use uqm_engine::host::{
     Display, Layer, PresentFrame, RestoreArmed, RestoreDelivery, RestoreDeliveryStatus,
-    TailSpriteBatch, WindowSurfaceChange,
+    TailSpriteBatch, WindowSurfaceChange, WindowToken,
 };
 use uqm_engine::logging::diagnostic;
 #[cfg(target_os = "macos")]
@@ -86,7 +86,7 @@ const ENGINE_PIN: &str = "57e96002a6a917d5122fedc7f1c031149d0b47fb+local-patch";
 
 fn invalidate_restore_for_window_change(
     delivery: &mut RestoreDelivery,
-    owned_window_id: u32,
+    owned_window_id: WindowToken,
     change: WindowSurfaceChange,
 ) {
     if change.window_id == owned_window_id {
@@ -578,7 +578,11 @@ impl RdDisplay {
 
 impl Display for RdDisplay {
     fn window_surface_changed(&mut self, change: WindowSurfaceChange) {
-        invalidate_restore_for_window_change(&mut self.restore_delivery, self.window.id(), change);
+        invalidate_restore_for_window_change(
+            &mut self.restore_delivery,
+            WindowToken(u64::from(self.window.id())),
+            change,
+        );
     }
 
     fn present(
@@ -662,7 +666,7 @@ impl Display for RdDisplay {
     }
 
     #[cfg(feature = "debug-process")]
-    fn native_window(&mut self, show: bool) -> (u32, (i32, i32, u32, u32)) {
+    fn native_window(&mut self, show: bool) -> (WindowToken, u32, (i32, i32, u32, u32)) {
         let window = &mut self.window;
         if show {
             window.show();
@@ -670,7 +674,10 @@ impl Display for RdDisplay {
         }
         let (x, y) = window.position();
         let (width, height) = window.size();
-        (window.id(), (x, y, width, height))
+        // The SDL window id is this display's own token. SDL does not report
+        // the OS window number, so the evidence layer binds it by PID and
+        // geometry instead.
+        (WindowToken(u64::from(window.id())), 0, (x, y, width, height))
     }
 
     fn service_restore_delivery(&mut self, armed: RestoreArmed) -> RestoreDeliveryStatus {
@@ -1290,12 +1297,12 @@ mod tests {
     use uqm_engine::graphics::canvas::PixelFormat as CanvasFormat;
     use uqm_engine::host::{
         RestoreArmed, RestoreDelivery, RestoreReceipt, WindowSurfaceChange,
-        WindowSurfaceChangeReason,
+        WindowSurfaceChangeReason, WindowToken,
     };
     use uqm_engine::observe_port::ShipSpinInvocation;
 
-    const OWNED_WINDOW_ID: u32 = 17;
-    const FOREIGN_WINDOW_ID: u32 = 23;
+    const OWNED_WINDOW_ID: WindowToken = WindowToken(17);
+    const FOREIGN_WINDOW_ID: WindowToken = WindowToken(23);
     const SURFACE_CHANGE_REASONS: [WindowSurfaceChangeReason; 3] = [
         WindowSurfaceChangeReason::Resized,
         WindowSurfaceChangeReason::SizeChanged,

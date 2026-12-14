@@ -46,13 +46,13 @@ mod tests {
     use crate::graphics::state::VideoMode;
     use crate::host::{
         Display, PresentFrame, RestoreArmed, RestoreDelivery, RestoreDeliveryStatus,
-        RestoreReceipt, WindowSurfaceChange, WindowSurfaceChangeReason,
+        RestoreReceipt, WindowSurfaceChange, WindowSurfaceChangeReason, WindowToken,
     };
     use crate::observe_port::ShipSpinInvocation;
     use std::cell::RefCell;
     use std::rc::Rc;
 
-    const OWNED_WINDOW: u32 = 37;
+    const OWNED_WINDOW: WindowToken = WindowToken(37);
 
     #[derive(Default)]
     struct Output {
@@ -92,8 +92,8 @@ mod tests {
         }
 
         #[cfg(feature = "debug-process")]
-        fn native_window(&mut self, _: bool) -> (u32, (i32, i32, u32, u32)) {
-            (OWNED_WINDOW, (0, 0, 0, 0))
+        fn native_window(&mut self, _: bool) -> (WindowToken, u32, (i32, i32, u32, u32)) {
+            (OWNED_WINDOW, 37, (0, 0, 0, 0))
         }
 
         fn reconfigure(&mut self, _: i32, _: i32, _: i32) -> Result<(), String> {
@@ -333,7 +333,7 @@ mod tests {
         for reason in SURFACE_REASONS {
             pump_with_queued_receipt(
                 Some(WindowSurfaceChange {
-                    window_id: OWNED_WINDOW + 1,
+                    window_id: WindowToken(OWNED_WINDOW.0 + 1),
                     reason,
                 }),
                 false,

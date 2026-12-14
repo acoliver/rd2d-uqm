@@ -25,8 +25,8 @@ use crate::automation::native_checkpoint::{
     CheckpointClass, NativeCheckpoint, NativeCheckpointPlan,
 };
 use crate::automation::native_window::{
-    native_window_trace_semantic_snapshot, NativeTracePrefix, NativeWindowAck, NativeWindowBounds,
-    NativeWindowChildState, NATIVE_WINDOW_ACK_SCHEMA,
+    native_window_trace_semantic_snapshot, NativeOsWindow, NativeTracePrefix, NativeWindowAck,
+    NativeWindowBounds, NativeWindowChildState, NATIVE_WINDOW_ACK_SCHEMA,
 };
 use crate::automation::script::Action;
 use crate::automation::trace::{PresentationEvidence, RecordKind, TraceRecord};
@@ -385,6 +385,21 @@ fn validate_binding(
             if observed.client_bounds != state.client_bounds {
                 return Err("X11 observation bounds differ from the state publication".to_string());
             }
+            match state.os_window {
+                Some(NativeOsWindow::X11(xid)) if xid != observed.xid => {
+                    return Err(format!(
+                        "state publication claims XID {xid:#x} but the grab bound XID {:#x}",
+                        observed.xid
+                    ));
+                }
+                Some(NativeOsWindow::X11(_)) | None => {}
+                Some(_) => {
+                    return Err(
+                        "state publication claims a window that X11 tools cannot observe"
+                            .to_string(),
+                    );
+                }
+            }
         }
         // A semantic-only binding may be retained without an XID; a visual
         // obligation cannot, because it has a pixel to prove.
@@ -645,6 +660,7 @@ pub(super) mod tests {
             pid: 1234,
             sdl_window_id: None,
             window_token: Some(7),
+            os_window: Some(NativeOsWindow::X11(0x3c00001)),
             committed_presentation,
             shown: true,
             requested_client_bounds: bounds(),
@@ -776,6 +792,35 @@ pub(super) mod tests {
             serde_json::json!(0x3c00001u64)
         );
         assert_eq!(receipt["observation"]["pid"], serde_json::json!(1234));
+    }
+
+    #[test]
+    fn a_state_claiming_another_window_than_the_grabbed_xid_is_refused() {
+        let root = tempfile::tempdir().expect("tempdir");
+        let dir = receipt_directory(root.path());
+        fs::create_dir(&dir).expect("receipt directory");
+        let plan = capture_plan();
+        let (records, journal) = capture_prefix(&plan, 1, "menu");
+        for claim in [
+            NativeOsWindow::X11(0x3c00002),
+            NativeOsWindow::Wayland,
+            NativeOsWindow::MacosWindowNumber(9),
+        ] {
+            let mut state = committed_state(&records, &journal, 1);
+            state.os_window = Some(claim);
+            let error = retain_presentation_receipt(
+                &dir,
+                &plan,
+                &state,
+                Some(&observation()),
+                &[visual_obligation(&plan)],
+                journal.as_bytes(),
+            )
+            .expect_err("a claim the grab does not confirm");
+            assert!(error.contains("claims"), "{claim:?}: {error}");
+            assert!(!dir.join("1.json").exists());
+            assert!(!dir.join("checkpoint-0.png").exists());
+        }
     }
 
     #[test]

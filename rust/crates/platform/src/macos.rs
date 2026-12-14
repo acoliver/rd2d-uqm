@@ -199,6 +199,74 @@ unsafe fn dictionary_i64(dictionary: CfDictionaryRef, key: *const c_void) -> Opt
         .then_some(number)
 }
 
+/// Why a client geometry did not select exactly one window.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BindError {
+    /// No visible content window of the process has that client geometry.
+    NotFound,
+    /// More than one does; the proof must not guess between them.
+    Ambiguous(usize),
+}
+
+impl std::fmt::Display for BindError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::NotFound => formatter.write_str("no window of the process has the client geometry"),
+            Self::Ambiguous(count) => write!(
+                formatter,
+                "{count} windows of the process have the client geometry"
+            ),
+        }
+    }
+}
+
+impl std::error::Error for BindError {}
+
+/// The one on-screen content window of `pid` whose bounds equal `client`
+/// `(x, y, width, height)` to within one unit of window-server rounding.
+///
+/// # Errors
+///
+/// `NotFound` for no match and `Ambiguous` for several; neither is resolved
+/// by picking one.
+pub fn bind_window(
+    windows: &[Window],
+    pid: u32,
+    client: (i32, i32, u32, u32),
+) -> Result<Window, BindError> {
+    let near = |actual: f64, expected: f64| (actual - expected).abs() <= 1.0;
+    let mut matches = windows.iter().filter(|window| {
+        window.is_content_window_of(pid)
+            && window.on_screen
+            && near(window.x, f64::from(client.0))
+            && near(window.y, f64::from(client.1))
+            && near(window.width, f64::from(client.2))
+            && near(window.height, f64::from(client.3))
+    });
+    let first = matches.next().copied().ok_or(BindError::NotFound)?;
+    // The window server lists a window once; a repeated number is the same
+    // window, not a second candidate.
+    let others = matches.filter(|window| window.id != first.id).count();
+    if others == 0 {
+        Ok(first)
+    } else {
+        Err(BindError::Ambiguous(others + 1))
+    }
+}
+
+/// Bind the window server number of the window `pid` owns at `client`.
+///
+/// # Errors
+///
+/// Returns an error when the window list is unavailable or the geometry does
+/// not select exactly one window.
+pub fn window_number_at(pid: u32, client: (i32, i32, u32, u32)) -> io::Result<u32> {
+    let windows = list_windows()?;
+    let window = bind_window(&windows, pid, client)
+        .map_err(|error| io::Error::new(io::ErrorKind::NotFound, error))?;
+    u32::try_from(window.id).map_err(|_| io::Error::other("window number out of range"))
+}
+
 /// Apply `changes` to the kqueue `queue` without waiting for any event.
 ///
 /// # Errors
@@ -252,6 +320,68 @@ mod tests {
         assert!(!window(7, 0, -4, 100.0, 100.0).is_content_window_of(7));
         assert!(!window(7, 0, 3, 0.5, 100.0).is_content_window_of(7));
         assert!(!window(7, 0, 3, 100.0, 0.0).is_content_window_of(7));
+    }
+
+    fn at(id: i64, x: f64, y: f64, width: f64, height: f64) -> Window {
+        Window {
+            x,
+            y,
+            ..window(7, 0, id, width, height)
+        }
+    }
+
+    #[test]
+    fn binding_selects_the_one_window_at_the_expected_client_geometry() {
+        let windows = [
+            at(10, 0.0, 0.0, 1280.0, 960.0),
+            at(11, 80.0, 48.0, 640.0, 480.0),
+            Window { owner_pid: 9, ..at(12, 80.0, 48.0, 640.0, 480.0) },
+        ];
+        let bound = bind_window(&windows, 7, (80, 48, 640, 480)).unwrap();
+        assert_eq!(bound.id, 11);
+    }
+
+    #[test]
+    fn binding_tolerates_one_unit_of_rounding_but_not_a_different_window() {
+        let windows = [at(11, 80.4, 47.6, 640.0, 480.0)];
+        assert_eq!(bind_window(&windows, 7, (80, 48, 640, 480)).unwrap().id, 11);
+        assert_eq!(
+            bind_window(&windows, 7, (80, 48, 641, 480)).unwrap().id,
+            11,
+            "one unit of size rounding is the tolerance"
+        );
+        assert_eq!(
+            bind_window(&windows, 7, (80, 48, 643, 480)),
+            Err(BindError::NotFound)
+        );
+    }
+
+    #[test]
+    fn binding_rejects_ambiguous_missing_and_hidden_windows() {
+        let twin = [
+            at(11, 80.0, 48.0, 640.0, 480.0),
+            at(12, 80.0, 48.0, 640.0, 480.0),
+        ];
+        assert_eq!(
+            bind_window(&twin, 7, (80, 48, 640, 480)),
+            Err(BindError::Ambiguous(2))
+        );
+        let listed_twice = [twin[0], twin[0]];
+        assert_eq!(
+            bind_window(&listed_twice, 7, (80, 48, 640, 480)).unwrap().id,
+            11
+        );
+        assert_eq!(bind_window(&[], 7, (80, 48, 640, 480)), Err(BindError::NotFound));
+        let hidden = [Window { on_screen: false, ..twin[0] }];
+        assert_eq!(
+            bind_window(&hidden, 7, (80, 48, 640, 480)),
+            Err(BindError::NotFound)
+        );
+        let other_process = [Window { owner_pid: 8, ..twin[0] }];
+        assert_eq!(
+            bind_window(&other_process, 7, (80, 48, 640, 480)),
+            Err(BindError::NotFound)
+        );
     }
 
     #[test]

@@ -900,8 +900,12 @@ impl NativeObservationSession {
         {
             return self.acknowledge_publication(&state);
         }
-        let expected_window_id = self.proof.bound_window_id().or(self.provisional_window_id);
-        let observed = match observer.observe(identity.pid, expected_window_id) {
+        let expected_id = super::native_window::expected_window_id(
+            self.proof.bound_window_id().or(self.provisional_window_id),
+            &state,
+        )
+        .map_err(io::Error::other)?;
+        let observed = match observer.observe(identity.pid, expected_id) {
             Ok(observed) => observed,
             Err(NativeWindowObserverError::NotFound { .. })
                 if self.first_visible_presentation.is_none() =>
@@ -925,6 +929,8 @@ impl NativeObservationSession {
             &diagnostic,
         )
         .map_err(io::Error::other)?;
+        super::native_window::verify_claimed_window(&state, &observed)
+            .map_err(io::Error::other)?;
         if !observed.visible || observed.minimized {
             if self.first_visible_presentation.is_some() {
                 return Err(io::Error::other(
@@ -943,6 +949,7 @@ impl NativeObservationSession {
         {
             return self.hold_unbound_publication(&state);
         }
+        super::native_window::verify_client_crop(&state, &observed).map_err(io::Error::other)?;
         let binding = NativeWindowBinding {
             process: native_identity(identity, &self.nonce),
             window_id: observed.window_id,
@@ -4158,6 +4165,7 @@ mod tests {
             pid,
             sdl_window_id: Some(1),
             window_token: None,
+            os_window: None,
             committed_presentation: presentation,
             shown: true,
             requested_client_bounds: bounds,
@@ -4459,6 +4467,7 @@ mod tests {
             .to_string();
         committed.sdl_window_id = None;
         committed.window_token = Some(1);
+        committed.os_window = Some(crate::automation::native_window::NativeOsWindow::MacosWindowNumber(1));
         committed.semantic = native_window_trace_semantic_snapshot(&records).unwrap();
         committed.trace_prefix = Some(super::super::native_window::NativeTracePrefix {
             byte_length: journal.len() as u64,
@@ -4639,6 +4648,7 @@ mod tests {
             .to_string();
         state.sdl_window_id = None;
         state.window_token = Some(1);
+        state.os_window = Some(crate::automation::native_window::NativeOsWindow::MacosWindowNumber(1));
         state.semantic = native_window_trace_semantic_snapshot(&records).unwrap();
         state.trace_prefix = Some(super::super::native_window::NativeTracePrefix {
             byte_length: journal.len() as u64,

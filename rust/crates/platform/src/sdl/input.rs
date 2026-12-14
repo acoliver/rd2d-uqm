@@ -3,7 +3,7 @@
 use sdl2::event::{Event, WindowEvent};
 use sdl2::keyboard::Mod;
 use sdl2::sys;
-use uqm_engine::host::{HostEvent, WindowSurfaceChange, WindowSurfaceChangeReason};
+use uqm_engine::host::{HostEvent, WindowSurfaceChange, WindowSurfaceChangeReason, WindowToken};
 
 /// Drain SDL's event queue.
 pub fn poll() -> Vec<HostEvent> {
@@ -95,7 +95,7 @@ pub fn translate(event: &Event) -> Option<HostEvent> {
                 detail: format!("{event:?}"),
                 exposed: matches!(win_event, WindowEvent::Exposed),
                 surface_change: reason.map(|reason| WindowSurfaceChange {
-                    window_id: *window_id,
+                    window_id: WindowToken(u64::from(*window_id)),
                     reason,
                 }),
             }
@@ -144,7 +144,10 @@ mod tests {
                 Some(HostEvent::Window {
                     detail: format!("{event:?}"),
                     exposed: false,
-                    surface_change: Some(WindowSurfaceChange { window_id, reason }),
+                    surface_change: Some(WindowSurfaceChange {
+                        window_id: WindowToken(u64::from(window_id)),
+                        reason
+                    }),
                 }),
                 "typed surface change for {event:?}"
             );

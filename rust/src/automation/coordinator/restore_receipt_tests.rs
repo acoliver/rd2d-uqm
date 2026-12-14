@@ -13,7 +13,8 @@ use uqm_engine::{
         state::{VideoMode, SCREEN_HEIGHT, SCREEN_WIDTH},
     },
     host::{
-        Display, PresentFrame, RestoreArmed, RestoreDelivery, RestoreDeliveryStatus, RestoreReceipt,
+        Display, PresentFrame, RestoreArmed, RestoreDelivery, RestoreDeliveryStatus,
+        RestoreReceipt, WindowToken,
     },
     observe::{CheckpointView, Observer, ShipSpinInvocation, ShipSpinOutcome},
 };
@@ -65,7 +66,7 @@ impl Display for FakeDisplay {
     fn record(&mut self, _: PresentationSample) {}
 
     #[cfg(feature = "debug-process")]
-    fn native_window(&mut self, _: bool) -> (u32, (i32, i32, u32, u32)) {
+    fn native_window(&mut self, _: bool) -> (WindowToken, u32, (i32, i32, u32, u32)) {
         unreachable!("no native window")
     }
 
