@@ -143,7 +143,9 @@ mod tests {
             pid: 42,
             sdl_window_id: None,
             window_token: Some(1),
-            os_window: Some(crate::automation::native_window::NativeOsWindow::X11(0x3c00001)),
+            os_window: Some(crate::automation::native_window::NativeOsWindow::X11(
+                0x3c00001,
+            )),
             committed_presentation: 1,
             shown: true,
             requested_client_bounds: bounds,

@@ -4,10 +4,8 @@ mod identity;
 mod provenance;
 mod retained;
 
-pub(crate) use identity::{
-    expected_window_id, verify_claimed_window, verify_client_crop,
-};
 pub use identity::NativeOsWindow;
+pub(crate) use identity::{expected_window_id, verify_claimed_window, verify_client_crop};
 
 use std::{
     collections::BTreeSet,
@@ -26,8 +24,7 @@ pub const NATIVE_WINDOW_STATE_SCHEMA: &str = "uqm-native-window-state-v1";
 /// Legacy committed SDL-era state schema. Readers keep it for sealed bundles;
 /// new publications use COMMITTED_NATIVE_WINDOW_STATE_SCHEMA.
 pub(super) const COMMITTED_WINDOW_STATE_SCHEMA: &str = "uqm-native-window-state-v2";
-pub(super) const COMMITTED_NATIVE_WINDOW_STATE_SCHEMA: &str =
-    "uqm-native-window-state-v3";
+pub(super) const COMMITTED_NATIVE_WINDOW_STATE_SCHEMA: &str = "uqm-native-window-state-v3";
 pub const NATIVE_WINDOW_ACK_SCHEMA: &str = "uqm-native-window-ack-v1";
 const NATIVE_CONTROL_FILE_MAX_BYTES: u64 = 65_536;
 
@@ -1639,7 +1636,8 @@ pub(crate) fn record_native_window_presentation(
         return Err("graphics state is unavailable for native-window proof".to_string());
     };
     let pid = std::process::id();
-    let os_window = identity::resolve_os_window(platform_window_number, pid, (x, y, width, height))?;
+    let os_window =
+        identity::resolve_os_window(platform_window_number, pid, (x, y, width, height))?;
     let (trace_record_count, accepted_player_inputs, verified_battle_frames) =
         observer.native_window_semantic_snapshot();
     let state = NativeWindowChildState {
@@ -2533,12 +2531,7 @@ fn validate_native_acceptance_failure_provenance(
         || command[0].ends_with("/cargo")
         || command[0].ends_with("/sh")
         || command[0].ends_with("/bash")
-        || manifest.environment.len() != 1
-        || manifest
-            .environment
-            .get("SDL_AUDIODRIVER")
-            .map(String::as_str)
-            != Some("dummy")
+        || !acceptance_environment_is_valid(&manifest.environment)
     {
         return Err(NativeWindowProofError::Receipt);
     }
@@ -3232,12 +3225,18 @@ fn valid_acceptance_command_environment(manifest: &NativeAcceptanceManifest) -> 
         && !manifest.command[0].ends_with("/cargo")
         && !manifest.command[0].ends_with("/sh")
         && !manifest.command[0].ends_with("/bash")
-        && manifest.environment.len() == 1
-        && manifest
-            .environment
-            .get("SDL_AUDIODRIVER")
-            .map(String::as_str)
-            == Some("dummy")
+        && acceptance_environment_is_valid(&manifest.environment)
+}
+
+/// The child ran with a cleared environment, so a current bundle records
+/// none. A bundle sealed under SDL recorded its one audio-driver setting and
+/// stays readable.
+fn acceptance_environment_is_valid(
+    environment: &std::collections::BTreeMap<String, String>,
+) -> bool {
+    environment.is_empty()
+        || (environment.len() == 1
+            && environment.get("SDL_AUDIODRIVER").map(String::as_str) == Some("dummy"))
 }
 
 fn valid_acceptance_child_contract(manifest: &NativeAcceptanceManifest) -> bool {
@@ -5537,6 +5536,30 @@ mod tests {
                 actual_os_bounds: expected_os_bounds,
             })
         );
+    }
+
+    #[test]
+    fn a_cleared_child_environment_and_a_sealed_sdl_one_are_the_only_accepted_ones() {
+        let env = |pairs: &[(&str, &str)]| {
+            pairs
+                .iter()
+                .map(|(name, value)| ((*name).to_string(), (*value).to_string()))
+                .collect::<std::collections::BTreeMap<_, _>>()
+        };
+        assert!(acceptance_environment_is_valid(&env(&[])));
+        assert!(acceptance_environment_is_valid(&env(&[(
+            "SDL_AUDIODRIVER",
+            "dummy"
+        )])));
+        assert!(!acceptance_environment_is_valid(&env(&[(
+            "SDL_AUDIODRIVER",
+            "pulseaudio"
+        )])));
+        assert!(!acceptance_environment_is_valid(&env(&[("UQM_RD2D", "1")])));
+        assert!(!acceptance_environment_is_valid(&env(&[
+            ("SDL_AUDIODRIVER", "dummy"),
+            ("SDL_VIDEODRIVER", "dummy"),
+        ])));
     }
 
     #[test]

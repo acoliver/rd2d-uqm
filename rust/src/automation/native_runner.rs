@@ -929,8 +929,7 @@ impl NativeObservationSession {
             &diagnostic,
         )
         .map_err(io::Error::other)?;
-        super::native_window::verify_claimed_window(&state, &observed)
-            .map_err(io::Error::other)?;
+        super::native_window::verify_claimed_window(&state, &observed).map_err(io::Error::other)?;
         if !observed.visible || observed.minimized {
             if self.first_visible_presentation.is_some() {
                 return Err(io::Error::other(
@@ -1381,7 +1380,8 @@ fn build_acceptance_manifest(
     let manifest = NativeAcceptanceManifest {
         schema: NATIVE_ACCEPTANCE_SCHEMA.to_string(),
         command: inputs.command.to_vec(),
-        environment: BTreeMap::from([("SDL_AUDIODRIVER".to_string(), "dummy".to_string())]),
+        // The child runs with a cleared environment: nothing is set for it.
+        environment: BTreeMap::new(),
         execution_identity: native_execution_identity()?,
         executable: inputs.executable.clone(),
         script: inputs.script.clone(),
@@ -1762,10 +1762,7 @@ fn run(inputs: RunInputs<'_>) -> Result<(), String> {
             &addons,
         );
         let mut command = Command::new(&retained_executable);
-        command
-            .args(&command_arguments[1..])
-            .env_clear()
-            .env("SDL_AUDIODRIVER", "dummy");
+        command.args(&command_arguments[1..]).env_clear();
         let shared_root = shared_runtime_root(shared.as_ref(), root, linked_build_member_limit)?;
         super::native_isolation::confine_candidate(
             &mut command,
@@ -2398,7 +2395,8 @@ fn publish_failure_without_crash(
     let manifest = NativeAcceptanceFailureManifest {
         schema: NATIVE_ACCEPTANCE_FAILURE_SCHEMA.to_string(),
         command: context.command.to_vec(),
-        environment: BTreeMap::from([("SDL_AUDIODRIVER".to_string(), "dummy".to_string())]),
+        // The child runs with a cleared environment: nothing is set for it.
+        environment: BTreeMap::new(),
         executable: context.executable.clone(),
         script: context.script.clone(),
         content_package: context.content_package.clone(),
@@ -4463,11 +4461,12 @@ mod tests {
 
         // A valid v3 commitment covering the whole journal verifies.
         let mut committed = child_state(&nonce, 123, bounds, 1, 0, 0);
-        committed.schema = super::super::native_window::COMMITTED_NATIVE_WINDOW_STATE_SCHEMA
-            .to_string();
+        committed.schema =
+            super::super::native_window::COMMITTED_NATIVE_WINDOW_STATE_SCHEMA.to_string();
         committed.sdl_window_id = None;
         committed.window_token = Some(1);
-        committed.os_window = Some(crate::automation::native_window::NativeOsWindow::MacosWindowNumber(1));
+        committed.os_window =
+            Some(crate::automation::native_window::NativeOsWindow::MacosWindowNumber(1));
         committed.semantic = native_window_trace_semantic_snapshot(&records).unwrap();
         committed.trace_prefix = Some(super::super::native_window::NativeTracePrefix {
             byte_length: journal.len() as u64,
@@ -4644,11 +4643,12 @@ mod tests {
         // The marker committed at presented frame 1, but the publication
         // claims a different committed presentation.
         let mut state = child_state(&nonce, 123, bounds, 2, 0, 0);
-        state.schema = super::super::native_window::COMMITTED_NATIVE_WINDOW_STATE_SCHEMA
-            .to_string();
+        state.schema =
+            super::super::native_window::COMMITTED_NATIVE_WINDOW_STATE_SCHEMA.to_string();
         state.sdl_window_id = None;
         state.window_token = Some(1);
-        state.os_window = Some(crate::automation::native_window::NativeOsWindow::MacosWindowNumber(1));
+        state.os_window =
+            Some(crate::automation::native_window::NativeOsWindow::MacosWindowNumber(1));
         state.semantic = native_window_trace_semantic_snapshot(&records).unwrap();
         state.trace_prefix = Some(super::super::native_window::NativeTracePrefix {
             byte_length: journal.len() as u64,

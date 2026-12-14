@@ -146,8 +146,6 @@ fn scene_capabilities_load_their_masks_report_indices_and_caller_names() {
         rmp.push_str(&format!("text.{key} = STRTAB:{key}.txt\n"));
     }
     std::fs::write(directory.path().join("fixture.rmp"), rmp).unwrap();
-    std::env::set_var("SDL_VIDEODRIVER", "dummy");
-    std::env::set_var("SDL_AUDIODRIVER", "dummy");
     renderer
         .init_graphics(
             uqm_engine::host::platform(),

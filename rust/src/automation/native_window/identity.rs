@@ -111,8 +111,9 @@ pub(super) fn resolve_os_window(
     }
     #[cfg(target_os = "macos")]
     {
-        let number = uqm_platform::macos::window_number_at(pid, client)
-            .map_err(|error| format!("bind the native window by PID {pid} and {client:?}: {error}"))?;
+        let number = uqm_platform::macos::window_number_at(pid, client).map_err(|error| {
+            format!("bind the native window by PID {pid} and {client:?}: {error}")
+        })?;
         return Ok(NativeOsWindow::MacosWindowNumber(number));
     }
     #[cfg(not(target_os = "macos"))]
@@ -279,7 +280,10 @@ mod tests {
             state
         );
         let wayland = serde_json::to_string(&v3(5, NativeOsWindow::Wayland)).unwrap();
-        assert!(wayland.contains(r#""os_window":{"kind":"wayland"}"#), "{wayland}");
+        assert!(
+            wayland.contains(r#""os_window":{"kind":"wayland"}"#),
+            "{wayland}"
+        );
     }
 
     #[test]
@@ -331,7 +335,10 @@ mod tests {
     fn a_publication_for_another_window_than_the_observed_one_is_rejected() {
         let client = bounds(80, 48, 640, 480);
         let state = v3(5, NativeOsWindow::MacosWindowNumber(1234));
-        assert_eq!(verify_state_matches_observed(&state, &observed(1234, client)), Ok(()));
+        assert_eq!(
+            verify_state_matches_observed(&state, &observed(1234, client)),
+            Ok(())
+        );
         let wrong = verify_state_matches_observed(&state, &observed(1235, client)).unwrap_err();
         assert!(wrong.contains("claims OS window 1234"), "{wrong}");
         let wayland = v3(5, NativeOsWindow::Wayland);

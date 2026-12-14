@@ -23,8 +23,6 @@ fn retained_campaign_panels_clear_only_their_boxes_and_keep_the_clip() {
         "fixture.tiny = FONTRES:font\n",
     )
     .unwrap();
-    std::env::set_var("SDL_VIDEODRIVER", "dummy");
-    std::env::set_var("SDL_AUDIODRIVER", "dummy");
     {
         renderer
             .init_graphics(

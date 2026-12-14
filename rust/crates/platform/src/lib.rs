@@ -7,6 +7,8 @@
 use std::path::PathBuf;
 
 pub mod audio_output;
+mod compose;
+pub mod headless;
 pub mod host;
 #[cfg(target_os = "macos")]
 pub mod macos;
@@ -26,6 +28,12 @@ pub(crate) static SDL_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(()
 /// replay, the OS clock and rodio otherwise.
 pub fn install(replay: bool) {
     uqm_engine::host::install_platform(host::new(replay));
+}
+
+/// Like [`install`], with no window: the explicit display policy for a
+/// scripted run that is not native evidence. A replay is headless already.
+pub fn install_headless(replay: bool) {
+    uqm_engine::host::install_platform(host::new_headless(replay));
 }
 
 /// Keep upstream's per-user location; packaged content never changes this path.

@@ -211,7 +211,9 @@ pub enum BindError {
 impl std::fmt::Display for BindError {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::NotFound => formatter.write_str("no window of the process has the client geometry"),
+            Self::NotFound => {
+                formatter.write_str("no window of the process has the client geometry")
+            }
             Self::Ambiguous(count) => write!(
                 formatter,
                 "{count} windows of the process have the client geometry"
@@ -335,7 +337,10 @@ mod tests {
         let windows = [
             at(10, 0.0, 0.0, 1280.0, 960.0),
             at(11, 80.0, 48.0, 640.0, 480.0),
-            Window { owner_pid: 9, ..at(12, 80.0, 48.0, 640.0, 480.0) },
+            Window {
+                owner_pid: 9,
+                ..at(12, 80.0, 48.0, 640.0, 480.0)
+            },
         ];
         let bound = bind_window(&windows, 7, (80, 48, 640, 480)).unwrap();
         assert_eq!(bound.id, 11);
@@ -368,16 +373,27 @@ mod tests {
         );
         let listed_twice = [twin[0], twin[0]];
         assert_eq!(
-            bind_window(&listed_twice, 7, (80, 48, 640, 480)).unwrap().id,
+            bind_window(&listed_twice, 7, (80, 48, 640, 480))
+                .unwrap()
+                .id,
             11
         );
-        assert_eq!(bind_window(&[], 7, (80, 48, 640, 480)), Err(BindError::NotFound));
-        let hidden = [Window { on_screen: false, ..twin[0] }];
+        assert_eq!(
+            bind_window(&[], 7, (80, 48, 640, 480)),
+            Err(BindError::NotFound)
+        );
+        let hidden = [Window {
+            on_screen: false,
+            ..twin[0]
+        }];
         assert_eq!(
             bind_window(&hidden, 7, (80, 48, 640, 480)),
             Err(BindError::NotFound)
         );
-        let other_process = [Window { owner_pid: 8, ..twin[0] }];
+        let other_process = [Window {
+            owner_pid: 8,
+            ..twin[0]
+        }];
         assert_eq!(
             bind_window(&other_process, 7, (80, 48, 640, 480)),
             Err(BindError::NotFound)

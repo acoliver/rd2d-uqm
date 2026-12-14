@@ -32,8 +32,6 @@ fn isolate(test: &str) -> bool {
         .current_dir(directory.path())
         .env(CHILD, test)
         .env("HOME", directory.path())
-        .env("SDL_VIDEODRIVER", "dummy")
-        .env("SDL_AUDIODRIVER", "dummy")
         .env_remove("UQM_CONFIG_DIR")
         .env_remove("UQM_SAVE_DIR")
         .env_remove("UQM_MELEE_DIR")
@@ -192,7 +190,7 @@ impl Observer for DispatchObserver {
 }
 
 fn missing_brainbox_dispatch() -> (SisState, SisState, SisState, PlanetSideSnapshot) {
-    uqm_platform::install(false);
+    uqm_platform::install_headless(false);
     let mut application = Application::new(uqm_engine::Game::new(), None);
     let _graphics = Graphics::start(&application.game.kernel.renderer);
     application.install_input(Default::default());

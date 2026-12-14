@@ -20,7 +20,7 @@ pub(super) struct X11Capture {
 }
 
 /// Check that exactly one viewable client belongs to the tracked PID before
-/// and after capture. The caller still has to verify the image against SDL.
+/// and after capture. The caller still has to verify the image against the output readback.
 // Only the Linux transaction acknowledges a held presentation through this
 // wrapper; its test double exercises capture_with directly.
 #[cfg(target_os = "linux")]
@@ -139,6 +139,7 @@ fn client_bounds(info: &str, xid: u32) -> Result<NativeWindowBounds, String> {
 
 // GNU timeout is part of the Linux proof image. Keep a single deadline across
 // discovery, capture and revalidation, including when a tool stops writing.
+#[cfg(target_os = "linux")]
 fn bounded_output(
     program: &str,
     args: &[&str],

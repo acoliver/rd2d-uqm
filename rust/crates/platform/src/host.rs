@@ -1,10 +1,14 @@
 //! The process platforms: the OS one and the replay one, which shares the OS
-//! display, files and threads but runs on the replay clock and silent audio.
+//! files and threads but runs on the replay clock, silent audio and the
+//! headless display. The OS platform can also be built with the headless
+//! display, the explicit no-window policy for scripted runs that are not
+//! native evidence.
 
 use std::sync::Arc;
 
 use super::rodio_device::RODIO;
 use super::system::{OsDisk, OsSystem};
+use crate::headless::HeadlessDisplay;
 use crate::sdl::{input, SdlDisplay};
 use uqm_engine::callback::Dispatch;
 use uqm_engine::host::clock::{Clock, RealClock, ReplayClock};
@@ -13,12 +17,37 @@ use uqm_engine::host::{
 };
 use uqm_engine::sound::audio_device::ReplayAudioPort;
 
+/// Whether a process platform opens a window or composes frames in memory.
+/// Headless is only ever chosen for a replay or by an explicit scripted-run
+/// launch option, never as an interactive renderer.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum DisplayPolicy {
+    Window,
+    Headless,
+}
+
+/// A headless run has no joystick hardware to enumerate.
+struct NoDevices;
+
+impl uqm_engine::host::Joysticks for NoDevices {
+    fn names(&self) -> Result<Vec<String>, String> {
+        Ok(Vec::new())
+    }
+    fn open(&self, index: u32) -> Result<Box<dyn uqm_engine::host::JoystickDevice>, String> {
+        Err(format!("joystick {index} is unavailable"))
+    }
+}
+
 fn open_display(
+    policy: DisplayPolicy,
     flags: i32,
     position: Option<(i32, i32)>,
     width: i32,
     height: i32,
 ) -> Result<Box<dyn Display>, String> {
+    if policy == DisplayPolicy::Headless {
+        return Ok(Box::new(HeadlessDisplay::open(width, height)?));
+    }
     #[cfg(feature = "rd2d")]
     if std::env::var_os("UQM_RD2D").is_some() {
         // The RD path is an explicit opt-in and never falls back: a failed
@@ -31,6 +60,7 @@ fn open_display(
 }
 
 struct OsPlatform {
+    display: DisplayPolicy,
     clock: RealClock,
     dispatch: Dispatch,
     system: OsSystem,
@@ -47,16 +77,24 @@ impl Platform for OsPlatform {
         &self.dispatch
     }
     fn poll_input(&self) -> Vec<HostEvent> {
-        input::poll()
+        match self.display {
+            DisplayPolicy::Window => input::poll(),
+            DisplayPolicy::Headless => Vec::new(),
+        }
     }
     fn set_text_input(&self, on: bool) {
-        input::set_text_input(on);
+        if self.display == DisplayPolicy::Window {
+            input::set_text_input(on);
+        }
     }
     fn audio_output(&self, fill: FillAudio) -> Option<Box<dyn AudioOutput>> {
         super::audio_output::start(fill)
     }
     fn joysticks(&self) -> Result<Box<dyn uqm_engine::host::Joysticks>, String> {
-        crate::sdl::joystick::start()
+        match self.display {
+            DisplayPolicy::Window => crate::sdl::joystick::start(),
+            DisplayPolicy::Headless => Ok(Box::new(NoDevices)),
+        }
     }
     fn system(&self) -> &dyn System {
         &self.system
@@ -74,7 +112,7 @@ impl Platform for OsPlatform {
         width: i32,
         height: i32,
     ) -> Result<Box<dyn Display>, String> {
-        open_display(flags, position, width, height)
+        open_display(self.display, flags, position, width, height)
     }
 }
 
@@ -95,7 +133,8 @@ impl Platform for ReplayPlatform {
     fn dispatch(&self) -> &Dispatch {
         &self.dispatch
     }
-    /// A replay has no window system: its input is the script's.
+    /// A replay has no window system: its input is the script's and its
+    /// display is headless.
     fn poll_input(&self) -> Vec<HostEvent> {
         Vec::new()
     }
@@ -120,13 +159,24 @@ impl Platform for ReplayPlatform {
         width: i32,
         height: i32,
     ) -> Result<Box<dyn Display>, String> {
-        open_display(flags, position, width, height)
+        open_display(DisplayPolicy::Headless, flags, position, width, height)
     }
 }
 
-/// Build the process platform: the replay clock and audio for a replay, the
-/// OS clock and rodio otherwise.
+/// Build the process platform: the replay clock, audio and headless display
+/// for a replay, the OS clock, rodio and a window otherwise.
 pub fn new(replay: bool) -> Box<dyn Platform> {
+    build(replay, DisplayPolicy::Window)
+}
+
+/// Build the process platform for a scripted run that is not native
+/// evidence: no window and no window-system input. A replay is headless
+/// already; a live run keeps the OS clock and audio.
+pub fn new_headless(replay: bool) -> Box<dyn Platform> {
+    build(replay, DisplayPolicy::Headless)
+}
+
+fn build(replay: bool, display: DisplayPolicy) -> Box<dyn Platform> {
     if replay {
         let clock = Arc::new(ReplayClock::default());
         Box::new(ReplayPlatform {
@@ -137,9 +187,47 @@ pub fn new(replay: bool) -> Box<dyn Platform> {
         })
     } else {
         Box::new(OsPlatform {
+            display,
             clock: RealClock,
             dispatch: Dispatch::new(),
             system: OsSystem::new(),
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use uqm_engine::host::PresentFrame;
+
+    #[test]
+    fn replay_and_headless_platforms_open_no_window_and_read_no_input() {
+        for (name, platform) in [
+            ("replay", new(true)),
+            ("headless replay", new_headless(true)),
+            ("headless live", new_headless(false)),
+        ] {
+            let mut display = platform
+                .open_display(0, None, 320, 240)
+                .unwrap_or_else(|error| panic!("{name} display: {error}"));
+            let frame = PresentFrame {
+                force_redraw: 0,
+                transition: 0,
+                fade: 0,
+                layers: Vec::new(),
+            };
+            let captured = display
+                .present(&frame, &mut |_, _| Some(3))
+                .unwrap_or_else(|| panic!("{name} captured no frame"));
+            assert_eq!(
+                (captured.generation, captured.width, captured.height),
+                (3, 320, 240)
+            );
+            assert!(platform.poll_input().is_empty(), "{name}");
+            let devices = platform
+                .joysticks()
+                .unwrap_or_else(|_| panic!("{name} joysticks"));
+            assert_eq!(devices.names(), Ok(Vec::new()), "{name}");
+        }
     }
 }

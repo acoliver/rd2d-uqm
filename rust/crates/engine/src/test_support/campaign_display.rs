@@ -83,8 +83,6 @@ impl CampaignDisplay {
             }
         }
         std::fs::write(directory.path().join("sale.txt"), sale)?;
-        std::env::set_var("SDL_VIDEODRIVER", "dummy");
-        std::env::set_var("SDL_AUDIODRIVER", "dummy");
         let renderer = game.kernel.renderer.clone();
         renderer
             .init_graphics(crate::host::platform(), 1, 0, options, 320, 240)

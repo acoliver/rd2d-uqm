@@ -51,7 +51,11 @@ fn run() -> i32 {
         eprintln!("Logging setup failed: {error}");
         return 1;
     }
-    uqm_platform::install(parsed.replay.is_some());
+    if parsed.headless_display {
+        uqm_platform::install_headless(parsed.replay.is_some());
+    } else {
+        uqm_platform::install(parsed.replay.is_some());
+    }
     let status = launch(&args, &parsed);
     if let Err(error) = logging::finish() {
         eprintln!("Log finalization failed: {error}");

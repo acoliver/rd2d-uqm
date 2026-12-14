@@ -67,8 +67,6 @@ fn start_replay(root: &Path, peer: usize, port: u16) -> Result<Replay> {
             .arg("--contentdir")
             .arg(root.join("content"))
             .args(["--res", "320x240", "--scale", "none"])
-            .env("SDL_VIDEODRIVER", "dummy")
-            .env("SDL_AUDIODRIVER", "dummy")
             .env("UQM_PARITY", "1")
             .env_remove("UQM_REPLAY_JITTER")
             .stdout(Stdio::from(stdout))

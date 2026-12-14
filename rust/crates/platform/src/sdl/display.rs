@@ -403,7 +403,11 @@ impl Display for SdlDisplay {
         // The SDL window id is this display's own token. SDL does not report
         // the OS window number, so the evidence layer binds it by PID and
         // geometry instead.
-        (WindowToken(u64::from(window.id())), 0, (x, y, width, height))
+        (
+            WindowToken(u64::from(window.id())),
+            0,
+            (x, y, width, height),
+        )
     }
 
     fn record(&mut self, sample: PresentationSample) {

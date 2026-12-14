@@ -175,10 +175,11 @@ impl PreparedLaunch {
                 command.env_remove(name);
             }
         }
+        // The private Xvfb lane drives X11 explicitly: winit is told to use
+        // its X11 backend and cannot pick a Wayland compositor by accident.
         command
-            .env("SDL_VIDEODRIVER", "x11")
-            .env("SDL_RENDER_DRIVER", "software")
-            .env("SDL_AUDIODRIVER", "pulseaudio");
+            .env("WINIT_UNIX_BACKEND", "x11")
+            .env_remove("WAYLAND_DISPLAY");
         let mut child = command
             .spawn()
             .map_err(|e| format!("spawn pinned X11 child: {e}"))?;

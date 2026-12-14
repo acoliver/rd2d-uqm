@@ -1,4 +1,4 @@
-//! Durable checkpoint receipts for the Linux X11 SDL finale proof.
+//! Durable checkpoint receipts for the Linux X11 finale proof.
 //!
 //! One receipt is retained per presentation binding that must be
 //! acknowledged, so a replay can check each retained prefix against the
@@ -52,7 +52,7 @@ pub(super) struct X11WindowObservation {
     pub client_bounds: NativeWindowBounds,
 }
 
-/// The caller-verified reference to the SDL readback PNG for one capture
+/// The caller-verified reference to the output readback PNG for one capture
 /// action, and the exact encoded bytes the caller compared pixel-wise. The
 /// capture sequence and presentation come from the caller's verified trace
 /// prefix, mirroring `NativeCheckpoint::capture_reference`; the caller
@@ -69,7 +69,7 @@ pub(super) struct VisualObligation {
     pub capture_trace_sequence: u64,
     /// Presentation evidence of the verified capture reference record.
     pub presentation: PresentationEvidence,
-    /// Encoded bytes of the reference SDL readback PNG, digested here.
+    /// Encoded bytes of the reference output readback PNG, digested here.
     pub reference_png: Vec<u8>,
     /// Encoded bytes of the X11 `import -window` grab, digested and
     /// retained here.

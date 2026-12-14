@@ -7,7 +7,6 @@ fn launch(root: &Path, arguments: &[&str]) -> std::io::Result<Output> {
         .args(arguments)
         .current_dir(root)
         .env("HOME", root)
-        .env("SDL_VIDEODRIVER", "uqm-intentionally-unavailable")
         .env("RUST_LOG", "debug")
         .env_remove("UQM_CONFIG_DIR")
         .env_remove("UQM_SAVE_DIR")
@@ -16,7 +15,7 @@ fn launch(root: &Path, arguments: &[&str]) -> std::io::Result<Output> {
 }
 
 #[test]
-fn help_version_and_invalid_options_do_not_create_files_or_start_sdl() {
+fn help_version_and_invalid_options_do_not_create_files_or_open_a_display() {
     for (arguments, status, text) in [
         (vec!["--help"], 0, "--contentdir"),
         (vec!["--version"], 0, env!("CARGO_PKG_VERSION")),
