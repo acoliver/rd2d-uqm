@@ -89,18 +89,20 @@ impl Display for HeadlessDisplay {
             transition_amount: frame.transition,
             fade_amount: frame.fade,
         });
-        compose_layers(frame, &mut self.composed);
         self.presentation_count = self.presentation_count.saturating_add(1);
-        let presented =
-            capture(self.presentation_count, &self.samples).map(|generation| PresentedFrame {
+        let generation = capture(self.presentation_count, &self.samples);
+        self.samples.clear();
+        // Only a captured frame is ever read, so only it is composed.
+        generation.map(|generation| {
+            compose_layers(frame, &mut self.composed);
+            PresentedFrame {
                 count: self.presentation_count,
                 generation,
                 width: self.output.0,
                 height: self.output.1,
                 rgba: scale_to_output(&self.composed, self.output),
-            });
-        self.samples.clear();
-        presented
+            }
+        })
     }
 
     fn record(&mut self, sample: PresentationSample) {
