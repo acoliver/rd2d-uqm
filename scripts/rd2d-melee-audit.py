@@ -33,12 +33,14 @@ def receipt(evidence):
             path, "teardown did not complete successfully")
 
 
-def backend_log(path):
-    """Require RD submission evidence; there is no SDL backend to compare."""
+def backend_log(path, backend="rd2d"):
+    """Require RD submission evidence. `backend="sdl"` only reads archived SDL logs."""
     text = path.read_text()
-    require("RD2D_FIRST_SUBMIT:" in text, path, "missing RD2D first-submit marker")
-    require(re.search(r"^RD2D_ADAPTER: .*\bbackend=Metal\b", text, re.M), path,
-            "no Metal adapter marker")
+    require(("RD2D_FIRST_SUBMIT:" in text) == (backend == "rd2d"), path,
+            f"submission marker does not match {backend}")
+    if backend == "rd2d":
+        require(re.search(r"^RD2D_ADAPTER: .*\bbackend=Metal\b", text, re.M), path,
+                "no Metal adapter marker")
     return text
 
 
@@ -48,7 +50,7 @@ def held_artifacts(run, case_log, backend):
     result_path = run / "result.txt"
     result = result_path.read_text()
     binding = re.search(r"^UQM PID: (\d+)\nWindow ID: (\d+)$", result, re.M)
-    require(binding and f"\nBackend: rd2d\nExit Code: 0\n" in result, result_path,
+    require(binding and f"\nBackend: {backend}\nExit Code: 0\n" in result, result_path,
             "missing window identity or successful backend result")
     pid, window = binding.groups()
     harness = case_log.read_text()
@@ -81,7 +83,8 @@ def audit(ship, proof, timing=None, candidate=None):
         pacing = runpy.run_path(str(SCRIPTS / "rd2d-melee-timing.py"))["summarize"]
         timing_summaries = json.loads((timing / "summary.json").read_text())
     result = {}
-    for backend in ("rd2d",):
+    # Archived proofs hold an SDL case next to the RD one; a new proof holds RD only.
+    for backend in [name for name in ("sdl", "rd2d") if f"{ship}-{name}" in summaries]:
         case = f"{ship}-{backend}"
         reported = summaries[case]
         run = Path(reported["run"])
@@ -91,7 +94,7 @@ def audit(ship, proof, timing=None, candidate=None):
             require(candidate_digest(digest_path) == expected_digest, digest_path,
                     "held binary differs from the candidate build")
             record["binary_sha256"] = expected_digest
-        observed = activation(backend_log(run / "logs/stdout.log").splitlines(), ship)
+        observed = activation(backend_log(run / "logs/stdout.log", backend).splitlines(), ship)
         require(observed == {k: v for k, v in reported.items() if k != "run"}, run,
                 "raw activation differs from the stored summary")
         record.update(observed)
@@ -99,7 +102,7 @@ def audit(ship, proof, timing=None, candidate=None):
             folder = timing / case
             evidence = folder / "evidence"
             receipt(evidence)
-            log = backend_log(folder / "uqm.log")
+            log = backend_log(folder / "uqm.log", backend)
             if expected_digest is not None:
                 digest_path = folder / "binary.sha256"
                 require(candidate_digest(digest_path) == expected_digest, digest_path,
@@ -111,6 +114,7 @@ def audit(ship, proof, timing=None, candidate=None):
             require(raw == timing_summaries[case], folder, "raw pacing differs from the stored summary")
             record["pacing"] = raw
         result[backend] = record
+    require("rd2d" in result, proof, "the proof holds no RD case")
     return result
 
 

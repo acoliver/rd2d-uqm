@@ -196,17 +196,18 @@ def marker_replay(run, log, picker, gap):
 
 def replay(directory, digest, timing, audit, *, picker_gap=False):
     saved = json.loads((directory / "summary.json").read_text())
-    if set(saved) != {"rd2d"}:
-        raise ValueError(f"{directory}: expected the RD stream")
+    # An archived pilot holds an SDL stream next to the RD one; a new pilot holds RD only.
+    if set(saved) not in ({"rd2d"}, {"sdl", "rd2d"}):
+        raise ValueError(f"{directory}: expected the RD stream, with the archived SDL one at most")
     report = {}
-    for backend in ("rd2d",):
+    for backend in sorted(saved, reverse=True):
         run = directory / backend
         binding = json.loads((run / "binding.json").read_text())
         if binding["binary_sha256"] != digest:
             raise ValueError(f"{run}: candidate digest differs from recorded binding")
         evidence = run / "evidence"
         audit["receipt"](evidence)
-        log = audit["backend_log"](run / "uqm.log")
+        log = audit["backend_log"](run / "uqm.log", backend)
         summary = dict(timing=timing["summarize"](evidence, (1, 1)),
                        window=sample_summary(run / "window.jsonl", binding["pid"], binding["window_id"]))
         if binding.get("align_clock"):
@@ -225,6 +226,12 @@ def replay(directory, digest, timing, audit, *, picker_gap=False):
             if binding["frame_marker"] != 1 or not binding.get("align_clock"):
                 raise ValueError(f"{run}: invalid frame marker binding")
             report[backend]["frame_marker"] = marker_replay(run, log, summary["picker_window"], gap)
+    if "sdl" in report:
+        sdl, rd2d = (report[backend]["binding"] for backend in ("sdl", "rd2d"))
+        for key, name in (("scenario", "scenarios"), ("frame_marker", "marker modes"),
+                          ("loop_timing", "loop timing modes")):
+            if sdl.get(key) != rd2d.get(key):
+                raise ValueError(f"{directory}: SDL and RD2D used different {name}")
     return report
 
 
