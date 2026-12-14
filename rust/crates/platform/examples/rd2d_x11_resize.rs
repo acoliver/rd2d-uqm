@@ -129,7 +129,7 @@ fn main() {
 
     assert_eq!(
         id_before, id_after,
-        "resize must keep the same SDL window: {id_before} -> {id_after}"
+        "resize must keep the same SDL window: {id_before:?} -> {id_after:?}"
     );
     assert_eq!(
         (bounds_before.2, bounds_before.3),
@@ -145,5 +145,5 @@ fn main() {
     // Explicitly drop display before returning success.
     drop(display);
 
-    println!("PHASE: resize_proof_passed id={id_after} {bounds_before:?} -> {bounds_after:?}");
+    println!("PHASE: resize_proof_passed id={id_after:?} {bounds_before:?} -> {bounds_after:?}");
 }

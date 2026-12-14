@@ -157,7 +157,7 @@ mod tests {
     #[test]
     fn a_captured_frame_carries_the_composed_pixels_count_and_generation() {
         let mut display = HeadlessDisplay::open(320, 240).unwrap();
-        let canvas = solid(0x102030_00);
+        let canvas = solid(0x1020_3000);
         assert_eq!(present(&mut display, &canvas, None), None);
         let frame = present(&mut display, &canvas, Some(7)).unwrap();
         assert_eq!((frame.count, frame.generation), (2, 7));
@@ -175,7 +175,7 @@ mod tests {
     fn a_larger_output_repeats_each_logical_pixel_and_keeps_the_aspect() {
         let mut display = HeadlessDisplay::open(640, 480).unwrap();
         let mut canvas = solid(0);
-        canvas.words_mut()[0] = 0xff0000_00;
+        canvas.words_mut()[0] = 0xff00_0000;
         let frame = present(&mut display, &canvas, Some(1)).unwrap();
         assert_eq!((frame.width, frame.height), (640, 480));
         let pixel = |x: usize, y: usize| {
@@ -187,8 +187,8 @@ mod tests {
         assert_eq!(pixel(2, 0), [0, 0, 0]);
 
         let mut wide = HeadlessDisplay::open(800, 480).unwrap();
-        let mut canvas = solid(0x00ff00_00);
-        canvas.words_mut()[0] = 0xff0000_00;
+        let mut canvas = solid(0x00ff_0000);
+        canvas.words_mut()[0] = 0xff00_0000;
         let frame = present(&mut wide, &canvas, Some(1)).unwrap();
         let at = |x: usize| (240 * 800 + x) * 4;
         // 800x480 holds a 640x480 picture centered with 80 pixel bars.

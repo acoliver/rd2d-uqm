@@ -1,8 +1,11 @@
 //! X11 client capture for a trusted child on a private display.
 
 use super::NativeWindowBounds;
+#[cfg(target_os = "linux")]
 use std::io::Read as _;
+#[cfg(target_os = "linux")]
 use std::process::{Command, Stdio};
+#[cfg(target_os = "linux")]
 use std::time::Instant;
 
 const QUERY_LIMIT: usize = 64 * 1024;

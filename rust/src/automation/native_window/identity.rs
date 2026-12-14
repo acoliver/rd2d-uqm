@@ -9,7 +9,7 @@
 //! written.
 
 use super::{
-    is_lower_hex, NativeWindowBounds, NativeWindowChildState, ObservedNativeWindow,
+    is_lower_hex, NativeWindowChildState, ObservedNativeWindow,
     COMMITTED_NATIVE_WINDOW_STATE_SCHEMA, COMMITTED_WINDOW_STATE_SCHEMA,
     NATIVE_WINDOW_STATE_SCHEMA,
 };
@@ -114,7 +114,7 @@ pub(super) fn resolve_os_window(
         let number = uqm_platform::macos::window_number_at(pid, client).map_err(|error| {
             format!("bind the native window by PID {pid} and {client:?}: {error}")
         })?;
-        return Ok(NativeOsWindow::MacosWindowNumber(number));
+        Ok(NativeOsWindow::MacosWindowNumber(number))
     }
     #[cfg(not(target_os = "macos"))]
     {
@@ -193,7 +193,9 @@ pub(crate) fn verify_client_crop(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::automation::native_window::{NativeTracePrefix, NativeWindowSemanticSnapshot};
+    use crate::automation::native_window::{
+        NativeTracePrefix, NativeWindowBounds, NativeWindowSemanticSnapshot,
+    };
 
     /// Both observer checks, in the order the runner makes them.
     fn verify_state_matches_observed(
