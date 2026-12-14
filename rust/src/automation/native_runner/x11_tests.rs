@@ -119,6 +119,7 @@ fn rejects_non_png_and_propagates_capture_failure() {
     assert_eq!(result.err().unwrap(), "import timeout");
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn linux_tool_process_respects_output_and_time_budgets() {
     let budget = Instant::now() + Duration::from_secs(3);

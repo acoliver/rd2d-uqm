@@ -15,9 +15,9 @@ BINARY = b"candidate-uqm-binary"
 SHA256 = hashlib.sha256(BINARY).hexdigest()
 
 
-def build_run(root, *, backend="sdl", labels=("one", "two"), trace_terminal="success",
+def build_run(root, *, backend="rd2d", labels=("one", "two"), trace_terminal="success",
               drop_capture=None, drop_teardown=False, drop_trace=False,
-              sha256=SHA256, rd2d=True):
+              sha256=SHA256):
     """Create a retained proof-run directory with valid M1-style evidence."""
     run_dir = root / f"run-{backend}"
     evidence = run_dir / "evidence" / "captures"
@@ -44,15 +44,14 @@ def build_run(root, *, backend="sdl", labels=("one", "two"), trace_terminal="suc
     stdout = ["RD2D_INIT: flags=0x100 (256) width=1280 height=960 "
               "pin=57e96002a6a917d5122fedc7f1c031149d0b47fb+local-patch",
               "RD2D_ADAPTER: Apple M4 Max backend=Metal driver=\"\""]
-    if rd2d:
-        stdout.append("RD2D_FIRST_SUBMIT: first successful RD submit")
-        stdout.extend(f"RD2D: presented={n * 60} submitted={n * 60 - 1}" for n in (1, 5, 30))
+    stdout.append("RD2D_FIRST_SUBMIT: first successful RD submit")
+    stdout.extend(f"RD2D: presented={n * 60} submitted={n * 60 - 1}" for n in (1, 5, 30))
     (logs / "stdout.log").write_text("\n".join(stdout) + "\n")
     return run_dir
 
 
 def build_log_dir(root, *, scenarios=("super-melee-two-local-players-v1",),
-                  backends=("sdl", "rd2d"), completed=True, exit_status=0,
+                  backends=("rd2d",), completed=True, exit_status=0,
                   runs=None):
     """Create driver logs plus a status.txt in the m2-local-acceptance layout."""
     log_dir = root / "logs"
@@ -75,7 +74,7 @@ def build_log_dir(root, *, scenarios=("super-melee-two-local-players-v1",),
 
 
 def replay_summary(root, *, scenarios=("super-melee-two-local-players-v1",),
-                   backends=("sdl", "rd2d"), runs=None, completed=True,
+                   backends=("rd2d",), runs=None, completed=True,
                    exit_status=0, log_dir=None):
     """Replay with the acceptance matrix narrowed to the scenarios/backends under test,
     so partial synthetic fixtures fail only on their own evidence, not on the
@@ -91,11 +90,11 @@ class GoodEvidenceTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             summary = replay_summary(root, scenarios=("super-melee-two-local-players-v1",),
-                                     backends=("sdl",))
+                                     backends=("rd2d",))
             case = summary["cases"][0]
             self.assertTrue(case["passed"], case["errors"])
             self.assertEqual(case["scenario"], "super-melee-two-local-players-v1")
-            self.assertEqual(case["backend"], "sdl")
+            self.assertEqual(case["backend"], "rd2d")
             self.assertEqual(case["pid"], 47537)
             self.assertEqual(case["window_id"], 12668)
             self.assertEqual(case["driver_status"], 0)
@@ -120,7 +119,7 @@ class GoodEvidenceTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             summary = replay_summary(root, scenarios=("super-melee-two-local-players-v1",),
-                                     backends=("sdl",))
+                                     backends=("rd2d",))
             case = summary["cases"][0]
             self.assertTrue(case["assertions"]["durable_successful_teardown"])
             self.assertTrue(case["assertions"]["trace_terminal_success"])
@@ -131,9 +130,9 @@ class RejectedEvidenceTests(unittest.TestCase):
     def test_mismatched_binary_sha_fails_case_and_overall(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            run = build_run(root / "run-sdl", sha256="0" * 64)
+            run = build_run(root / "run-rd2d", sha256="0" * 64)
             summary = replay_summary(root, scenarios=("super-melee-two-local-players-v1",),
-                                     backends=("sdl",), runs={("super-melee-two-local-players-v1", "sdl"): run})
+                                     backends=("rd2d",), runs={("super-melee-two-local-players-v1", "rd2d"): run})
             case = summary["cases"][0]
             self.assertFalse(case["passed"])
             self.assertFalse(case["assertions"]["binary_sha_matches_expected"])
@@ -142,9 +141,9 @@ class RejectedEvidenceTests(unittest.TestCase):
     def test_failed_trace_terminal_reason_fails(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            run = build_run(root / "run-sdl", trace_terminal="timeout")
+            run = build_run(root / "run-rd2d", trace_terminal="timeout")
             summary = replay_summary(root, scenarios=("super-melee-two-local-players-v1",),
-                                     backends=("sdl",), runs={("super-melee-two-local-players-v1", "sdl"): run})
+                                     backends=("rd2d",), runs={("super-melee-two-local-players-v1", "rd2d"): run})
             case = summary["cases"][0]
             self.assertFalse(case["passed"])
             self.assertFalse(case["assertions"]["trace_terminal_success"])
@@ -153,9 +152,9 @@ class RejectedEvidenceTests(unittest.TestCase):
     def test_missing_capture_file_fails(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            run = build_run(root / "run-sdl", drop_capture="two")
+            run = build_run(root / "run-rd2d", drop_capture="two")
             summary = replay_summary(root, scenarios=("super-melee-two-local-players-v1",),
-                                     backends=("sdl",), runs={("super-melee-two-local-players-v1", "sdl"): run})
+                                     backends=("rd2d",), runs={("super-melee-two-local-players-v1", "rd2d"): run})
             case = summary["cases"][0]
             self.assertFalse(case["passed"])
             self.assertFalse(case["assertions"]["ordered_captures_with_sha256"])
@@ -164,9 +163,9 @@ class RejectedEvidenceTests(unittest.TestCase):
     def test_missing_teardown_receipt_fails(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            run = build_run(root / "run-sdl", drop_teardown=True)
+            run = build_run(root / "run-rd2d", drop_teardown=True)
             summary = replay_summary(root, scenarios=("super-melee-two-local-players-v1",),
-                                     backends=("sdl",), runs={("super-melee-two-local-players-v1", "sdl"): run})
+                                     backends=("rd2d",), runs={("super-melee-two-local-players-v1", "rd2d"): run})
             case = summary["cases"][0]
             self.assertFalse(case["passed"])
             self.assertFalse(case["assertions"]["durable_successful_teardown"])
@@ -175,7 +174,7 @@ class RejectedEvidenceTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             summary = replay_summary(root, scenarios=("super-melee-two-local-players-v1",),
-                                     backends=("sdl",), exit_status=1)
+                                     backends=("rd2d",), exit_status=1)
             case = summary["cases"][0]
             self.assertFalse(case["passed"])
             self.assertEqual(summary["failed_cases"], [case["case"]])
@@ -185,7 +184,7 @@ class RejectedEvidenceTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             summary = replay_summary(root, scenarios=("super-melee-two-local-players-v1",),
-                                     backends=("sdl",), completed=False)
+                                     backends=("rd2d",), completed=False)
             case = summary["cases"][0]
             self.assertFalse(case["passed"])
             self.assertFalse(summary["overall_passed"])
@@ -194,30 +193,31 @@ class RejectedEvidenceTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             log_dir = build_log_dir(root, scenarios=("super-melee-two-local-players-v1",),
-                                    backends=("sdl",))
-            summary = REPLAY["replay"](log_dir, SHA256)
-            # The rd2d matrix cell has no driver log at all.
-            rd2d_case = next(case for case in summary["cases"]
-                             if case["backend"] == "rd2d")
-            self.assertFalse(rd2d_case["passed"])
+                                    backends=("rd2d",))
+            summary = REPLAY["replay"](log_dir, SHA256,
+                                       scenarios=("super-melee-mutual-loss-v1",))
+            # The mutual-loss matrix cell has no driver log at all.
+            missing_case = next(case for case in summary["cases"]
+                                if case["scenario"] == "super-melee-mutual-loss-v1")
+            self.assertFalse(missing_case["passed"])
             self.assertTrue(any("driver log missing" in error
-                                for error in rd2d_case["errors"]))
+                                for error in missing_case["errors"]))
             self.assertFalse(summary["overall_passed"])
 
     def test_failed_case_does_not_mask_passing_sibling(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            good = build_run(root / "run-sdl")
-            bad = build_run(root / "run-rd2d", drop_trace=True)
+            good = build_run(root / "run-good")
+            bad = build_run(root / "run-bad", drop_trace=True)
             summary = replay_summary(
-                root, scenarios=("super-melee-two-local-players-v1",),
-                backends=("sdl", "rd2d"),
-                runs={("super-melee-two-local-players-v1", "sdl"): good,
-                      ("super-melee-two-local-players-v1", "rd2d"): bad})
+                root, scenarios=("super-melee-two-local-players-v1",
+                                 "super-melee-mutual-loss-v1"),
+                runs={("super-melee-two-local-players-v1", "rd2d"): good,
+                      ("super-melee-mutual-loss-v1", "rd2d"): bad})
             self.assertEqual(summary["passed_cases"],
-                             ["super-melee-two-local-players-v1-sdl"])
-            self.assertEqual(summary["failed_cases"],
                              ["super-melee-two-local-players-v1-rd2d"])
+            self.assertEqual(summary["failed_cases"],
+                             ["super-melee-mutual-loss-v1-rd2d"])
             self.assertFalse(summary["overall_passed"])
 
 

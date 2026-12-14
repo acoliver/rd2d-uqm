@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Exercise stock Super Melee ships with real inputs on SDL and RD2D."""
+"""Exercise stock Super Melee ships with real inputs on the default RD/winit build."""
 import argparse
 import json
 import math
@@ -284,7 +284,7 @@ def activations(lines, name):
     raise ValueError(f"{name}: no matching live special activation after the primary")
 
 
-def held_run(work, script, backend, fleet, name, binary=None):
+def held_run(work, script, fleet, name, binary=None):
     env = os.environ.copy()
     env.pop("UQM_LOOP_TIMING", None)
     env.pop("UQM_RD2D_TIMING", None)
@@ -294,9 +294,7 @@ def held_run(work, script, backend, fleet, name, binary=None):
     args = ["bash", str(PROOF), "--unfiltered", "--fleet-file", str(fleet), str(script)]
     if binary is not None:
         args[2:2] = ["--binary", str(binary)]
-    if backend == "sdl":
-        args.insert(2, "--sdl")
-    log = work / f"{name}-{backend}.log"
+    log = work / f"{name}-rd2d.log"
     with log.open("w") as stream:
         with subprocess.Popen(args, stdout=stream, stderr=subprocess.STDOUT, env=env) as child:
             try:
@@ -306,7 +304,7 @@ def held_run(work, script, backend, fleet, name, binary=None):
                     child.terminate()
                     child.wait()
     if code:
-        raise RuntimeError(f"{name} {backend} proof exited {code}; see {log}")
+        raise RuntimeError(f"{name} proof exited {code}; see {log}")
     run = next(Path(line.split("Run directory: ", 1)[1])
                for line in log.read_text().splitlines() if "Run directory: " in line)
     with (run / "logs/stdout.log").open() as lines:
@@ -343,13 +341,12 @@ def main():
         fleet.write_bytes(bytes([SHIPS[name][0]] + [255] * 13) + name.capitalize().encode().ljust(55, b"\0"))
         script = work / f"{name}.json"
         script.write_text(json.dumps(scenario(reference, name, held=not timing), indent=2) + "\n")
-        for backend in ("sdl", "rd2d"):
-            case = f"{name}-{backend}"
-            print(case, flush=True)
-            results[case] = (timing(work / case, script, backend, None, fleet_file=fleet,
-                                    fleet_counts=(1, 1), binary=options.binary) if timing else
-                             held_run(work, script, backend, fleet, name, binary=options.binary))
-            (work / "summary.json").write_text(json.dumps(results, indent=2) + "\n")
+        case = f"{name}-rd2d"
+        print(case, flush=True)
+        results[case] = (timing(work / case, script, None, fleet_file=fleet,
+                                fleet_counts=(1, 1), binary=options.binary) if timing else
+                         held_run(work, script, fleet, name, binary=options.binary))
+        (work / "summary.json").write_text(json.dumps(results, indent=2) + "\n")
     print(json.dumps(results, indent=2))
 
 

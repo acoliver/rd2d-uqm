@@ -17,7 +17,11 @@ use sha2::{Digest, Sha256};
 use uqm_platform::os as sys;
 pub const NATIVE_WINDOW_CONFIG_SCHEMA: &str = "uqm-native-window-config-v1";
 pub const NATIVE_WINDOW_STATE_SCHEMA: &str = "uqm-native-window-state-v1";
+/// Legacy committed SDL-era state schema. Readers keep it for sealed bundles;
+/// new publications use COMMITTED_NATIVE_WINDOW_STATE_SCHEMA.
 pub(super) const COMMITTED_WINDOW_STATE_SCHEMA: &str = "uqm-native-window-state-v2";
+pub(super) const COMMITTED_NATIVE_WINDOW_STATE_SCHEMA: &str =
+    "uqm-native-window-state-v3";
 pub const NATIVE_WINDOW_ACK_SCHEMA: &str = "uqm-native-window-ack-v1";
 const NATIVE_CONTROL_FILE_MAX_BYTES: u64 = 65_536;
 
@@ -103,7 +107,14 @@ pub struct NativeWindowChildState {
     pub schema: String,
     pub nonce: String,
     pub pid: u32,
-    pub sdl_window_id: u32,
+    /// SDL-era window id. Only legacy v1/v2 publications carry it; sealed
+    /// bundles keep their original identity, new publications never set it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sdl_window_id: Option<u32>,
+    /// Opaque engine window token from the platform, never an OS id. Required
+    /// and nonzero on committed v3 publications.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub window_token: Option<u64>,
     pub committed_presentation: u64,
     pub shown: bool,
     pub requested_client_bounds: NativeWindowBounds,
@@ -120,7 +131,14 @@ impl NativeWindowChildState {
             COMMITTED_WINDOW_STATE_SCHEMA => self
                 .trace_prefix
                 .as_ref()
-                .is_some_and(|prefix| prefix.byte_length > 0 && is_lower_hex(&prefix.sha256, 64)),
+                .is_some_and(|prefix| prefix.byte_length > 0 && is_lower_hex(&prefix.sha256, 64))
+                && self.window_token.is_none(),
+            COMMITTED_NATIVE_WINDOW_STATE_SCHEMA => self
+                .trace_prefix
+                .as_ref()
+                .is_some_and(|prefix| prefix.byte_length > 0 && is_lower_hex(&prefix.sha256, 64))
+                && self.window_token.is_some_and(|token| token != 0)
+                && self.sdl_window_id.is_none(),
             _ => false,
         }
     }
@@ -1615,7 +1633,7 @@ pub(crate) fn record_native_window_presentation(
     let Some(config) = active_native_window_config() else {
         return Ok(());
     };
-    let Some((sdl_window_id, (x, y, width, height))) =
+    let Some((platform_window_id, (x, y, width, height))) =
         renderer.native_window(committed_presentation == 1)
     else {
         return Err("graphics state is unavailable for native-window proof".to_string());
@@ -1623,10 +1641,13 @@ pub(crate) fn record_native_window_presentation(
     let (trace_record_count, accepted_player_inputs, verified_battle_frames) =
         observer.native_window_semantic_snapshot();
     let state = NativeWindowChildState {
-        schema: COMMITTED_WINDOW_STATE_SCHEMA.to_string(),
+        schema: COMMITTED_NATIVE_WINDOW_STATE_SCHEMA.to_string(),
         nonce: config.nonce.clone(),
         pid: std::process::id(),
-        sdl_window_id,
+        sdl_window_id: None,
+        // The SDL-era display hook returns the SDL window id here; the engine
+        // WindowToken arrives with the winit host (contract A/C merge).
+        window_token: u64::try_from(platform_window_id).ok(),
         committed_presentation,
         shown: true,
         requested_client_bounds: config.client_bounds,
@@ -1675,7 +1696,7 @@ pub fn publish_native_window_state(state: &NativeWindowChildState) -> Result<(),
     if !state.has_valid_schema()
         || state.nonce != config.nonce
         || state.pid != std::process::id()
-        || state.sdl_window_id == 0
+        || state.sdl_window_id.unwrap_or(0) == 0 && state.window_token.is_none()
         || state.requested_client_bounds != config.client_bounds
         || validate_bounds(state.client_bounds).is_err()
     {
@@ -1793,7 +1814,7 @@ fn validate_native_window_state_bytes(
     if !state.has_valid_schema()
         || state.nonce != expected_nonce
         || state.pid != expected_pid
-        || state.sdl_window_id == 0
+        || state.sdl_window_id.unwrap_or(0) == 0 && state.window_token.is_none()
         || state.requested_client_bounds != expected_bounds
         || validate_bounds(state.client_bounds).is_err()
     {
@@ -4179,7 +4200,8 @@ mod tests {
                 schema: NATIVE_WINDOW_STATE_SCHEMA.to_string(),
                 nonce: receipt.binding.process.nonce.clone(),
                 pid: receipt.binding.process.pid,
-                sdl_window_id: 17,
+                sdl_window_id: Some(17),
+                window_token: None,
                 committed_presentation: 300,
                 shown: true,
                 requested_client_bounds: receipt.binding.client_bounds,
@@ -4263,7 +4285,8 @@ mod tests {
                         schema: NATIVE_WINDOW_STATE_SCHEMA.to_string(),
                         nonce: receipt.binding.process.nonce.clone(),
                         pid: receipt.binding.process.pid,
-                        sdl_window_id: 17,
+                        sdl_window_id: Some(17),
+                        window_token: None,
                         committed_presentation: observation.committed_presentation,
                         shown: true,
                         requested_client_bounds: receipt.binding.client_bounds,
@@ -4542,7 +4565,9 @@ mod tests {
                 .take(state.semantic.trace_record_count as usize)
                 .map(<[u8]>::len)
                 .sum::<usize>();
-            state.schema = COMMITTED_WINDOW_STATE_SCHEMA.to_string();
+            state.schema = COMMITTED_NATIVE_WINDOW_STATE_SCHEMA.to_string();
+            state.sdl_window_id = None;
+            state.window_token = Some(17);
             state.trace_prefix = Some(NativeTracePrefix {
                 byte_length: prefix_len as u64,
                 sha256: format!("{:x}", Sha256::digest(&trace[..prefix_len])),
@@ -5127,7 +5152,7 @@ mod tests {
         let state_path = root.path().join("automation/native-window-state.json");
         let state_bytes = fs::read(&state_path).unwrap();
         let mut state: NativeWindowChildState = serde_json::from_slice(&state_bytes).unwrap();
-        state.sdl_window_id = 0;
+        state.sdl_window_id = None;
         fs::write(&state_path, serde_json::to_vec(&state).unwrap()).unwrap();
         let mut coherent_state_tamper = manifest.clone();
         coherent_state_tamper.retained_files =
@@ -5842,7 +5867,8 @@ mod tests {
             schema: NATIVE_WINDOW_STATE_SCHEMA.to_string(),
             nonce: nonce.clone(),
             pid: std::process::id(),
-            sdl_window_id: 17,
+            sdl_window_id: Some(17),
+            window_token: None,
             committed_presentation: 41,
             shown: true,
             requested_client_bounds: bounds,
@@ -6087,7 +6113,8 @@ mod tests {
                 schema: NATIVE_WINDOW_STATE_SCHEMA.to_string(),
                 nonce: "a".repeat(64),
                 pid: 42,
-                sdl_window_id: 7,
+                sdl_window_id: Some(7),
+                window_token: None,
                 committed_presentation: 1,
                 shown: true,
                 requested_client_bounds: bounds,

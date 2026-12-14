@@ -4,9 +4,9 @@
 Inputs are the driver logs under tmp/rd2d/logs/m2-local-acceptance (each with a
 'Run directory:' line naming a retained rd2d-m1-proof.sh run) plus status.txt,
 which records the authoritative per-case driver exit status. For each case this
-reports scenario/backend/PID/window, ordered capture labels with SHA-256,
-durable teardown and trace assertions, and (for RD2D) Metal backend, local pin,
-and first/continuing submit evidence from the retained stdout.log.
+reports scenario/PID/window, ordered capture labels with SHA-256, durable
+teardown and trace assertions, and Metal backend, local pin, and first/
+continuing submit evidence from the retained stdout.log.
 
 Diagnostic failed and missing cases are preserved in the aggregate and fail the
 overall replay rather than being silently treated as passes. No screenshot is
@@ -24,7 +24,7 @@ from pathlib import Path
 
 
 EXPECTED_CAPTURE_ORDER_NOTE = "captures follow trace.jsonl order"
-STATUS_LINE = re.compile(r"^(\S+)\s+(sdl|rd2d)\s+(\d+)\s*$", re.M)
+STATUS_LINE = re.compile(r"^(\S+)\s+(rd2d)\s+(\d+)\s*$", re.M)
 RUN_DIR = re.compile(r"Run directory:\s+(/\S+)")
 UQM_PID = re.compile(r"UQM PID:\s+(\d+)")
 WINDOW_ID = re.compile(r"Found window ID:\s+(\d+)")
@@ -36,11 +36,12 @@ TEARDOWN_SCHEMA = "uqm-teardown-v1"
 TEARDOWN_REQUIRED = {"terminal": "success", "game_status": 0, "process_status": 0,
                      "runtime_finalized": True, "runtime_deactivated": True,
                      "callbacks_quiescent": True, "trace_durable": True}
-# The M2 acceptance matrix: ordinary local scenarios on both backends. A case in
-# this matrix with no driver log or no passing evidence fails the overall replay.
+# The acceptance matrix: ordinary local scenarios on the default RD/winit
+# build. A case in this matrix with no driver log or no passing evidence fails
+# the overall replay.
 EXPECTED_SCENARIOS = ("super-melee-two-local-players-v1", "super-melee-mutual-loss-v1",
                       "super-melee-replacement-v1")
-EXPECTED_BACKENDS = ("sdl", "rd2d")
+EXPECTED_BACKENDS = ("rd2d",)
 
 
 def sha256_file(path):
@@ -100,13 +101,11 @@ def rd2d_evidence(run_dir):
 
 
 def case_identity(log_path):
-    """Derive (scenario, backend) from a driver log filename like super-melee-two-local-players-v1-sdl.log."""
+    """Derive (scenario, backend) from a driver log filename like super-melee-two-local-players-v1-rd2d.log."""
     stem = log_path.stem
     if stem.endswith("-rd2d"):
         return stem.removesuffix("-rd2d"), "rd2d"
-    if stem.endswith("-sdl"):
-        return stem.removesuffix("-sdl"), "sdl"
-    raise ValueError(f"driver log name must end in -sdl or -rd2d: {log_path.name}")
+    raise ValueError(f"driver log name must end in -rd2d: {log_path.name}")
 
 
 def load_case(log_path, statuses):
@@ -197,8 +196,7 @@ def load_case(log_path, statuses):
     if not case["captures"]:
         errors.append("no capture events in trace")
 
-    if case["backend"] == "rd2d":
-        case["rd2d"] = rd2d_evidence(run_dir)
+    case["rd2d"] = rd2d_evidence(run_dir)
 
     case["passed"] = not errors
     return case
@@ -221,13 +219,12 @@ def check_case(case, expected_binary_sha):
     assertions["trace_terminal_success"] = trace.get("run_end_reasons") == ["success"]
     assertions["ordered_captures_with_sha256"] = bool(case["captures"]) and all(
         "sha256" in capture for capture in case["captures"])
-    if case["backend"] == "rd2d":
-        rd2d = case["rd2d"] or {}
-        assertions["rd2d_metal_backend"] = rd2d.get("adapter_backend") == "Metal"
-        pin = rd2d.get("pin") or ""
-        assertions["rd2d_local_pin"] = pin.endswith("+local-patch") or pin.endswith("+local")
-        assertions["rd2d_first_submit"] = rd2d.get("first_submit") is True
-        assertions["rd2d_continuing_submits"] = rd2d.get("continuing_submits") is True
+    rd2d = case["rd2d"] or {}
+    assertions["rd2d_metal_backend"] = rd2d.get("adapter_backend") == "Metal"
+    pin = rd2d.get("pin") or ""
+    assertions["rd2d_local_pin"] = pin.endswith("+local-patch") or pin.endswith("+local")
+    assertions["rd2d_first_submit"] = rd2d.get("first_submit") is True
+    assertions["rd2d_continuing_submits"] = rd2d.get("continuing_submits") is True
     case["passed"] = (not case["errors"]
                       and all(assertions.values()))
     return case
@@ -245,10 +242,11 @@ def replay(log_dir, expected_binary_sha, *, scenarios=EXPECTED_SCENARIOS,
     """Load, check, and aggregate every driver case under log_dir, failing overall
     if any case is missing, incomplete, or diagnostically failed. The scenarios
     and backends parameters let a caller narrow the acceptance matrix; defaults
-    cover the M2 local matrix (two-local, mutual-loss, replacement/rematch)."""
+    cover the local matrix (two-local, mutual-loss, replacement/rematch) on the
+    RD/winit build."""
     statuses = parse_status_file(log_dir)
     log_paths = sorted(path for path in log_dir.glob("*.log")
-                       if path.stem.endswith(("-sdl", "-rd2d")))
+                       if path.stem.endswith("-rd2d"))
     cases = [check_case(load_case(path, statuses), expected_binary_sha)
              for path in log_paths]
     logged = {(case["scenario"], case["backend"]) for case in cases}

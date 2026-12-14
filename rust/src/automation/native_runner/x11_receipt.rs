@@ -335,8 +335,10 @@ fn validate_binding(
     obligations: &[CheckedObligation],
     records: &[TraceRecord],
 ) -> Result<(), String> {
-    if state.schema != "uqm-native-window-state-v2" {
-        return Err("receipt requires a v2 committed state publication".to_string());
+    if state.schema != crate::automation::native_window::COMMITTED_NATIVE_WINDOW_STATE_SCHEMA
+        && state.schema != crate::automation::native_window::COMMITTED_WINDOW_STATE_SCHEMA
+    {
+        return Err("receipt requires a committed state publication".to_string());
     }
     if !is_lower_hex(&state.nonce, 64) {
         return Err("receipt state carries an invalid nonce".to_string());
@@ -637,10 +639,12 @@ pub(super) mod tests {
         let semantic =
             native_window_trace_semantic_snapshot(records).expect("test semantic snapshot");
         NativeWindowChildState {
-            schema: "uqm-native-window-state-v2".to_string(),
+            schema: crate::automation::native_window::COMMITTED_NATIVE_WINDOW_STATE_SCHEMA
+                .to_string(),
             nonce: NONCE.to_string(),
             pid: 1234,
-            sdl_window_id: 7,
+            sdl_window_id: None,
+            window_token: Some(7),
             committed_presentation,
             shown: true,
             requested_client_bounds: bounds(),

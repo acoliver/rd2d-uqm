@@ -1,14 +1,14 @@
 #!/usr/bin/env python3
-"""Prove the Mars campaign slice on stock SDL and RD2D at --unfiltered.
+"""Prove the Mars campaign slice on the default RD/winit build at --unfiltered.
 
-Runs scripts/rd2d-m1-proof.sh sequentially per backend. The default scenario is
+Runs scripts/rd2d-m1-proof.sh on the default RD/winit build. The default scenario is
 rust/scripts/real-sol-rust-planetside-smoke.json, whose raw pair already
-passed; in RD2D its first Orbit screenshot landed one redraw early, so each
-backend gets a held derivative that appends one 40-tick wait_input_ticks hold
+passed; its first Orbit screenshot once landed one redraw early, so each run
+gets a held derivative that appends one 40-tick wait_input_ticks hold
 after the last capture of every consecutive capture group, preserving step
 order. Consecutive captures never receive a hold between them.
 No fixtures are staged: the script uses only the default (or an explicit
-connected-route scenario path) and inherits the harness result per backend.
+connected-route scenario path) and inherits the harness result.
 
 Boundary: the held derivative is generated for the default scenario only. A
 custom scenario (for example a campaign connected route) is validated for
@@ -35,7 +35,7 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[1]
 PROOF = ROOT / "scripts/rd2d-m1-proof.sh"
 DEFAULT_SCENARIO = ROOT / "rust/scripts/real-sol-rust-planetside-smoke.json"
-BACKENDS = ("sdl", "rd2d")
+BACKENDS = ("rd2d",)
 # Guard above the scenario wall-clock budget so the harness hard stop fires
 # after the scenario's own budget is allowed to complete.
 TIMEOUT_GUARD_SECONDS = 15
@@ -123,10 +123,7 @@ def run_backend(backend, script, work, timeout):
     for key in DIAGNOSTIC_ENV_KEYS:
         env.pop(key, None)
     env.update(TMPDIR=str(work / "tmp"), UQM_PROOF_TIMEOUT=str(timeout))
-    args = ["bash", str(PROOF), "--unfiltered"]
-    if backend == "sdl":
-        args.append("--sdl")
-    args.append(str(script))
+    args = ["bash", str(PROOF), "--unfiltered", str(script)]
     log = work / f"{backend}.log"
     print(f"{backend}: {log}", flush=True)
     with log.open("w") as stream:

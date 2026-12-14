@@ -3398,9 +3398,9 @@ fn copy_failure_cleanup(destination: &Path, failure: String) -> Result<(), Strin
 
 /// How strictly a publication's own trace-prefix commitment is enforced.
 ///
-/// The v2 committed-prefix publication is the only shape the future Linux
-/// consumer may accept; the macOS session still tolerates a v1 publication
-/// that carries no trace commitment.
+/// The committed-prefix publication (v2 legacy or v3 token-bearing) is the
+/// only shape the future Linux consumer may accept; the macOS session still
+/// tolerates a v1 publication that carries no trace commitment.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum CheckpointPolicy {
     PermissivePrefix,
@@ -3466,11 +3466,11 @@ fn verify_checkpoints_from<B: AsRef<[u8]>>(
 ) -> io::Result<Vec<VerifiedCheckpoint>> {
     let strict = policy == CheckpointPolicy::CommittedPrefixOnly;
     if strict
-        && (state.schema != super::native_window::COMMITTED_WINDOW_STATE_SCHEMA
+        && (state.schema != super::native_window::COMMITTED_NATIVE_WINDOW_STATE_SCHEMA
             || state.trace_prefix.is_none())
     {
         return Err(io::Error::other(
-            "native publication has no v2 committed trace prefix",
+            "native publication has no committed trace prefix",
         ));
     }
     let Some(plan) = plan else {
@@ -3898,6 +3898,7 @@ mod tests {
                     "state": {
                         "schema": "uqm-native-window-state-v1",
                         "nonce": "a".repeat(64), "pid": 1234, "sdl_window_id": 1,
+                        "window_token": null,
                         "committed_presentation": count, "shown": true,
                         "requested_client_bounds": {"x":80,"y":80,"width":1280,"height":960},
                         "client_bounds": {"x":80,"y":80,"width":1280,"height":960},
@@ -4155,7 +4156,8 @@ mod tests {
             schema: crate::automation::NATIVE_WINDOW_STATE_SCHEMA.to_string(),
             nonce: nonce.to_string(),
             pid,
-            sdl_window_id: 1,
+            sdl_window_id: Some(1),
+            window_token: None,
             committed_presentation: presentation,
             shown: true,
             requested_client_bounds: bounds,
@@ -4397,11 +4399,11 @@ mod tests {
             .exists());
     }
 
-    /// The shared verifier rejects a v2 publication whose committed prefix
+    /// The shared verifier rejects a committed publication whose prefix
     /// claim does not match the journal bytes, and the stricter policy refuses
     /// a publication that carries no commitment at all.
     #[test]
-    fn checkpoint_prefix_verifier_enforces_its_v2_commitment_policy() {
+    fn checkpoint_prefix_verifier_enforces_its_commitment_policy() {
         use crate::automation::trace::{CheckpointEvidence, PresentationEvidence, RecordKind};
         let root = tempfile::tempdir().unwrap();
         let bounds = runtime_contract().expected_client_bounds;
@@ -4451,9 +4453,12 @@ mod tests {
         .for_script(plan);
         let trace_path = root.path().join("automation/trace.jsonl");
 
-        // A valid v2 commitment covering the whole journal verifies.
+        // A valid v3 commitment covering the whole journal verifies.
         let mut committed = child_state(&nonce, 123, bounds, 1, 0, 0);
-        committed.schema = "uqm-native-window-state-v2".to_string();
+        committed.schema = super::super::native_window::COMMITTED_NATIVE_WINDOW_STATE_SCHEMA
+            .to_string();
+        committed.sdl_window_id = None;
+        committed.window_token = Some(1);
         committed.semantic = native_window_trace_semantic_snapshot(&records).unwrap();
         committed.trace_prefix = Some(super::super::native_window::NativeTracePrefix {
             byte_length: journal.len() as u64,
@@ -4513,7 +4518,7 @@ mod tests {
         .unwrap_err();
         assert!(refused
             .to_string()
-            .contains("native publication has no v2 committed trace prefix"));
+            .contains("native publication has no committed trace prefix"));
 
         let plan = session.proof.checkpoint_plan();
         let strict = CheckpointPolicy::CommittedPrefixOnly;
@@ -4535,7 +4540,7 @@ mod tests {
                 crate::automation::NATIVE_WINDOW_STATE_SCHEMA,
                 3,
                 plan,
-                "no v2",
+                "no committed trace prefix",
             ),
             (committed.schema.as_str(), 0, plan, "no trace records"),
             (committed.schema.as_str(), 2, plan, "record count differs"),
@@ -4630,7 +4635,10 @@ mod tests {
         // The marker committed at presented frame 1, but the publication
         // claims a different committed presentation.
         let mut state = child_state(&nonce, 123, bounds, 2, 0, 0);
-        state.schema = "uqm-native-window-state-v2".to_string();
+        state.schema = super::super::native_window::COMMITTED_NATIVE_WINDOW_STATE_SCHEMA
+            .to_string();
+        state.sdl_window_id = None;
+        state.window_token = Some(1);
         state.semantic = native_window_trace_semantic_snapshot(&records).unwrap();
         state.trace_prefix = Some(super::super::native_window::NativeTracePrefix {
             byte_length: journal.len() as u64,

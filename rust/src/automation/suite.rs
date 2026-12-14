@@ -608,7 +608,23 @@ pub const MATRIX: &[ScenarioRow] = &[
     ),
     row("battle-v1", &[Domain::BattleOutcomes]),
     row("super-melee-v1", &[Domain::BattleOutcomes]),
+    row("super-melee-v1-held", &[Domain::BattleOutcomes]),
+    row("super-melee-replacement-v1", &[Domain::BattleOutcomes]),
+    row(
+        "super-melee-two-local-players-v1",
+        &[Domain::BattleOutcomes],
+    ),
+    row(
+        "super-melee-fleet-save-v1",
+        &[Domain::BattleOutcomes, Domain::SaveLoad],
+    ),
+    row(
+        "super-melee-fleet-reload-v1",
+        &[Domain::BattleOutcomes, Domain::SaveLoad],
+    ),
     fixture("super-melee-mutual-loss-v1", FixtureKind::DevelopmentSetup),
+    fixture("rd2d-intro-skip-v1", FixtureKind::DevelopmentSetup),
+    fixture("rd2d-3do-intro-complete-v1", FixtureKind::DevelopmentSetup),
     row(
         "out-of-fuel-v1",
         &[Domain::Starbase, Domain::NavigationOrbitScan],

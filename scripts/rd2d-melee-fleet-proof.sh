@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Verify a named fleet export and reload it in a fresh process on each backend.
+# Verify a named fleet export and reload it in a fresh process, twice.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -52,14 +52,11 @@ unset UQM_LOOP_TIMING UQM_MELEE_BATTLE_TRACE UQM_RD2D_TIMING
 printf 'Fleet evidence and driver logs: %s\n' "$RUN"
 
 proof() {
-    local backend=$1 phase=$2 status=0 log
+    local slot=$1 phase=$2 status=0 log
     shift 2
-    log="$RUN/$backend-$phase.log"
+    log="$RUN/$slot-$phase.log"
     if [[ -n "$BIN" ]]; then
         set -- --binary "$BIN" "$@"
-    fi
-    if [[ "$backend" == sdl ]]; then
-        set -- --sdl "$@"
     fi
     bash "$PROOF" --unfiltered "$@" "$ROOT/rust/scripts/super-melee-fleet-$phase-v1.json" >"$log" 2>&1 || status=$?
     if [[ "$status" != 0 ]]; then
@@ -69,8 +66,8 @@ proof() {
     sed -n 's/^.*Run directory: //p' "$log"
 }
 
-for backend in sdl rd2d; do
-    saved=$(proof "$backend" save)
+for slot in rd2d-1 rd2d-2; do
+    saved=$(proof "$slot" save)
     team="$saved/config/teams/$NAME"
     python3 -B - "$team" <<'PY'
 from pathlib import Path
@@ -83,8 +80,8 @@ expected = roster + b"Balanced Team 2".ljust(55, b"\0")
 if team.read_bytes() != expected:
     sys.exit(f"{team}: wrong exported name or fleet slots")
 PY
-    printf '%s save: %s\n' "$backend" "$saved"
-    reloaded=$(proof "$backend" reload --fleet-file "$team")
+    printf '%s save: %s\n' "$slot" "$saved"
+    reloaded=$(proof "$slot" reload --fleet-file "$team")
     python3 -B - "$team" "$reloaded/config" <<'PY'
 from pathlib import Path
 import sys
@@ -98,13 +95,13 @@ setup = (config / "melee.cfg").read_bytes()
 if setup[len(saved) + 2:] != saved:
     sys.exit("Reloaded player fleet did not become the active setup")
 PY
-    printf '%s reload: %s\n' "$backend" "$reloaded"
-    printf '%s\n' "$team" >"$RUN/$backend-export-path"
+    printf '%s reload: %s\n' "$slot" "$reloaded"
+    printf '%s\n' "$team" >"$RUN/$slot-export-path"
 done
 
-read -r sdl <"$RUN/sdl-export-path"
-read -r rd2d <"$RUN/rd2d-export-path"
-timing=(python3 -B "$ROOT/scripts/rd2d-melee-timing.py" --fleet-files "$sdl" "$rd2d")
+read -r first <"$RUN/rd2d-1-export-path"
+read -r second <"$RUN/rd2d-2-export-path"
+timing=(python3 -B "$ROOT/scripts/rd2d-melee-timing.py" --fleet-files "$first" "$second")
 if [[ -n "$BIN" ]]; then
     timing+=(--binary "$BIN" --sha256 "$DIGEST")
 fi

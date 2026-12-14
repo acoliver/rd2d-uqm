@@ -62,7 +62,7 @@ def sample_bounds(events, ticks=DEFAULT_TICKS):
 def summarize(run, audit, stalls, ticks=DEFAULT_TICKS, *, require_source=False):
     evidence = run / "evidence"
     audit["receipt"](evidence)
-    log = audit["backend_log"](run / "uqm.log", "rd2d")
+    log = audit["backend_log"](run / "uqm.log")
     events = [json.loads(line) for line in (evidence / "trace.jsonl").read_text().splitlines()]
     source = evidence / "presentation-source.log"
     inline = any(line.startswith("UQM_PRESENT_SOURCE:") for line in log.splitlines())
@@ -131,7 +131,7 @@ def main():
     scenario.write_text(json.dumps(doc, indent=2) + "\n")
     run = out / "rd2d"
 
-    report = timing["run"](run, scenario, "rd2d", "loop", binary=binary,
+    report = timing["run"](run, scenario, "loop", binary=binary,
                            summarize_run=lambda _evidence, _counts: summarize(
                                run, audit, stalls, ticks, require_source=args.present_source))
     (out / "reserve-replay.json").write_text(json.dumps(report, indent=2) + "\n")

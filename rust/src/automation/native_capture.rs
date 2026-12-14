@@ -76,19 +76,21 @@ pub(crate) fn normalize_native_capture(
     Ok(encoded)
 }
 
-/// Verify a native PNG checkpoint against the SDL renderer readback PNG by
-/// exact decoded 8-bit RGB samples, for the Linux X11 checkpoint consumer.
+/// Verify a native PNG checkpoint against the reference renderer readback PNG
+/// by exact decoded 8-bit RGB samples, for the Linux X11 checkpoint consumer.
+/// The comparison is backend-neutral: any reference readback of the same
+/// committed generation qualifies.
 ///
 /// Both PNGs must match the expected nonzero dimensions. Compare all RGB
 /// samples, including those under transparent alpha. Ignore alpha and PNG
 /// encoding differences. Do not resample or apply a color profile. Reject
 /// 16-bit samples rather than narrowing them.
-// Only the Linux X11 transaction verifies SDL checkpoints; its own module is
+// Only the Linux X11 transaction verifies checkpoints; its own module is
 // cfg-gated, so this consumer follows the same gate instead of being dead
 // code on every other platform.
 #[cfg(any(target_os = "linux", test))]
-pub(crate) fn validate_sdl_checkpoint_rgb(
-    sdl_png: &[u8],
+pub(crate) fn validate_checkpoint_rgb(
+    reference_png: &[u8],
     native_png: &[u8],
     width: u32,
     height: u32,
@@ -97,10 +99,10 @@ pub(crate) fn validate_sdl_checkpoint_rgb(
     if width == 0 || height == 0 {
         return Err("checkpoint dimensions must be nonzero".to_string());
     }
-    let sdl_rgb = decode_checkpoint_rgb(sdl_png, width, height, byte_budget, "SDL readback")?;
+    let reference_rgb = decode_checkpoint_rgb(reference_png, width, height, byte_budget, "reference readback")?;
     let native_rgb =
         decode_checkpoint_rgb(native_png, width, height, byte_budget, "native capture")?;
-    let differing = sdl_rgb
+    let differing = reference_rgb
         .as_chunks::<3>()
         .0
         .iter()
@@ -112,7 +114,7 @@ pub(crate) fn validate_sdl_checkpoint_rgb(
     }
     let pixel_count = u64::from(width) * u64::from(height);
     Err(format!(
-        "SDL readback and native capture differ in RGB at {differing} of {pixel_count} pixels"
+        "reference readback and native capture differ in RGB at {differing} of {pixel_count} pixels"
     ))
 }
 
@@ -401,7 +403,7 @@ mod tests {
         );
         for other in [rgb.clone(), rgba, palette] {
             assert_eq!(
-                validate_sdl_checkpoint_rgb(&rgb, &other, 2, 2, 65536),
+                validate_checkpoint_rgb(&rgb, &other, 2, 2, 65536),
                 Ok(())
             );
         }
@@ -426,7 +428,7 @@ mod tests {
             &[0b0101_1111, 0b1010_0000],
         );
         assert_eq!(
-            validate_sdl_checkpoint_rgb(&rgb, &packed, 3, 2, 65536),
+            validate_checkpoint_rgb(&rgb, &packed, 3, 2, 65536),
             Ok(())
         );
     }
@@ -441,7 +443,7 @@ mod tests {
             Some(&[1, 2, 3]),
             &[0b1000_0000],
         );
-        let err = validate_sdl_checkpoint_rgb(&invalid, &invalid, 1, 1, 65536)
+        let err = validate_checkpoint_rgb(&invalid, &invalid, 1, 1, 65536)
             .expect_err("palette index outside PLTE must fail");
         assert!(err.contains("invalid palette index"), "{err}");
     }
@@ -457,7 +459,7 @@ mod tests {
             &[1, 2, 3],
         );
         let truncated = &valid[..valid.len() - 12];
-        assert!(validate_sdl_checkpoint_rgb(&valid, truncated, 1, 1, 65536).is_err());
+        assert!(validate_checkpoint_rgb(&valid, truncated, 1, 1, 65536).is_err());
     }
 
     #[test]
@@ -481,7 +483,7 @@ mod tests {
             None,
             &[10, 20, 30, 0, 40, 50, 61, 0, 70, 80, 90, 0, 5, 5, 5, 0],
         );
-        let error = validate_sdl_checkpoint_rgb(&opaque, &hidden, 2, 2, 65536)
+        let error = validate_checkpoint_rgb(&opaque, &hidden, 2, 2, 65536)
             .expect_err("RGB under alpha must compare");
         assert!(error.contains("1 of 4 pixels"), "{error}");
     }
@@ -509,7 +511,7 @@ mod tests {
             None,
             &changed,
         );
-        let error = validate_sdl_checkpoint_rgb(&left, &right, 3, 2, 65536)
+        let error = validate_checkpoint_rgb(&left, &right, 3, 2, 65536)
             .expect_err("one pixel must fail");
         assert!(error.contains("1 of 6 pixels"), "{error}");
     }
@@ -527,7 +529,7 @@ mod tests {
             &pattern,
         );
         for (width, height) in [(3, 2), (2, 3), (1, 1), (320, 240)] {
-            let error = validate_sdl_checkpoint_rgb(&bytes, &bytes, width, height, 65536)
+            let error = validate_checkpoint_rgb(&bytes, &bytes, width, height, 65536)
                 .expect_err("dimension mismatch must fail");
             assert!(error.contains("expected"), "{error}");
         }
@@ -536,7 +538,7 @@ mod tests {
     #[test]
     fn invalid_png_and_invalid_expectations_are_rejected() {
         let invalid = b"not a png at all".to_vec();
-        assert!(validate_sdl_checkpoint_rgb(&invalid, &invalid, 2, 2, 65536).is_err());
+        assert!(validate_checkpoint_rgb(&invalid, &invalid, 2, 2, 65536).is_err());
         let pattern = [1u8, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12];
         let bytes = sample_png(
             2,
@@ -546,11 +548,11 @@ mod tests {
             None,
             &pattern,
         );
-        assert!(validate_sdl_checkpoint_rgb(&bytes, &invalid, 2, 2, 65536).is_err());
-        assert!(validate_sdl_checkpoint_rgb(&invalid, &bytes, 2, 2, 65536).is_err());
-        assert!(validate_sdl_checkpoint_rgb(&bytes, &bytes, 0, 2, 65536).is_err());
-        assert!(validate_sdl_checkpoint_rgb(&bytes, &bytes, 2, 0, 65536).is_err());
-        assert!(validate_sdl_checkpoint_rgb(&bytes, &bytes, 0, 0, 65536).is_err());
+        assert!(validate_checkpoint_rgb(&bytes, &invalid, 2, 2, 65536).is_err());
+        assert!(validate_checkpoint_rgb(&invalid, &bytes, 2, 2, 65536).is_err());
+        assert!(validate_checkpoint_rgb(&bytes, &bytes, 0, 2, 65536).is_err());
+        assert!(validate_checkpoint_rgb(&bytes, &bytes, 2, 0, 65536).is_err());
+        assert!(validate_checkpoint_rgb(&bytes, &bytes, 0, 0, 65536).is_err());
     }
 
     #[test]
@@ -564,8 +566,8 @@ mod tests {
             &[9; 16],
         );
         // The encoded input is over the budget, and exactly at it is not.
-        assert!(validate_sdl_checkpoint_rgb(&bytes, &bytes, 2, 2, bytes.len() as u64 - 1).is_err());
-        assert!(validate_sdl_checkpoint_rgb(&bytes, &bytes, 2, 2, bytes.len() as u64).is_ok());
+        assert!(validate_checkpoint_rgb(&bytes, &bytes, 2, 2, bytes.len() as u64 - 1).is_err());
+        assert!(validate_checkpoint_rgb(&bytes, &bytes, 2, 2, bytes.len() as u64).is_ok());
         // A solid 64x64 image compresses far below its decoded sample count,
         // so a budget between the two rejects the decoded buffer, not the
         // encoded input.
@@ -580,11 +582,11 @@ mod tests {
         let decoded = 64 * 64 * 4;
         assert!(solid.len() < decoded);
         assert!(
-            validate_sdl_checkpoint_rgb(&solid, &solid, 64, 64, solid.len() as u64 + 1).is_err()
+            validate_checkpoint_rgb(&solid, &solid, 64, 64, solid.len() as u64 + 1).is_err()
         );
-        assert!(validate_sdl_checkpoint_rgb(&solid, &solid, 64, 64, decoded as u64).is_ok());
+        assert!(validate_checkpoint_rgb(&solid, &solid, 64, 64, decoded as u64).is_ok());
         // A zero budget rejects everything.
-        assert!(validate_sdl_checkpoint_rgb(&bytes, &bytes, 2, 2, 0).is_err());
+        assert!(validate_checkpoint_rgb(&bytes, &bytes, 2, 2, 0).is_err());
     }
 
     #[test]
@@ -607,10 +609,10 @@ mod tests {
             None,
             &[0x12; 12],
         );
-        let error = validate_sdl_checkpoint_rgb(&deep, &shallow, 2, 2, 65536)
+        let error = validate_checkpoint_rgb(&deep, &shallow, 2, 2, 65536)
             .expect_err("16-bit must not compare");
         assert!(error.contains("16-bit"), "{error}");
         // Both sides 16-bit is rejected too, before any sample comparison.
-        assert!(validate_sdl_checkpoint_rgb(&deep, &deep, 2, 2, 65536).is_err());
+        assert!(validate_checkpoint_rgb(&deep, &deep, 2, 2, 65536).is_err());
     }
 }

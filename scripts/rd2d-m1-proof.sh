@@ -17,7 +17,6 @@ fail() { log "FAIL: $*"; exit 1; }
 
 # Parse arguments
 GUIDED_MODE=0
-BACKEND="rd2d"
 UNFILTERED=0
 CAMPAIGN_ROUTE=0
 SCENARIO_JSON=""
@@ -61,10 +60,6 @@ while [[ $# -gt 0 ]]; do
             ;;
         --guided)
             GUIDED_MODE=1
-            shift
-            ;;
-        --sdl)
-            BACKEND="sdl"
             shift
             ;;
         --unfiltered)
@@ -111,7 +106,7 @@ log "=== Preflight ==="
 
 # Check binary exists
 if [[ ! -x "${UQM_BIN}" ]]; then
-    fail "UQM binary not found at ${UQM_BIN}. Build with: cargo +1.97.0 build -p uqm --bin uqm --features rd2d"
+    fail "UQM binary not found at ${UQM_BIN}. Build the default host: cargo +1.97.0 build -p uqm --bin uqm"
 fi
 
 # Check content
@@ -185,7 +180,7 @@ CMD=(
     --res=1280x960
 )
 
-# Opt-in unfiltered scaler (for stock SDL which times out with default CPU scaler)
+# Opt-in unfiltered scaler
 if [[ "${UNFILTERED}" -eq 1 ]]; then
     CMD+=(--scale=none)
 fi
@@ -201,13 +196,8 @@ if [[ "${GUIDED_MODE}" -eq 0 ]]; then
     )
 fi
 
-# Set backend environment
-if [[ "${BACKEND}" == "rd2d" ]]; then
-    export UQM_RD2D=1
-    export RUST_LOG="${RUST_LOG:-info},uqm_engine::logging=debug"
-else
-    unset UQM_RD2D
-fi
+# The default build selects RD/winit; no renderer selector is exported.
+export RUST_LOG="${RUST_LOG:-info},uqm_engine::logging=debug"
 
 log "Command: ${CMD[*]}"
 "${CMD[@]}" >"${RUN_DIR}/logs/stdout.log" 2>&1 &
@@ -241,7 +231,7 @@ trap 'cleanup_child; exit 129' HUP
 log "Waiting for window..."
 WINDOW_ID=""
 for i in {1..30}; do
-    WINDOW_ID=$("${WINDOW_ID_BIN}" "${UQM_PID}" 2>/dev/null || echo "")
+    WINDOW_ID=$("${WINDOW_ID_BIN}" "${UQM_PID}" 1280 960 2>/dev/null || echo "")
     if [[ -n "$WINDOW_ID" ]]; then
         log "Found window ID: $WINDOW_ID"
         break
@@ -403,17 +393,15 @@ if [[ $EXPECTED_MIN -gt 1 && -z "${UQM_PROOF_CAPTURE_ACK:-}" ]]; then
     fi
 fi
 
-# RD2D proof markers (only for RD2D backend)
-if [[ "${BACKEND}" == "rd2d" ]]; then
-    if ! grep -q "RD2D_ADAPTER:.*backend=Metal" "${RUN_DIR}/logs/stdout.log"; then
-        fail "RD2D Metal backend not evidenced in ${RUN_DIR}/logs/stdout.log"
-    fi
-    if ! grep -q "RD2D_FIRST_SUBMIT" "${RUN_DIR}/logs/stdout.log"; then
-        fail "RD2D_FIRST_SUBMIT not evidenced in ${RUN_DIR}/logs/stdout.log"
-    fi
-    if ! grep -Eq 'RD2D: presented=[0-9]+ submitted=[0-9]{2,}' "${RUN_DIR}/logs/stdout.log"; then
-        fail "No continuing RD2D submissions evidenced in ${RUN_DIR}/logs/stdout.log"
-    fi
+# RD proof markers on the default RD/winit build
+if ! grep -q "RD2D_ADAPTER:.*backend=Metal" "${RUN_DIR}/logs/stdout.log"; then
+    fail "RD2D Metal backend not evidenced in ${RUN_DIR}/logs/stdout.log"
+fi
+if ! grep -q "RD2D_FIRST_SUBMIT" "${RUN_DIR}/logs/stdout.log"; then
+    fail "RD2D_FIRST_SUBMIT not evidenced in ${RUN_DIR}/logs/stdout.log"
+fi
+if ! grep -Eq 'RD2D: presented=[0-9]+ submitted=[0-9]{2,}' "${RUN_DIR}/logs/stdout.log"; then
+    fail "No continuing RD2D submissions evidenced in ${RUN_DIR}/logs/stdout.log"
 fi
 
 # Teardown receipt must report terminal success.
@@ -450,7 +438,7 @@ Run Directory: ${RUN_DIR}
 UQM PID: ${UQM_PID}
 Window ID: ${WINDOW_ID}
 Mode: $([ "${GUIDED_MODE}" -eq 1 ] && echo "Guided" || echo "Automation")
-Backend: ${BACKEND}
+Backend: rd2d
 Exit Code: ${EXIT_CODE}
 
 Evidence:
