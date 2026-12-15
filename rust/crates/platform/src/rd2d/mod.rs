@@ -145,6 +145,20 @@ fn invalidate_restore_for_window_change(
     }
 }
 
+/// Device limits for the presenter: the portable downlevel set, with texture
+/// extents raised to what the adapter supports. The swapchain must cover a
+/// fullscreen Retina display (3600x2156 on this host); the downlevel 2048
+/// cap failed surface configuration there and left the old windowed extent.
+fn presenter_limits(adapter: wgpu::Limits) -> wgpu::Limits {
+    wgpu::Limits::downlevel_defaults().using_resolution(adapter)
+}
+
+/// The fullscreen mode a new window starts in: borderless on its monitor when
+/// the graphics flags request fullscreen, windowed otherwise.
+fn startup_fullscreen(flags: i32) -> Option<winit::window::Fullscreen> {
+    (flags & GFXFLAGS_FULLSCREEN != 0).then_some(winit::window::Fullscreen::Borderless(None))
+}
+
 /// The surface extent to queue after a window change: the owned window's
 /// current client size, or `None` for a foreign window. A zero dimension
 /// (minimized) is passed through; the presenter suspends on it.
@@ -398,6 +412,7 @@ impl RdDisplay {
                 .with_decorations(false)
                 .with_position(winit::dpi::PhysicalPosition::new(x, y));
         }
+        attributes = attributes.with_fullscreen(startup_fullscreen(flags));
         // The event loop's `create_window` is deprecated in favour of
         // `ActiveEventLoop::create_window`, which needs a running loop; the
         // presenter creates its window before the loop runs, so use the
@@ -866,7 +881,7 @@ impl Gpu<'static> {
         let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
             label: Some("uqm rd2d"),
             required_features: wgpu::Features::empty(),
-            required_limits: wgpu::Limits::downlevel_defaults(),
+            required_limits: presenter_limits(adapter.limits()),
             ..Default::default()
         }))
         .map_err(|e| format!("device request failed: {e}"))?;
@@ -1371,6 +1386,29 @@ mod tests {
         };
         delivery.sender().send(receipt).unwrap();
         (delivery, armed, receipt)
+    }
+
+    #[test]
+    fn presenter_limits_cover_a_fullscreen_retina_surface() {
+        let adapter = wgpu::Limits {
+            max_texture_dimension_2d: 16384,
+            ..wgpu::Limits::default()
+        };
+        let limits = presenter_limits(adapter);
+        assert!(limits.max_texture_dimension_2d >= 3600);
+        assert_eq!(
+            limits.max_bind_groups,
+            wgpu::Limits::downlevel_defaults().max_bind_groups
+        );
+    }
+
+    #[test]
+    fn the_fullscreen_flag_opens_a_borderless_fullscreen_window() {
+        assert!(matches!(
+            startup_fullscreen(GFXFLAGS_FULLSCREEN | 0x100),
+            Some(winit::window::Fullscreen::Borderless(None))
+        ));
+        assert!(startup_fullscreen(0x100).is_none());
     }
 
     #[test]
