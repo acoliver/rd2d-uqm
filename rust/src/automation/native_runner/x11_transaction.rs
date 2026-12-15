@@ -5,7 +5,7 @@ use super::x11_receipt::{self, CheckedObligation, VisualObligation, X11WindowObs
 use super::{
     opened_parent, sys, verify_checkpoints_from, CheckpointPolicy, NativeWindowChildState,
 };
-use crate::automation::native_capture::validate_sdl_checkpoint_rgb;
+use crate::automation::native_capture::validate_checkpoint_rgb;
 use crate::automation::native_checkpoint::NativeCheckpointPlan;
 use crate::automation::native_trace_cursor::TraceCursor;
 use crate::automation::native_window::{NativeWindowAckPublisher, NativeWindowStateReader};
@@ -114,7 +114,7 @@ impl HeldTransaction<'_> {
                         );
                     }
                     observations = Some(observation);
-                    validate_sdl_checkpoint_rgb(
+                    validate_checkpoint_rgb(
                         &reference_png,
                         &native.png,
                         state.client_bounds.width,
@@ -163,7 +163,7 @@ impl HeldTransaction<'_> {
         for (path, digest) in references {
             let bytes = super::read_regular_file_nofollow_bounded(&path, self.png_limit)?;
             if super::sha256_hex(&bytes) != digest {
-                return Err("held SDL readback changed before acknowledgement".into());
+                return Err("held reference readback changed before acknowledgement".into());
             }
         }
         self.require_held(state, deadline)?;
@@ -258,7 +258,9 @@ mod tests {
             fs::create_dir(&receipts).unwrap();
             let plan = capture_plan();
             let (records, trace) = capture_prefix(&plan, 2, "menu");
-            let state = committed_state(&records, &trace, 2);
+            let mut state = committed_state(&records, &trace, 2);
+            // The grab below binds XID 12.
+            state.os_window = Some(crate::automation::native_window::NativeOsWindow::X11(12));
             let trace_path = automation.join("trace.jsonl");
             fs::write(&trace_path, trace.as_bytes()).unwrap();
             let state_path = automation.join("native-window-state.json");
@@ -291,7 +293,7 @@ mod tests {
                     assert!(!receipts.join("checkpoint-0.png").exists());
                     if failure == Some("state") {
                         let mut changed = state.clone();
-                        changed.sdl_window_id += 1;
+                        changed.window_token = Some(2);
                         fs::write(&state_path, serde_json::to_vec(&changed).unwrap()).unwrap();
                     }
                     if failure == Some("trace") {

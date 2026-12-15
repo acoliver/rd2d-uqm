@@ -114,14 +114,17 @@ class RunSeamTests(unittest.TestCase):
                 return argparse.Namespace(returncode=0)
 
             launched = []
-            fake_popen = lambda command, **kwargs: launched.append(
-                [str(argument) for argument in command]) or FakeChild(command, **kwargs)
+            def fake_popen(command, **kwargs):
+                launched.append([str(argument) for argument in command])
+                child = FakeChild(command, **kwargs)
+                kwargs["stdout"].write("RD2D_FIRST_SUBMIT\n")
+                return child
             fake_subprocess = argparse.Namespace(
                 run=fake, Popen=fake_popen, DEVNULL=real_subprocess.DEVNULL,
                 STDOUT=real_subprocess.STDOUT)
             TIMING["run"].__globals__["subprocess"] = fake_subprocess
             try:
-                summary = TIMING["run"](work, work / "absent-scenario.json", "sdl", None,
+                summary = TIMING["run"](work, work / "absent-scenario.json", None,
                                         binary=binary,
                                         summarize_run=lambda _evidence, _counts: "ok")
             finally:

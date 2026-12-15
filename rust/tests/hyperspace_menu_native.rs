@@ -79,8 +79,6 @@ impl InputRuntime for MenuDriver {
 #[serial_test::serial]
 fn native_menu_navigates_empty_devices_and_restores_the_retained_display() {
     let renderer = uqm_engine::graphics::renderer::Renderer::new();
-    std::env::set_var("SDL_VIDEODRIVER", "dummy");
-    std::env::set_var("SDL_AUDIODRIVER", "dummy");
     {
         renderer
             .init_graphics(

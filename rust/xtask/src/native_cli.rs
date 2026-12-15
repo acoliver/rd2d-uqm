@@ -20,10 +20,10 @@ use std::path::{Path, PathBuf};
 
 /// The native acceptance drives the linked build's real OS window.
 ///
-/// There is no second renderer to pick between: the dummy-videodriver runner
+/// There is no second renderer to pick between: the headless-display runner
 /// is a different command with its own manifests. Naming this one lets a
 /// caller say what they expect and be told when the expectation is wrong.
-pub const NATIVE_RENDERER: &str = "sdl2-native-window";
+pub const NATIVE_RENDERER: &str = "rd2d-native-window";
 
 /// The native acceptance links and runs the canonical release build.
 pub const NATIVE_PROFILE: &str = "release";
@@ -263,7 +263,7 @@ pub fn usage() -> String {
     "usage: cargo run --manifest-path rust/xtask/Cargo.toml -- native <command>\n  \
      list [DOMAIN] [--json]\n  \
      run --artifacts DIR --content DIR [--scenario NAME]... [--all] [--seed N] \
-     [--profile release] [--renderer sdl2-native-window] [--platform macos]\n  \
+     [--profile release] [--renderer rd2d-native-window] [--platform macos]\n  \
      smoke --artifacts DIR --content DIR [--pr N]\n  \
      validate BUNDLE [--scenario NAME]... [--all]\n  \
      report BUNDLE [--json]\n  \
@@ -880,14 +880,15 @@ mod tests {
     fn declared_profile_renderer_and_platform_are_checked_not_applied() {
         for (text, expected) in [
             ("--profile debug", "canonical release build"),
-            ("--renderer sdl2-software-dummy", "sdl2-native-window"),
+            ("--renderer rd2d-headless", "rd2d-native-window"),
+            ("--renderer sdl2-native-window", "rd2d-native-window"),
             ("--platform linux", "which is macos"),
         ] {
             let error = check_declared(&parse(text).unwrap()).unwrap_err();
             assert!(error.contains(expected), "{text}: {error}");
         }
         let accepted =
-            parse("--profile release --renderer sdl2-native-window --platform macos").unwrap();
+            parse("--profile release --renderer rd2d-native-window --platform macos").unwrap();
         assert!(check_declared(&accepted).is_ok());
     }
 

@@ -84,8 +84,6 @@ fixture.broken = 3DOVID:broken.duk
         )
         .unwrap();
     }
-    std::env::set_var("SDL_VIDEODRIVER", "dummy");
-    std::env::set_var("SDL_AUDIODRIVER", "dummy");
     uqm_platform::install(true);
     // SAFETY: this isolated test owns the repository, graphics state and every loaded resource.
     {

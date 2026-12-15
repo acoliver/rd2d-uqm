@@ -49,7 +49,7 @@ class ReserveWindowTests(unittest.TestCase):
             row.update(sequence=i, elapsed_ms=i * 150)
             if row["kind"] == "presentation":
                 row["presentation"] = {"count": row["present_seen"]}
-        audit = dict(receipt=lambda _: None, backend_log=lambda path, _: path.read_text())
+        audit = dict(receipt=lambda _: None, backend_log=lambda path: path.read_text())
         with tempfile.TemporaryDirectory() as directory:
             out = Path(directory)
             run = out / "rd2d"

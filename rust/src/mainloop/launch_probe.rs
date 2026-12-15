@@ -221,7 +221,6 @@ mod tests {
             .current_dir(root.path())
             .env(CHILD, test)
             .env("HOME", root.path())
-            .env("SDL_VIDEODRIVER", "dummy")
             .env_remove("UQM_CONFIG_DIR")
             .env_remove("UQM_SAVE_DIR")
             .env_remove("UQM_MELEE_DIR")

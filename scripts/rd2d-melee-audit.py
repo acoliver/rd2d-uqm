@@ -33,7 +33,8 @@ def receipt(evidence):
             path, "teardown did not complete successfully")
 
 
-def backend_log(path, backend):
+def backend_log(path, backend="rd2d"):
+    """Require RD submission evidence. `backend="sdl"` only reads archived SDL logs."""
     text = path.read_text()
     require(("RD2D_FIRST_SUBMIT:" in text) == (backend == "rd2d"), path,
             f"submission marker does not match {backend}")
@@ -82,7 +83,8 @@ def audit(ship, proof, timing=None, candidate=None):
         pacing = runpy.run_path(str(SCRIPTS / "rd2d-melee-timing.py"))["summarize"]
         timing_summaries = json.loads((timing / "summary.json").read_text())
     result = {}
-    for backend in ("sdl", "rd2d"):
+    # Archived proofs hold an SDL case next to the RD one; a new proof holds RD only.
+    for backend in [name for name in ("sdl", "rd2d") if f"{ship}-{name}" in summaries]:
         case = f"{ship}-{backend}"
         reported = summaries[case]
         run = Path(reported["run"])
@@ -112,6 +114,7 @@ def audit(ship, proof, timing=None, candidate=None):
             require(raw == timing_summaries[case], folder, "raw pacing differs from the stored summary")
             record["pacing"] = raw
         result[backend] = record
+    require("rd2d" in result, proof, "the proof holds no RD case")
     return result
 
 

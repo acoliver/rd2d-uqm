@@ -13,7 +13,7 @@
 //! decoder rejects any document the encoder could not have produced.
 
 use super::native_window::{
-    NativeTracePrefix, NativeWindowAck, NativeWindowBounds, NativeWindowChildState,
+    NativeOsWindow, NativeTracePrefix, NativeWindowAck, NativeWindowBounds, NativeWindowChildState,
     NativeWindowPublication, NativeWindowSemanticSnapshot,
 };
 use serde::de::Error as _;
@@ -41,7 +41,9 @@ struct Run {
     state_schema: String,
     nonce: String,
     pid: u32,
-    sdl_window_id: u32,
+    sdl_window_id: Option<u32>,
+    window_token: Option<u64>,
+    os_window: Option<NativeOsWindow>,
     shown: bool,
     requested_client_bounds: NativeWindowBounds,
     client_bounds: NativeWindowBounds,
@@ -67,7 +69,9 @@ type Identity<'a> = (
     &'a str,
     &'a str,
     u32,
-    u32,
+    Option<u32>,
+    Option<u64>,
+    Option<NativeOsWindow>,
     bool,
     NativeWindowBounds,
     NativeWindowBounds,
@@ -82,6 +86,8 @@ fn identity(publication: &NativeWindowPublication) -> Identity<'_> {
         &state.nonce,
         state.pid,
         state.sdl_window_id,
+        state.window_token,
+        state.os_window,
         state.shown,
         state.requested_client_bounds,
         state.client_bounds,
@@ -172,6 +178,8 @@ impl<'a> RunBuilder<'a> {
             nonce: state.nonce.clone(),
             pid: state.pid,
             sdl_window_id: state.sdl_window_id,
+            window_token: state.window_token,
+            os_window: state.os_window,
             shown: state.shown,
             requested_client_bounds: state.requested_client_bounds,
             client_bounds: state.client_bounds,
@@ -264,6 +272,8 @@ fn decode_run(run: Run, output: &mut Vec<NativeWindowPublication>) -> Result<(),
                 nonce: run.nonce.clone(),
                 pid: run.pid,
                 sdl_window_id: run.sdl_window_id,
+                window_token: run.window_token,
+                os_window: run.os_window,
                 committed_presentation: current[0],
                 shown: run.shown,
                 requested_client_bounds: run.requested_client_bounds,
@@ -339,7 +349,9 @@ mod tests {
                 schema: "uqm-native-window-state-v1".to_string(),
                 nonce: "a".repeat(64),
                 pid: 4242,
-                sdl_window_id: 1,
+                sdl_window_id: Some(1),
+                window_token: None,
+                os_window: None,
                 committed_presentation: count,
                 shown: true,
                 requested_client_bounds: bounds(1280),
@@ -399,7 +411,8 @@ mod tests {
         let mut original = history(20);
         original[5].state.nonce = "b".repeat(64);
         original[6].state.pid = 9;
-        original[7].state.sdl_window_id = 2;
+        original[7].state.sdl_window_id = Some(2);
+        original[8].state.window_token = Some(4);
         original[8].state.shown = false;
         original[9].state.client_bounds = bounds(1024);
         original[10].state.requested_client_bounds = bounds(1024);
@@ -439,7 +452,7 @@ mod tests {
 
     fn run_with(columns: &str) -> String {
         format!(
-            r#"{{"publications":{{"runs":[{{"state_schema":"s","nonce":"n","pid":1,"sdl_window_id":1,"shown":true,"requested_client_bounds":{{"x":0,"y":0,"width":1,"height":1}},"client_bounds":{{"x":0,"y":0,"width":1,"height":1}},"acknowledgement_schema":"a","acknowledgement_nonce":"n","first":[1,1,1,0,0],"differences":{columns}}}]}}}}"#
+            r#"{{"publications":{{"runs":[{{"state_schema":"s","nonce":"n","pid":1,"sdl_window_id":1,"window_token":null,"shown":true,"requested_client_bounds":{{"x":0,"y":0,"width":1,"height":1}},"client_bounds":{{"x":0,"y":0,"width":1,"height":1}},"acknowledgement_schema":"a","acknowledgement_nonce":"n","first":[1,1,1,0,0],"differences":{columns}}}]}}}}"#
         )
     }
 

@@ -32,7 +32,7 @@ def summarize(run, enabled, digest, deps):
         raise ValueError(f"{run.name}: candidate digest differs from recorded binary")
     evidence = run / "evidence"
     audit["receipt"](evidence)
-    log = audit["backend_log"](run / "uqm.log", "rd2d")
+    log = audit["backend_log"](run / "uqm.log")
     if ("RD2D_GPU_COMPOSE: enabled" not in log or "RD2D_GPU_SPRITES: failed" in log
             or ("RD2D_GPU_SPRITES: enabled" in log) != enabled):
         raise ValueError(f"{run.name}: unexpected composition or sprite setting")
@@ -89,7 +89,7 @@ def main():
             os.environ.pop("UQM_RD2D_GPU_SPRITES", None)
         run = out / name
         results[name] = timing["run"](
-            run, scenario, "rd2d", "loop", binary=binary,
+            run, scenario, "loop", binary=binary,
             summarize_run=lambda _evidence, _counts: summarize(run, enabled, digest, deps))
         staged = out / "summary.pending"
         staged.write_text(json.dumps(results, indent=2) + "\n")

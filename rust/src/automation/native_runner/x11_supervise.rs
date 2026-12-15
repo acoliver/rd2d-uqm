@@ -141,7 +141,7 @@ mod tests {
         assert_eq!(is_new_publication(None, &first), Ok(true));
         assert_eq!(is_new_publication(Some(&first), &first), Ok(false));
         let mut later = first.clone();
-        later.sdl_window_id += 1;
+        later.window_token = Some(2);
         assert!(is_new_publication(Some(&first), &later).is_err());
         later.committed_presentation = 5;
         assert!(is_new_publication(None, &later).is_err());

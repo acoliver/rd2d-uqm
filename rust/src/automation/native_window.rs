@@ -1,7 +1,11 @@
 //! Strict native-window acceptance state shared by runtime collection and detached replay.
 
+mod identity;
 mod provenance;
 mod retained;
+
+pub use identity::NativeOsWindow;
+pub(crate) use identity::{expected_window_id, verify_claimed_window, verify_client_crop};
 
 use std::{
     collections::BTreeSet,
@@ -17,7 +21,10 @@ use sha2::{Digest, Sha256};
 use uqm_platform::os as sys;
 pub const NATIVE_WINDOW_CONFIG_SCHEMA: &str = "uqm-native-window-config-v1";
 pub const NATIVE_WINDOW_STATE_SCHEMA: &str = "uqm-native-window-state-v1";
+/// Legacy committed SDL-era state schema. Readers keep it for sealed bundles;
+/// new publications use COMMITTED_NATIVE_WINDOW_STATE_SCHEMA.
 pub(super) const COMMITTED_WINDOW_STATE_SCHEMA: &str = "uqm-native-window-state-v2";
+pub(super) const COMMITTED_NATIVE_WINDOW_STATE_SCHEMA: &str = "uqm-native-window-state-v3";
 pub const NATIVE_WINDOW_ACK_SCHEMA: &str = "uqm-native-window-ack-v1";
 const NATIVE_CONTROL_FILE_MAX_BYTES: u64 = 65_536;
 
@@ -103,7 +110,19 @@ pub struct NativeWindowChildState {
     pub schema: String,
     pub nonce: String,
     pub pid: u32,
-    pub sdl_window_id: u32,
+    /// SDL-era window id. Only legacy v1/v2 publications carry it; sealed
+    /// bundles keep their original identity, new publications never set it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sdl_window_id: Option<u32>,
+    /// Opaque engine window token from the platform, never an OS id. Required
+    /// and nonzero on committed v3 publications.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub window_token: Option<u64>,
+    /// The OS window the game says it owns, in that OS's own id space. The
+    /// observer checks it against the window it finds for this PID; it is
+    /// never the token. Required on committed v3 publications.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub os_window: Option<NativeOsWindow>,
     pub committed_presentation: u64,
     pub shown: bool,
     pub requested_client_bounds: NativeWindowBounds,
@@ -114,15 +133,11 @@ pub struct NativeWindowChildState {
 }
 
 impl NativeWindowChildState {
+    /// The schema and the identity fields it allows, which is the whole
+    /// identity contract: legacy SDL-era shapes keep their SDL id, committed
+    /// v3 carries a token and an OS window instead.
     fn has_valid_schema(&self) -> bool {
-        match self.schema.as_str() {
-            NATIVE_WINDOW_STATE_SCHEMA => self.trace_prefix.is_none(),
-            COMMITTED_WINDOW_STATE_SCHEMA => self
-                .trace_prefix
-                .as_ref()
-                .is_some_and(|prefix| prefix.byte_length > 0 && is_lower_hex(&prefix.sha256, 64)),
-            _ => false,
-        }
+        identity::state_identity_is_valid(self)
     }
 }
 
@@ -1615,22 +1630,23 @@ pub(crate) fn record_native_window_presentation(
     let Some(config) = active_native_window_config() else {
         return Ok(());
     };
-    let (window_token, os_window_number, (x, y, width, height)) = renderer
-        .native_window(committed_presentation == 1)
-        .ok_or_else(|| "graphics state is unavailable for native-window proof".to_string())?;
-    // Contract C keeps the publication schema stable: the legacy
-    // `sdl_window_id` field now carries the platform's native evidence
-    // window number (for macOS, the NSWindow number), while the owned
-    // WindowToken stays engine-internal.
-    let sdl_window_id = os_window_number;
-    let _ = window_token;
+    let Some((token, platform_window_number, (x, y, width, height))) =
+        renderer.native_window(committed_presentation == 1)
+    else {
+        return Err("graphics state is unavailable for native-window proof".to_string());
+    };
+    let pid = std::process::id();
+    let os_window =
+        identity::resolve_os_window(platform_window_number, pid, (x, y, width, height))?;
     let (trace_record_count, accepted_player_inputs, verified_battle_frames) =
         observer.native_window_semantic_snapshot();
     let state = NativeWindowChildState {
-        schema: COMMITTED_WINDOW_STATE_SCHEMA.to_string(),
+        schema: COMMITTED_NATIVE_WINDOW_STATE_SCHEMA.to_string(),
         nonce: config.nonce.clone(),
-        pid: std::process::id(),
-        sdl_window_id,
+        pid,
+        sdl_window_id: None,
+        window_token: Some(token.0),
+        os_window: Some(os_window),
         committed_presentation,
         shown: true,
         requested_client_bounds: config.client_bounds,
@@ -1660,6 +1676,36 @@ pub(crate) fn record_native_window_presentation(
     Ok(())
 }
 
+/// The frame a native-window proof captures for a held presentation: the
+/// display's output-sized readback of the same committed generation, in place
+/// of the logical frame, so the reference has the size of the OS capture it is
+/// compared with. A display that has no output readback keeps its own frame
+/// (the exact comparison with the OS capture then fails on size). A readback
+/// that does not belong to the captured generation gets no frame, so the
+/// capture fails visibly instead of comparing against the wrong pixels.
+#[cfg(feature = "debug-process")]
+pub(crate) fn native_proof_reference_frame(
+    renderer: &uqm_engine::graphics::renderer::Renderer,
+    frame: Option<uqm_engine::graphics::presented_frame::PresentedFrame>,
+) -> Option<uqm_engine::graphics::presented_frame::PresentedFrame> {
+    if active_native_window_config().is_none() {
+        return frame;
+    }
+    let frame = frame?;
+    let Some(readback) = renderer.read_back_output() else {
+        return Some(frame);
+    };
+    match super::native_capture::held_reference_frame(&frame, readback) {
+        Ok(reference) => Some(reference),
+        Err(error) => {
+            uqm_engine::logging::diagnostic(&format!(
+                "NATIVE_PROOF: output readback rejected: {error}"
+            ));
+            None
+        }
+    }
+}
+
 #[cfg(feature = "debug-process")]
 pub(crate) fn publish_final_native_window_presentation(
     observer: &crate::automation::AutomationObserver,
@@ -1679,7 +1725,6 @@ pub fn publish_native_window_state(state: &NativeWindowChildState) -> Result<(),
     if !state.has_valid_schema()
         || state.nonce != config.nonce
         || state.pid != std::process::id()
-        || state.sdl_window_id == 0
         || state.requested_client_bounds != config.client_bounds
         || validate_bounds(state.client_bounds).is_err()
     {
@@ -1797,7 +1842,6 @@ fn validate_native_window_state_bytes(
     if !state.has_valid_schema()
         || state.nonce != expected_nonce
         || state.pid != expected_pid
-        || state.sdl_window_id == 0
         || state.requested_client_bounds != expected_bounds
         || validate_bounds(state.client_bounds).is_err()
     {
@@ -2487,12 +2531,7 @@ fn validate_native_acceptance_failure_provenance(
         || command[0].ends_with("/cargo")
         || command[0].ends_with("/sh")
         || command[0].ends_with("/bash")
-        || manifest.environment.len() != 1
-        || manifest
-            .environment
-            .get("SDL_AUDIODRIVER")
-            .map(String::as_str)
-            != Some("dummy")
+        || !acceptance_environment_is_valid(&manifest.environment)
     {
         return Err(NativeWindowProofError::Receipt);
     }
@@ -3186,12 +3225,18 @@ fn valid_acceptance_command_environment(manifest: &NativeAcceptanceManifest) -> 
         && !manifest.command[0].ends_with("/cargo")
         && !manifest.command[0].ends_with("/sh")
         && !manifest.command[0].ends_with("/bash")
-        && manifest.environment.len() == 1
-        && manifest
-            .environment
-            .get("SDL_AUDIODRIVER")
-            .map(String::as_str)
-            == Some("dummy")
+        && acceptance_environment_is_valid(&manifest.environment)
+}
+
+/// The child ran with a cleared environment, so a current bundle records
+/// none. A bundle sealed under SDL recorded its one audio-driver setting and
+/// stays readable.
+fn acceptance_environment_is_valid(
+    environment: &std::collections::BTreeMap<String, String>,
+) -> bool {
+    environment.is_empty()
+        || (environment.len() == 1
+            && environment.get("SDL_AUDIODRIVER").map(String::as_str) == Some("dummy"))
 }
 
 fn valid_acceptance_child_contract(manifest: &NativeAcceptanceManifest) -> bool {
@@ -4183,7 +4228,9 @@ mod tests {
                 schema: NATIVE_WINDOW_STATE_SCHEMA.to_string(),
                 nonce: receipt.binding.process.nonce.clone(),
                 pid: receipt.binding.process.pid,
-                sdl_window_id: 17,
+                sdl_window_id: Some(17),
+                window_token: None,
+                os_window: None,
                 committed_presentation: 300,
                 shown: true,
                 requested_client_bounds: receipt.binding.client_bounds,
@@ -4267,7 +4314,9 @@ mod tests {
                         schema: NATIVE_WINDOW_STATE_SCHEMA.to_string(),
                         nonce: receipt.binding.process.nonce.clone(),
                         pid: receipt.binding.process.pid,
-                        sdl_window_id: 17,
+                        sdl_window_id: Some(17),
+                        window_token: None,
+                        os_window: None,
                         committed_presentation: observation.committed_presentation,
                         shown: true,
                         requested_client_bounds: receipt.binding.client_bounds,
@@ -4546,7 +4595,10 @@ mod tests {
                 .take(state.semantic.trace_record_count as usize)
                 .map(<[u8]>::len)
                 .sum::<usize>();
-            state.schema = COMMITTED_WINDOW_STATE_SCHEMA.to_string();
+            state.schema = COMMITTED_NATIVE_WINDOW_STATE_SCHEMA.to_string();
+            state.sdl_window_id = None;
+            state.window_token = Some(17);
+            state.os_window = Some(NativeOsWindow::MacosWindowNumber(99));
             state.trace_prefix = Some(NativeTracePrefix {
                 byte_length: prefix_len as u64,
                 sha256: format!("{:x}", Sha256::digest(&trace[..prefix_len])),
@@ -5131,7 +5183,7 @@ mod tests {
         let state_path = root.path().join("automation/native-window-state.json");
         let state_bytes = fs::read(&state_path).unwrap();
         let mut state: NativeWindowChildState = serde_json::from_slice(&state_bytes).unwrap();
-        state.sdl_window_id = 0;
+        state.sdl_window_id = None;
         fs::write(&state_path, serde_json::to_vec(&state).unwrap()).unwrap();
         let mut coherent_state_tamper = manifest.clone();
         coherent_state_tamper.retained_files =
@@ -5484,6 +5536,44 @@ mod tests {
                 actual_os_bounds: expected_os_bounds,
             })
         );
+    }
+
+    #[test]
+    fn a_cleared_child_environment_and_a_sealed_sdl_one_are_the_only_accepted_ones() {
+        let env = |pairs: &[(&str, &str)]| {
+            pairs
+                .iter()
+                .map(|(name, value)| ((*name).to_string(), (*value).to_string()))
+                .collect::<std::collections::BTreeMap<_, _>>()
+        };
+        assert!(acceptance_environment_is_valid(&env(&[])));
+        assert!(acceptance_environment_is_valid(&env(&[(
+            "SDL_AUDIODRIVER",
+            "dummy"
+        )])));
+        assert!(!acceptance_environment_is_valid(&env(&[(
+            "SDL_AUDIODRIVER",
+            "pulseaudio"
+        )])));
+        assert!(!acceptance_environment_is_valid(&env(&[("UQM_RD2D", "1")])));
+        assert!(!acceptance_environment_is_valid(&env(&[
+            ("SDL_AUDIODRIVER", "dummy"),
+            ("SDL_VIDEODRIVER", "dummy"),
+        ])));
+    }
+
+    #[test]
+    fn a_stale_frame_for_an_already_recorded_presentation_is_not_accepted_twice() {
+        let mut proof = NativeWindowProof::new(process(), bounds(), policy());
+        proof.observe_visible(observation(10)).unwrap();
+        for stale in [10, 9, 0] {
+            assert_eq!(
+                proof.observe_visible(observation(stale)),
+                Err(NativeWindowProofError::PresentationOrder),
+                "presentation {stale} repeated or went backwards"
+            );
+        }
+        proof.observe_visible(observation(11)).unwrap();
     }
 
     #[test]
@@ -5846,7 +5936,9 @@ mod tests {
             schema: NATIVE_WINDOW_STATE_SCHEMA.to_string(),
             nonce: nonce.clone(),
             pid: std::process::id(),
-            sdl_window_id: 17,
+            sdl_window_id: Some(17),
+            window_token: None,
+            os_window: None,
             committed_presentation: 41,
             shown: true,
             requested_client_bounds: bounds,
@@ -6091,7 +6183,9 @@ mod tests {
                 schema: NATIVE_WINDOW_STATE_SCHEMA.to_string(),
                 nonce: "a".repeat(64),
                 pid: 42,
-                sdl_window_id: 7,
+                sdl_window_id: Some(7),
+                window_token: None,
+                os_window: None,
                 committed_presentation: 1,
                 shown: true,
                 requested_client_bounds: bounds,

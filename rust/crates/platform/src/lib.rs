@@ -7,6 +7,8 @@
 use std::path::PathBuf;
 
 pub mod audio_output;
+mod compose;
+pub mod headless;
 pub mod host;
 #[cfg(target_os = "macos")]
 pub mod macos;
@@ -28,6 +30,12 @@ pub fn install(replay: bool) {
 /// sound device of either kind.
 pub fn install_with(replay: bool, audio: uqm_engine::host::AudioMode) {
     uqm_engine::host::install_platform(host::new_with(replay, audio));
+}
+
+/// Like [`install`], with no window: the explicit display policy for a
+/// scripted run that is not native evidence. A replay is headless already.
+pub fn install_headless_with(replay: bool, audio: uqm_engine::host::AudioMode) {
+    uqm_engine::host::install_platform(host::new_headless_with(replay, audio));
 }
 
 /// Keep upstream's per-user location; packaged content never changes this path.

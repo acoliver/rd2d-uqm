@@ -505,9 +505,7 @@ mod thread_tests {
         use crate::graphics::geometry::Color;
         use crate::graphics::presentation_diagnostics::PresentationSample;
         use crate::graphics::presented_frame::PresentedFrame;
-        #[cfg(feature = "debug-process")]
-        use crate::host::WindowToken;
-        use crate::host::{Display, PresentFrame};
+        use crate::host::{Display, PresentFrame, WindowToken};
         use std::{cell::RefCell, rc::Rc};
 
         type Batches = Rc<RefCell<Vec<(PixelRect, Vec<Color>)>>>;
