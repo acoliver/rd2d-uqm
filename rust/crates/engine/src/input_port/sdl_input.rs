@@ -44,7 +44,7 @@ const MENU_NAMES: [&str; MENU_KEYS] = [
     "next",
     "any",
 ];
-const FLIGHT_NAMES: [&str; FLIGHT_KEYS] =
+pub(super) const FLIGHT_NAMES: [&str; FLIGHT_KEYS] =
     ["up", "down", "left", "right", "weapon", "special", "escape"];
 
 /// The longest gesture text a resource value holds.
@@ -97,7 +97,7 @@ fn resource_key(mut key: String) -> CString {
     CString::new(key).unwrap_or_else(|_| panic!("control resource keys contain no NUL"))
 }
 
-fn flight_key(template: usize, name: &str, alternate: usize) -> CString {
+pub(super) fn flight_key(template: usize, name: &str, alternate: usize) -> CString {
     resource_key(format!("keys.{}.{name}.{}", template + 1, alternate + 1))
 }
 
@@ -192,7 +192,15 @@ pub fn init_input(
     );
     let devices = platform.joysticks().map_err(InputInitError)?;
     let names = devices.names().map_err(InputInitError)?;
-    install_controls(input, bindings, content, config);
+    // Devices attach to the first free slot in order, so a device's slot is its index.
+    let mut reordered_slots = Vec::new();
+    for index in 0..names.len().min(super::vcontrol::VControl::MAX_JOYSTICKS) {
+        let device = devices.open(index as u32).map_err(InputInitError)?;
+        if !device.info().sdl_order {
+            reordered_slots.push(index as u32);
+        }
+    }
+    install_controls_for(input, bindings, content, config, &reordered_slots);
     input.driver.borrow_mut().devices.subsystem = Some(devices);
     for index in 0..names.len() {
         if let Err(error) = input.attach_device(index as u32) {
@@ -203,11 +211,24 @@ pub fn init_input(
     Ok(())
 }
 
+#[cfg(test)]
 fn install_controls(
     input: &InputSession,
     bindings: &mut Bindings,
     content: Option<&Dir>,
     config: Option<&Dir>,
+) {
+    install_controls_for(input, bindings, content, config, &[]);
+}
+
+/// As `install_controls`, with the slots whose device SDL numbered differently
+/// than this host does: their saved joystick bindings are reset once.
+fn install_controls_for(
+    input: &InputSession,
+    bindings: &mut Bindings,
+    content: Option<&Dir>,
+    config: Option<&Dir>,
+    reordered_slots: &[u32],
 ) {
     input.start_callbacks();
     let controls = input.controls();
@@ -220,9 +241,11 @@ fn install_controls(
     state.menu = super::menu_binding::MenuBindings::load(bindings, &MENU_NAMES);
     state.menu.register(controls);
     load_index(bindings, config, c"flight.cfg", c"keys.");
-    if !bindings.has_key("keys.1.name") {
+    let saved_config = bindings.has_key("keys.1.name");
+    if !saved_config {
         load_index(bindings, content, c"uqm.key", c"keys.");
     }
+    super::joystick_order::reset_saved_joysticks(bindings, content, saved_config, reordered_slots);
     state.register_flight_controls(bindings, controls);
     controls.vcontrol(|vc| vc.reset_states());
     state.initialized = true;

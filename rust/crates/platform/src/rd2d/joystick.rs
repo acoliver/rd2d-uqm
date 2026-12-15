@@ -1,18 +1,24 @@
 //! Joysticks without SDL: gilrs reports raw device elements, and the registry
 //! turns them into the engine's instance-keyed `HostEvent`s.
 //!
-//! The engine binds raw axis, hat and button numbers, so nothing here remaps,
-//! applies a deadzone or merges a pad into a standard layout. Elements are
-//! numbered by ascending raw code within each kind on each device. A device's
-//! instance id is new on every plug, distinct from its arrival index and from
-//! the engine's persisted slot; events for an instance that is gone are dropped.
+//! The engine binds raw axis, hat and button numbers, and users' `flight.cfg`
+//! files hold the numbers SDL's joystick API gave their devices. Nothing here
+//! remaps into a standard layout or applies a deadzone, but elements are
+//! numbered in SDL's order (`SdlOrder`) so those bindings keep pointing at the
+//! same physical controls. A device's instance id is new on every plug,
+//! distinct from its arrival index and from the engine's persisted slot;
+//! events for an instance that is gone are dropped.
 
+use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use uqm_engine::host::{HostEvent, JoystickDevice, JoystickInfo, Joysticks};
 
 /// A source's own name for one device; stable while that device stays plugged in.
 pub(crate) type DeviceKey = usize;
+
+/// Stands for a hat axis the device does not have; no raw code equals it.
+const ABSENT: u32 = u32::MAX;
 
 /// A hat is the pair of raw axes a platform reports it as.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -28,6 +34,8 @@ pub(crate) struct RawLayout {
     pub axes: Vec<u32>,
     pub hats: Vec<HatCodes>,
     pub buttons: Vec<u32>,
+    /// Whether the numbering equals what SDL gave this device.
+    pub sdl_parity: bool,
 }
 
 /// What a device source reports, before the registry names devices and elements.
@@ -125,6 +133,7 @@ impl Registry {
                     axes: layout.axes.len() as i32,
                     buttons: layout.buttons.len() as i32,
                     hats: layout.hats.len() as i32,
+                    sdl_order: layout.sdl_parity,
                 };
                 self.devices.push(Device {
                     key,
@@ -316,61 +325,144 @@ fn macos_hat_axis(code: u32) -> Option<(u32, bool)> {
     }
 }
 
-/// Which hat, and which half of it, a raw axis code is on this platform.
-fn hat_axis(code: u32) -> Option<(u32, bool)> {
-    if cfg!(target_os = "macos") {
-        macos_hat_axis(code)
-    } else if cfg!(target_os = "linux") {
-        linux_hat_axis(code)
-    } else {
-        None
+/// The SDL joystick driver whose element numbering a layout reproduces,
+/// read from SDL 2.26 to 2.32 (`SDL_iokitjoystick.c`, linux `SDL_sysjoystick.c`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum SdlOrder {
+    /// IOKit HID: axes, buttons and hats are three lists, each ordered by HID
+    /// usage alone (equal usages keep the device's descriptor order, which
+    /// gilrs does not report, so usage page breaks ties).
+    MacIokit,
+    /// evdev: axes by ascending `ABS_` code below `ABS_MAX`, buttons from
+    /// `BTN_JOYSTICK` up and then everything below it, hats from the
+    /// `ABS_HAT0X` to `ABS_HAT3Y` pairs numbered in the order found.
+    LinuxEvdev,
+    /// No SDL ordering is known: ascending raw code.
+    Raw,
+}
+
+impl SdlOrder {
+    pub(crate) fn host() -> Self {
+        if cfg!(target_os = "macos") {
+            Self::MacIokit
+        } else if cfg!(target_os = "linux") {
+            Self::LinuxEvdev
+        } else {
+            Self::Raw
+        }
+    }
+
+    /// Which hat, and which half of it, a raw axis code is on this platform.
+    fn hat_axis(self, code: u32) -> Option<(u32, bool)> {
+        match self {
+            Self::MacIokit => macos_hat_axis(code),
+            Self::LinuxEvdev => linux_hat_axis(code),
+            Self::Raw => None,
+        }
+    }
+
+    /// SDL's evdev driver makes a hat of either half alone; IOKit hats arrive
+    /// from gilrs as complete pairs, so a lone half there is a real axis.
+    fn lone_hat_half_is_a_hat(self) -> bool {
+        self == Self::LinuxEvdev
+    }
+
+    /// Where an axis sorts, or `None` if SDL does not expose it.
+    fn axis_key(self, code: u32) -> Option<(u32, u32)> {
+        const ABS_MAX: u32 = 0x3f;
+        let (high, low) = (code >> 16, code & 0xffff);
+        match self {
+            Self::MacIokit => Some((low, high)),
+            Self::LinuxEvdev => (low < ABS_MAX).then_some((low, 0)),
+            Self::Raw => Some((code, 0)),
+        }
+    }
+
+    /// Where a button sorts.
+    fn button_key(self, code: u32) -> (u32, u32) {
+        const BTN_JOYSTICK: u32 = 0x120;
+        let (high, low) = (code >> 16, code & 0xffff);
+        match self {
+            Self::MacIokit => (low, high),
+            Self::LinuxEvdev => (u32::from(low < BTN_JOYSTICK), low),
+            Self::Raw => (code, 0),
+        }
     }
 }
 
-/// Number a device's elements: hats from paired hat axes, the rest in code order.
+/// Whether SDL, on `order`'s platform, numbered this device the way
+/// `layout_of` does. On macOS SDL hands PlayStation, Xbox, Switch and a few
+/// other pads to its HIDAPI drivers, which present a fixed layout unrelated to
+/// the device's HID elements; the vendor and product ids (from SDL's
+/// `usb_ids.h` and `controller_type.c`) pick those out.
+pub(crate) fn sdl_parity(order: SdlOrder, vendor: Option<u16>, product: Option<u16>) -> bool {
+    const SONY: u16 = 0x054c;
+    const MICROSOFT: u16 = 0x045e;
+    const NINTENDO: u16 = 0x057e;
+    const VALVE: u16 = 0x28de;
+    match order {
+        SdlOrder::Raw => false,
+        SdlOrder::LinuxEvdev => true,
+        SdlOrder::MacIokit => match vendor.zip(product) {
+            Some((vendor, product)) => {
+                !(matches!(vendor, SONY | MICROSOFT | NINTENDO | VALVE)
+                    || matches!(
+                        (vendor, product),
+                        (0x18d1, 0x9400) | (0x1949, 0x0419) | (0x0955, 0x7210 | 0x7214)
+                    ))
+            }
+            None => true,
+        },
+    }
+}
+
+/// Number a device's elements the way SDL's joystick API did.
 fn layout_of(
     name: String,
     mut axis_codes: Vec<u32>,
-    mut buttons: Vec<u32>,
-    classify: fn(u32) -> Option<(u32, bool)>,
+    button_codes: Vec<u32>,
+    order: SdlOrder,
+    sdl_parity: bool,
 ) -> RawLayout {
     axis_codes.sort_unstable();
     axis_codes.dedup();
+    let mut axes: Vec<((u32, u32), u32)> = Vec::new();
+    let mut halves: BTreeMap<u32, [Option<u32>; 2]> = BTreeMap::new();
+    for code in axis_codes {
+        match order.hat_axis(code) {
+            Some((hat, is_y)) => halves.entry(hat).or_default()[usize::from(is_y)] = Some(code),
+            None => axes.extend(order.axis_key(code).map(|key| (key, code))),
+        }
+    }
+    let mut hats = Vec::new();
+    for [x, y] in halves.into_values() {
+        match (x, y) {
+            (Some(x), Some(y)) => hats.push(HatCodes { x, y }),
+            _ if order.lone_hat_half_is_a_hat() => hats.push(HatCodes {
+                x: x.unwrap_or(ABSENT),
+                y: y.unwrap_or(ABSENT),
+            }),
+            _ => axes.extend(
+                [x, y]
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|code| order.axis_key(code).map(|key| (key, code))),
+            ),
+        }
+    }
+    axes.sort_unstable();
+    let mut buttons: Vec<((u32, u32), u32)> = button_codes
+        .into_iter()
+        .map(|code| (order.button_key(code), code))
+        .collect();
     buttons.sort_unstable();
     buttons.dedup();
-    let mut hats = Vec::new();
-    let mut axes = Vec::new();
-    let mut hat_numbers: Vec<u32> = axis_codes
-        .iter()
-        .filter_map(|code| classify(*code).map(|(hat, _)| hat))
-        .collect();
-    hat_numbers.sort_unstable();
-    hat_numbers.dedup();
-    let pair = |hat: u32| {
-        let find = |wanted_y: bool| {
-            axis_codes
-                .iter()
-                .copied()
-                .find(|code| classify(*code) == Some((hat, wanted_y)))
-        };
-        Some(HatCodes {
-            x: find(false)?,
-            y: find(true)?,
-        })
-    };
-    let paired: Vec<HatCodes> = hat_numbers.iter().filter_map(|hat| pair(*hat)).collect();
-    for code in &axis_codes {
-        if paired.iter().any(|hat| hat.x == *code || hat.y == *code) {
-            continue;
-        }
-        axes.push(*code);
-    }
-    hats.extend(paired);
     RawLayout {
         name,
-        axes,
+        axes: axes.into_iter().map(|(_, code)| code).collect(),
         hats,
-        buttons,
+        buttons: buttons.into_iter().map(|(_, code)| code).collect(),
+        sdl_parity,
     }
 }
 
@@ -436,7 +528,9 @@ impl GilrsSource {
             .buttons()
             .map(|(code, _)| code.into_u32())
             .collect();
-        let layout = layout_of(gamepad.os_name().to_owned(), axes, buttons, hat_axis);
+        let order = SdlOrder::host();
+        let parity = sdl_parity(order, gamepad.vendor_id(), gamepad.product_id());
+        let layout = layout_of(gamepad.os_name().to_owned(), axes, buttons, order, parity);
         self.known.push(id);
         self.queue.push_back(RawEvent::Connected {
             key: usize::from(id),
@@ -533,6 +627,7 @@ mod tests {
             axes: vec![AXIS_X, AXIS_Y],
             hats: vec![HatCodes { x: HAT_X, y: HAT_Y }],
             buttons: vec![BUTTON_1, BUTTON_2],
+            sdl_parity: true,
         }
     }
 
@@ -738,24 +833,325 @@ mod tests {
         assert_eq!(host.names().unwrap().len(), 1);
     }
 
+    /// macOS gilrs codes: HID usage page in the high half, usage in the low.
+    fn hid(page: u32, usage: u32) -> u32 {
+        (page << 16) | usage
+    }
+    const GD: u32 = 0x01;
+    const SIM: u32 = 0x02;
+    const BTN: u32 = 0x09;
+    const CONSUMER: u32 = 0x0c;
+
+    /// A Linux evdev code as gilrs reports it: event type high, code low.
+    fn abs(code: u32) -> u32 {
+        (3 << 16) | code
+    }
+    fn key(code: u32) -> u32 {
+        (1 << 16) | code
+    }
+
+    fn mac(axes: Vec<u32>, buttons: Vec<u32>) -> RawLayout {
+        layout_of("HID".into(), axes, buttons, SdlOrder::MacIokit, true)
+    }
+
+    fn linux(axes: Vec<u32>, buttons: Vec<u32>) -> RawLayout {
+        layout_of("evdev".into(), axes, buttons, SdlOrder::LinuxEvdev, true)
+    }
+
+    /// SDL's IOKit driver keeps axes, buttons and hats in separate lists, each
+    /// ordered by usage alone, so a pad's Start button (usage 0x3d) lands among
+    /// its numbered buttons and not ahead of them, as page order would put it.
     #[test]
-    fn layouts_number_elements_by_raw_code_and_pair_platform_hat_axes() {
+    fn a_generic_mac_hid_stick_numbers_axes_buttons_and_the_hat_as_sdls_iokit_driver_did() {
+        let layout = mac(
+            vec![
+                hid(SIM, 0xbb),
+                hid(GD, 0x3a),
+                hid(GD, 0x36),
+                hid(GD, 0x35),
+                hid(GD, 0x31),
+                hid(GD, 0x39),
+                hid(GD, 0x30),
+            ],
+            vec![
+                hid(CONSUMER, 0x40),
+                hid(GD, 0x3d),
+                hid(BTN, 4),
+                hid(BTN, 1),
+                hid(GD, 0x90),
+                hid(BTN, 3),
+                hid(BTN, 2),
+            ],
+        );
+        assert_eq!(
+            layout.axes,
+            [
+                hid(GD, 0x30),
+                hid(GD, 0x31),
+                hid(GD, 0x35),
+                hid(GD, 0x36),
+                hid(SIM, 0xbb)
+            ]
+        );
+        assert_eq!(
+            layout.hats,
+            [HatCodes {
+                x: hid(GD, 0x39),
+                y: hid(GD, 0x3a)
+            }]
+        );
+        assert_eq!(
+            layout.buttons,
+            [
+                hid(BTN, 1),
+                hid(BTN, 2),
+                hid(BTN, 3),
+                hid(BTN, 4),
+                hid(GD, 0x3d),
+                hid(CONSUMER, 0x40),
+                hid(GD, 0x90),
+            ]
+        );
+    }
+
+    /// An evdev gamepad (xpad, Xbox 360): SDL numbers buttons from the gamepad
+    /// range up and puts BTN_MISC and key codes after them, axes by ascending
+    /// ABS code, and turns the d-pad axes into hat 0.
+    #[test]
+    fn an_xbox_pad_on_linux_numbers_elements_as_sdls_evdev_driver_did() {
+        let layout = linux(
+            vec![
+                abs(0x11),
+                abs(0x05),
+                abs(0x00),
+                abs(0x10),
+                abs(0x03),
+                abs(0x02),
+                abs(0x04),
+                abs(0x01),
+            ],
+            vec![
+                key(0x13e),
+                key(0x130),
+                key(0x131),
+                key(0x133),
+                key(0x134),
+                key(0x136),
+                key(0x137),
+                key(0x13a),
+                key(0x13b),
+                key(0x13c),
+                key(0x13d),
+            ],
+        );
+        assert_eq!(
+            layout.axes,
+            [abs(0), abs(1), abs(2), abs(3), abs(4), abs(5)]
+        );
+        assert_eq!(
+            layout.hats,
+            [HatCodes {
+                x: abs(0x10),
+                y: abs(0x11)
+            }]
+        );
+        let index = |code: u32| layout.buttons.iter().position(|b| *b == key(code)).unwrap();
+        // The SDL game controller database's Xbox 360 evdev entry:
+        // a:b0 b:b1 x:b2 y:b3 leftshoulder:b4 rightshoulder:b5 back:b6 start:b7
+        // guide:b8 leftstick:b9 rightstick:b10.
+        assert_eq!(
+            [0x130, 0x131, 0x133, 0x134, 0x136, 0x137, 0x13a, 0x13b, 0x13c, 0x13d, 0x13e]
+                .map(index),
+            [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
+        );
+    }
+
+    #[test]
+    fn a_linux_joystick_puts_its_joystick_range_buttons_before_misc_and_key_codes() {
+        let layout = linux(
+            vec![
+                abs(0),
+                abs(1),
+                abs(5),
+                abs(6),
+                abs(0x10),
+                abs(0x11),
+                abs(0x12),
+                abs(0x13),
+            ],
+            vec![
+                key(0x103),
+                key(0x120),
+                key(0x13f),
+                key(0x121),
+                key(0x100),
+                key(0x2c0),
+                key(0x30),
+            ],
+        );
+        assert_eq!(
+            layout.buttons,
+            [
+                key(0x120),
+                key(0x121),
+                key(0x13f),
+                key(0x2c0),
+                key(0x30),
+                key(0x100),
+                key(0x103)
+            ]
+        );
+        assert_eq!(layout.axes, [abs(0), abs(1), abs(5), abs(6)]);
+        assert_eq!(
+            layout.hats,
+            [
+                HatCodes {
+                    x: abs(0x10),
+                    y: abs(0x11)
+                },
+                HatCodes {
+                    x: abs(0x12),
+                    y: abs(0x13)
+                }
+            ]
+        );
+    }
+
+    #[test]
+    fn linux_hats_count_from_zero_in_the_order_found_and_a_lone_half_is_still_a_hat() {
+        // Only hat 1 exists, and only its x half: SDL calls it hat 0.
+        let layout = linux(vec![abs(0), abs(0x12)], vec![key(0x120)]);
+        assert_eq!(layout.axes, [abs(0)]);
+        assert_eq!(layout.hats.len(), 1);
+        assert_eq!(layout.hats[0].x, abs(0x12));
+        // Axis codes at or beyond ABS_MAX (0x3f) are not axes to SDL.
+        let layout = linux(
+            vec![abs(0), abs(0x3e), abs(0x3f), abs(0x40)],
+            vec![key(0x120)],
+        );
+        assert_eq!(layout.axes, [abs(0), abs(0x3e)]);
+    }
+
+    #[test]
+    fn a_lone_mac_hat_half_is_an_ordinary_axis_and_other_platforms_have_no_hats() {
+        let layout = mac(vec![hid(GD, 0x30), hid(GD, 0x39)], vec![]);
+        assert_eq!(layout.axes, [hid(GD, 0x30), hid(GD, 0x39)]);
+        assert!(layout.hats.is_empty());
         let layout = layout_of(
             "Pad".into(),
-            vec![HAT_Y, AXIS_Y, HAT_X, AXIS_X, AXIS_X],
-            vec![BUTTON_2, BUTTON_1],
-            macos_hat_axis,
+            vec![hid(GD, 0x39), hid(GD, 0x3a)],
+            vec![],
+            SdlOrder::Raw,
+            false,
+        );
+        assert_eq!((layout.axes.len(), layout.hats.len()), (2, 0));
+    }
+
+    #[test]
+    fn duplicate_codes_collapse_and_raw_order_is_ascending() {
+        let layout = layout_of(
+            "Pad".into(),
+            vec![AXIS_Y, AXIS_X, AXIS_X],
+            vec![BUTTON_2, BUTTON_1, BUTTON_1],
+            SdlOrder::Raw,
+            false,
         );
         assert_eq!(layout.axes, [AXIS_X, AXIS_Y]);
-        assert_eq!(layout.hats, [HatCodes { x: HAT_X, y: HAT_Y }]);
         assert_eq!(layout.buttons, [BUTTON_1, BUTTON_2]);
-        // A lone half of a hat is an ordinary axis, not a hat.
-        let layout = layout_of("Pad".into(), vec![AXIS_X, HAT_X], vec![], macos_hat_axis);
-        assert_eq!(layout.axes, [AXIS_X, HAT_X]);
-        assert!(layout.hats.is_empty());
-        // Windows has no generic joystick backend: nothing is a hat.
-        let layout = layout_of("Pad".into(), vec![HAT_X, HAT_Y], vec![], |_| None);
-        assert_eq!((layout.axes.len(), layout.hats.len()), (2, 0));
+    }
+
+    /// Where SDL ran a device through a driver of its own (HIDAPI), its
+    /// numbering is not recoverable from raw HID codes.
+    #[test]
+    fn only_devices_sdl_read_through_the_generic_driver_have_parity() {
+        let mac = SdlOrder::MacIokit;
+        // Thrustmaster stick, Logitech Extreme 3D Pro.
+        assert!(sdl_parity(mac, Some(0x044f), Some(0xb10a)));
+        assert!(sdl_parity(mac, Some(0x046d), Some(0xc215)));
+        // DualShock 4, DualSense, Xbox 360, Xbox One, Switch Pro, Stadia.
+        for (vendor, product) in [
+            (0x054c, 0x09cc),
+            (0x054c, 0x0ce6),
+            (0x045e, 0x028e),
+            (0x045e, 0x02ea),
+            (0x057e, 0x2009),
+            (0x18d1, 0x9400),
+        ] {
+            assert!(
+                !sdl_parity(mac, Some(vendor), Some(product)),
+                "{vendor:04x}:{product:04x}"
+            );
+        }
+        // Unknown identity cannot be matched to a driver: generic ordering.
+        assert!(sdl_parity(mac, None, None));
+        // evdev is SDL's own order; elsewhere there was no generic ordering.
+        assert!(sdl_parity(SdlOrder::LinuxEvdev, Some(0x054c), Some(0x09cc)));
+        assert!(!sdl_parity(SdlOrder::Raw, Some(0x044f), Some(0xb10a)));
+    }
+
+    #[test]
+    fn registered_devices_route_events_by_sdl_element_number() {
+        let layout = mac(
+            vec![
+                hid(GD, 0x36),
+                hid(GD, 0x30),
+                hid(GD, 0x39),
+                hid(GD, 0x3a),
+                hid(GD, 0x31),
+            ],
+            vec![hid(CONSUMER, 0x40), hid(GD, 0x3d), hid(BTN, 2), hid(BTN, 1)],
+        );
+        let (mut host, script) = started(vec![RawEvent::Connected { key: 1, layout }]);
+        poll(&mut host);
+        let info = host.open(0).unwrap().info().clone();
+        assert_eq!((info.axes, info.buttons, info.hats), (3, 4, 1));
+        assert!(info.sdl_order);
+        let port = info.instance;
+        script.push(RawEvent::Axis {
+            key: 1,
+            code: hid(GD, 0x36),
+            value: 7,
+        });
+        script.push(RawEvent::Button {
+            key: 1,
+            code: hid(GD, 0x3d),
+            down: true,
+        });
+        script.push(RawEvent::Button {
+            key: 1,
+            code: hid(CONSUMER, 0x40),
+            down: true,
+        });
+        script.push(RawEvent::Axis {
+            key: 1,
+            code: hid(GD, 0x39),
+            value: -i16::MAX,
+        });
+        assert_eq!(
+            poll(&mut host),
+            [
+                HostEvent::JoyAxis {
+                    port,
+                    axis: 2,
+                    value: 7
+                },
+                HostEvent::JoyButton {
+                    port,
+                    button: 2,
+                    down: true
+                },
+                HostEvent::JoyButton {
+                    port,
+                    button: 3,
+                    down: true
+                },
+                HostEvent::JoyHat {
+                    port,
+                    hat: 0,
+                    state: 8
+                },
+            ]
+        );
     }
 
     #[test]

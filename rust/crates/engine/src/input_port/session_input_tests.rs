@@ -91,6 +91,7 @@ fn instance_reuse_starts_neutral_and_detach_preserves_other_sources() {
             axes: 1,
             buttons: 1,
             hats: 1,
+            sdl_order: true,
         }))
     };
     input.register_device(pad());

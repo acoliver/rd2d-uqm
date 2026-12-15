@@ -22,6 +22,7 @@ pub mod frames;
 pub mod gesture;
 pub(crate) mod hooks;
 pub mod joystick;
+mod joystick_order;
 pub mod keyboard;
 pub mod keynames;
 pub mod menu_binding;

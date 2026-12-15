@@ -300,6 +300,7 @@ fn joystick_events_drive_bindings_and_only_deliberate_moves_become_gestures() {
             axes: 1,
             buttons: 2,
             hats: 1,
+            sdl_order: true,
         })));
     driver.controls.vcontrol(|vc| {
         vc.bind(Gesture::JoyButton { port: 0, button: 1 }, Target::Menu(3));
@@ -491,4 +492,129 @@ impl crate::host::JoystickDevice for TestPad {
     fn info(&self) -> &crate::host::JoystickInfo {
         &self.0
     }
+}
+
+/// A saved `flight.cfg` the SDL build wrote, in a user config directory over
+/// the shipped content, loaded for a session whose slot 0 holds a device that
+/// this host numbers differently than SDL did.
+fn migrated(saved: &str, reordered: &[u32]) -> Bindings {
+    let content = crate::io::fixture::TempMount::read_only();
+    content.write(
+        "uqm.key",
+        include_bytes!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../../sc2/content/uqm.key"
+        )),
+    );
+    let config = crate::io::fixture::TempMount::new();
+    config.write("flight.cfg", saved.as_bytes());
+    let input = InputSession::default();
+    let mut bindings = Bindings::default();
+    install_controls_for(
+        &input,
+        &mut bindings,
+        Some(&content.dir()),
+        Some(&config.dir()),
+        reordered,
+    );
+    uninit_input(&input, crate::host::platform());
+    bindings
+}
+
+const SDL_ERA_CONFIG: &str = "\
+1.name = STRING:Arrows
+1.up.1 = STRING:key Up
+1.weapon.1 = STRING:key RightControl
+1.weapon.2 = STRING:joystick 0 button 3
+1.escape.2 = STRING:joystick 0 button 9
+2.name = STRING:WASD
+2.weapon.2 = STRING:joystick 1 button 0
+5.name = STRING:Joystick 1
+5.up.1 = STRING:joystick 0 axis 1 negative
+5.weapon.1 = STRING:joystick 0 button 7
+5.up.2 = STRING:joystick 0 hat 0 up
+6.name = STRING:Joystick 2
+6.weapon.1 = STRING:joystick 1 button 5
+";
+
+#[test]
+#[serial]
+fn a_device_numbered_unlike_sdl_gets_its_slots_joystick_bindings_reset_once() {
+    let bindings = migrated(SDL_ERA_CONFIG, &[0]);
+    let text = |key: &str| bindings.string(key);
+    // Slot 0's joystick bindings return to the shipped control for that key.
+    assert_eq!(text("keys.5.weapon.1").unwrap(), "joystick 0 button 0");
+    assert_eq!(text("keys.5.up.1").unwrap(), "joystick 0 axis 1 negative");
+    assert_eq!(text("keys.5.up.2").unwrap(), "joystick 0 hat 0 up");
+    // Where the shipped control is not a joystick one, that key is now unbound
+    // or the keyboard default, never the stale joystick element.
+    assert_eq!(text("keys.1.weapon.2").unwrap(), "key Return");
+    assert_eq!(text("keys.1.escape.2"), None);
+    // Other slots and keyboard bindings are untouched.
+    assert_eq!(text("keys.2.weapon.2").unwrap(), "joystick 1 button 0");
+    assert_eq!(text("keys.6.weapon.1").unwrap(), "joystick 1 button 5");
+    assert_eq!(text("keys.1.weapon.1").unwrap(), "key RightControl");
+    assert_eq!(text("keys.1.up.1").unwrap(), "key Up");
+}
+
+#[test]
+#[serial]
+fn the_reset_happens_once_because_the_saved_config_carries_a_stamp() {
+    let first = migrated(SDL_ERA_CONFIG, &[0]);
+    let stamp = first.string("keys.joystick_order").unwrap();
+    let saved = format!(
+        "{SDL_ERA_CONFIG}joystick_order = STRING:{stamp}\n5.special.1 = STRING:joystick 0 button 12\n"
+    );
+    let second = migrated(&saved, &[0]);
+    assert_eq!(
+        second.string("keys.5.weapon.1").unwrap(),
+        "joystick 0 button 7"
+    );
+    assert_eq!(
+        second.string("keys.5.special.1").unwrap(),
+        "joystick 0 button 12"
+    );
+}
+
+#[test]
+#[serial]
+fn devices_numbered_like_sdl_keep_their_saved_bindings() {
+    let bindings = migrated(SDL_ERA_CONFIG, &[]);
+    assert_eq!(
+        bindings.string("keys.5.weapon.1").unwrap(),
+        "joystick 0 button 7"
+    );
+    assert_eq!(
+        bindings.string("keys.1.weapon.2").unwrap(),
+        "joystick 0 button 3"
+    );
+}
+
+#[test]
+#[serial]
+fn a_fresh_install_has_nothing_to_reset_and_is_stamped() {
+    let content = crate::io::fixture::TempMount::read_only();
+    content.write(
+        "uqm.key",
+        include_bytes!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../../sc2/content/uqm.key"
+        )),
+    );
+    let config = crate::io::fixture::TempMount::new();
+    let input = InputSession::default();
+    let mut bindings = Bindings::default();
+    install_controls_for(
+        &input,
+        &mut bindings,
+        Some(&content.dir()),
+        Some(&config.dir()),
+        &[0],
+    );
+    uninit_input(&input, crate::host::platform());
+    assert_eq!(
+        bindings.string("keys.5.weapon.1").unwrap(),
+        "joystick 0 button 0"
+    );
+    assert!(bindings.string("keys.joystick_order").is_some());
 }

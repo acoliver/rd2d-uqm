@@ -7,6 +7,11 @@ pub struct JoystickInfo {
     pub axes: i32,
     pub buttons: i32,
     pub hats: i32,
+    /// Whether this device's axis, button and hat numbers are the ones SDL's
+    /// joystick API gave it, so bindings saved by an SDL build still point at
+    /// the same physical controls. False for devices SDL drove through a
+    /// driver of its own whose layout a host cannot recover.
+    pub sdl_order: bool,
 }
 
 /// Not `Send`: the adapter must close the device on the acquiring thread.
