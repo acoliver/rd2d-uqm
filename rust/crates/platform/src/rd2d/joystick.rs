@@ -865,8 +865,7 @@ mod tests {
             inner: crate::host::new(false),
             host,
         };
-        static INSTALL: std::sync::Once = std::sync::Once::new();
-        INSTALL.call_once(|| crate::install(false));
+        crate::install_once_for_tests();
         let files = uqm_engine::io::Vfs::new();
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../sc2/content");
         files.mount_dir("/", &root, uqm_engine::io::Placement::Top, false);

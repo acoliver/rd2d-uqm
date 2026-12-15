@@ -30,6 +30,13 @@ pub fn install_with(replay: bool, audio: uqm_engine::host::AudioMode) {
     uqm_engine::host::install_platform(host::new_with(replay, audio));
 }
 
+/// Install the live platform once for tests that read the process clock.
+#[cfg(test)]
+pub(crate) fn install_once_for_tests() {
+    static INSTALL: std::sync::Once = std::sync::Once::new();
+    INSTALL.call_once(|| install(false));
+}
+
 /// Keep upstream's per-user location; packaged content never changes this path.
 pub fn default_config_dir() -> PathBuf {
     #[cfg(windows)]

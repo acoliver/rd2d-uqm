@@ -50,8 +50,60 @@ impl AudioOutput for CpalOutput {
     }
 }
 
-/// The selected mixer output. Silent opens no device and starts no worker.
-/// Failed acquisition returns no output owner. It cannot leave an idle worker
+/// A silent run's output: the mixer is pulled at the device sample rate on
+/// the real clock and the samples are dropped, so streams advance and
+/// complete exactly as they would with a device.
+struct DiscardOutput {
+    shutdown: mpsc::Sender<()>,
+    thread: std::thread::JoinHandle<bool>,
+}
+
+impl AudioOutput for DiscardOutput {
+    fn stop(self: Box<Self>) -> Result<(), String> {
+        let _ = self.shutdown.send(());
+        match self.thread.join() {
+            Ok(true) => Ok(()),
+            Ok(false) => Err("mixer output callback failed".into()),
+            Err(_) => Err("mixer output worker panicked".into()),
+        }
+    }
+}
+
+/// Interleaved stereo samples per second at the mixer rate.
+const SAMPLES_PER_SECOND: f64 = 88200.0;
+const DISCARD_BLOCK: usize = 1024;
+const DISCARD_PERIOD: Duration = Duration::from_millis(5);
+
+fn start_discard(mut fill: FillAudio) -> Option<Box<dyn AudioOutput>> {
+    let (shutdown, stop) = mpsc::channel();
+    let thread = std::thread::Builder::new()
+        .name("mixer pump".into())
+        .spawn(move || {
+            let begin = Instant::now();
+            let mut pulled: u64 = 0;
+            let mut block = [0.0f32; DISCARD_BLOCK];
+            loop {
+                // Whole stereo frames only: the mixer alternates channels per sample.
+                let due = (begin.elapsed().as_secs_f64() * SAMPLES_PER_SECOND) as u64 & !1;
+                while pulled < due {
+                    let count = (due - pulled).min(DISCARD_BLOCK as u64) as usize;
+                    if !fill_output(&mut fill, &mut block[..count]) {
+                        return false;
+                    }
+                    pulled += count as u64;
+                }
+                match stop.recv_timeout(DISCARD_PERIOD) {
+                    Err(mpsc::RecvTimeoutError::Timeout) => {}
+                    _ => return true,
+                }
+            }
+        })
+        .ok()?;
+    Some(Box::new(DiscardOutput { shutdown, thread }))
+}
+
+/// The selected mixer output. Silent opens no device but still pulls the
+/// mixer on the clock and discards the samples. Failed acquisition returns no output owner. It cannot leave an idle worker
 /// pretending to own a working device.
 pub fn start(mode: AudioMode, fill: FillAudio) -> Option<Box<dyn AudioOutput>> {
     start_selected(mode, fill, open)
@@ -66,7 +118,7 @@ fn start_selected<R: 'static>(
 ) -> Option<Box<dyn AudioOutput>> {
     match mode {
         AudioMode::Device => start_with(fill, open),
-        AudioMode::Silent => None,
+        AudioMode::Silent => start_discard(fill),
     }
 }
 
