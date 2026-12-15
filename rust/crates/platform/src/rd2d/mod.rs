@@ -145,6 +145,17 @@ fn invalidate_restore_for_window_change(
     }
 }
 
+/// The surface extent to queue after a window change: the owned window's
+/// current client size, or `None` for a foreign window. A zero dimension
+/// (minimized) is passed through; the presenter suspends on it.
+fn surface_size_for_window_change(
+    owned_window_id: WindowToken,
+    change: WindowSurfaceChange,
+    client_size: (u32, u32),
+) -> Option<[u32; 2]> {
+    (change.window_id == owned_window_id).then_some([client_size.0, client_size.1])
+}
+
 /// The ordered native mutations `reconfigure` performs after the
 /// positive-dimensions guard: fullscreen, optional window size, then the
 /// presenter surface resize. The gate is retired once before the first
@@ -642,6 +653,20 @@ impl RdDisplay {
 impl Display for RdDisplay {
     fn window_surface_changed(&mut self, change: WindowSurfaceChange) {
         invalidate_restore_for_window_change(&mut self.restore_delivery, self.token, change);
+        // macOS finishes a fullscreen or resize transition asynchronously, so
+        // `reconfigure` can only queue the size it saw before the animation.
+        // The window's later Resized event carries the real client size;
+        // queue it here and the next present applies it before acquiring.
+        // Without this the surface keeps the old extent and the window
+        // server stretches it to the new layer bounds.
+        if let Some(size) = surface_size_for_window_change(self.token, change, self.window_size())
+        {
+            if let Err(error) = self.resize_presenter(size) {
+                self.samples.push(PresentationSample::Display {
+                    event: format!("surface resize after window change failed: {error}"),
+                });
+            }
+        }
     }
 
     fn present(
@@ -1346,6 +1371,30 @@ mod tests {
         };
         delivery.sender().send(receipt).unwrap();
         (delivery, armed, receipt)
+    }
+
+    #[test]
+    fn an_owned_window_change_queues_its_current_client_size() {
+        for reason in SURFACE_CHANGE_REASONS {
+            let owned = WindowSurfaceChange {
+                window_id: OWNED_WINDOW_ID,
+                reason,
+            };
+            let foreign = WindowSurfaceChange {
+                window_id: FOREIGN_WINDOW_ID,
+                reason,
+            };
+            // A windowed 4:3 surface entering 16:10 fullscreen: the later
+            // event must carry the fullscreen extent, not the old one.
+            assert_eq!(
+                surface_size_for_window_change(OWNED_WINDOW_ID, owned, (3456, 2168)),
+                Some([3456, 2168])
+            );
+            assert_eq!(
+                surface_size_for_window_change(OWNED_WINDOW_ID, foreign, (3456, 2168)),
+                None
+            );
+        }
     }
 
     #[test]
