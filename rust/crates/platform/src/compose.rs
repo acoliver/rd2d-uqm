@@ -25,15 +25,13 @@ pub(crate) fn compose_layers<'a>(
     frame: &PresentFrame<'_>,
     composed: &'a mut Vec<u8>,
 ) -> &'a mut [u8] {
+    // Opaque black base so the blend math has full destination alpha. Built
+    // by row copies: this runs once per captured present, and a per-pixel
+    // loop dominates an unoptimized replay.
+    let row = [0, 0, 0, 255].repeat(LOGICAL[0] as usize);
     composed.clear();
-    composed.resize(LOGICAL[0] as usize * LOGICAL[1] as usize * 4, 0);
-    // Initialize composed pixels to opaque black (alpha 255) so the blend
-    // math works correctly; tests expect full alpha on all output pixels.
-    for pixel in composed.chunks_mut(4) {
-        pixel[0] = 0;
-        pixel[1] = 0;
-        pixel[2] = 0;
-        pixel[3] = 255;
+    for _ in 0..LOGICAL[1] {
+        composed.extend_from_slice(&row);
     }
     for layer in &frame.layers {
         match layer {
@@ -91,30 +89,34 @@ fn composite_screen(
         return;
     }
     let layer_alpha = u16::from(alpha);
+    // Rows and columns past the canvas contribute nothing.
+    let clip_x1 = clip_x1.min(width);
+    let clip_y1 = clip_y1.min(height);
+    if clip_x0 >= clip_x1 {
+        return;
+    }
+    let opaque = layer_alpha == 255 && !has_alpha;
     for y in clip_y0..clip_y1 {
         // SDL composites at absolute canvas coordinates; the source rect
         // equals the destination rect. A clipped patch at (5,7) reads from
         // row 7 of the canvas, not from row 0.
-        let source_y = y;
-        if source_y >= height {
-            break;
-        }
-        let row = &words[source_y * width..source_y * width + width];
-        for x in clip_x0..clip_x1 {
-            let source_x = x;
-            if source_x >= width {
-                break;
+        let source = &words[y * width + clip_x0..y * width + clip_x1];
+        let start = (y * LOGICAL[0] as usize + clip_x0) * 4;
+        let destination = &mut pixels[start..start + source.len() * 4];
+        if opaque {
+            for (pixel, word) in destination.as_chunks_mut::<4>().0.iter_mut().zip(source) {
+                *pixel = (word | 0xff).to_be_bytes();
             }
-            let word = row[source_x];
-            let destination = &mut pixels
-                [(y * LOGICAL[0] as usize + x) * 4..(y * LOGICAL[0] as usize + x) * 4 + 4];
+            continue;
+        }
+        for (pixel, word) in destination.as_chunks_mut::<4>().0.iter_mut().zip(source) {
             blend_pixel(
-                destination,
+                pixel,
                 [
                     (word >> 24) as u8,
                     (word >> 16) as u8,
                     (word >> 8) as u8,
-                    if has_alpha { word as u8 } else { 0xff },
+                    if has_alpha { *word as u8 } else { 0xff },
                 ],
                 layer_alpha,
             );
