@@ -3,7 +3,7 @@ use std::process::Command;
 use std::time::{Duration, Instant};
 
 #[test]
-fn release_recording_uses_locked_sdl2_instead_of_a_system_sdl3_replacement() {
+fn release_recording_uses_locked_game_with_debug_process() {
     let command = recording::build_command(Path::new("/source"));
     let args: Vec<_> = command
         .get_args()
@@ -20,7 +20,7 @@ fn release_recording_uses_locked_sdl2_instead_of_a_system_sdl3_replacement() {
             "uqm",
             "--no-default-features",
             "--features",
-            "audio_heart,debug-process,bundled-sdl"
+            "audio_heart,debug-process"
         ]
     );
 }
@@ -45,7 +45,7 @@ fn save_runner_command_uses_actual_test_entry_and_clears_debug_filter() {
             "--locked",
             "--no-default-features",
             "--features",
-            "audio_heart,debug-process,bundled-sdl",
+            "audio_heart,debug-process",
             "--test",
             "save_runtime_capture",
             "--",

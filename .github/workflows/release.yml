@@ -92,7 +92,7 @@ jobs:
           key: release-${{ matrix.target }}
       - name: Install Linux build and packaging dependencies
         if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y cmake libasound2-dev libx11-dev libxcursor-dev libxrandr-dev libxi-dev libxss-dev libxext-dev libwayland-dev libxkbcommon-dev libpulse-dev rpm cpio
+        run: sudo apt-get update && sudo apt-get install -y cmake libasound2-dev libudev-dev pkg-config libx11-dev libxcursor-dev libxrandr-dev libxi-dev libxss-dev libxext-dev libwayland-dev libxkbcommon-dev libpulse-dev rpm cpio
       - name: Statically link the Windows CRT
         if: runner.os == 'Windows'
         shell: pwsh

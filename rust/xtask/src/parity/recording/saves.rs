@@ -42,7 +42,7 @@ pub(in crate::parity) fn command(
             "--locked",
             "--no-default-features",
             "--features",
-            "audio_heart,debug-process,bundled-sdl",
+            "audio_heart,debug-process",
             "--test",
             "save_runtime_capture",
             "--",

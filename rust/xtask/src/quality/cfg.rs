@@ -51,7 +51,7 @@ impl Configuration {
                 if debug {
                     cfg.flags.insert("debug_assertions".into());
                 }
-                for feature in ["audio_heart", "debug-process", "bundled-sdl", "native"] {
+                for feature in ["audio_heart", "debug-process", "native"] {
                     if features.contains(feature) {
                         cfg.values.insert(("feature".into(), feature.into()));
                     }

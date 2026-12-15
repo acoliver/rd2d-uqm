@@ -5,14 +5,15 @@ use std::process::Command;
 
 use serde::Deserialize;
 
-// Registry crates whose C build step is reviewed. sdl2-sys and oboe-sys
-// build their vendored C; blake3 enters only through the vendored Real
-// Disunity graph under the rd2d feature (worldrunner-asset-id and
-// worldrunner-world-schema) and compiles its optimized kernels with cc when
-// no pure-Rust or assembly backend is selected.
-const NATIVE_REGISTRY: &[&str] = &["sdl2-sys", "oboe-sys", "blake3"];
+// Cargo metadata includes target-specific and optional build dependencies.
+const NATIVE_REGISTRY: &[&str] = &[
+    "android-activity", // winit's Android GameActivity and text input glue
+    "blake3",           // Real Disunity's optimized hash kernels
+    "objc-sys",         // objc2's optional Objective-C exception bridge
+    "oboe-sys",         // Android audio
+    "wayland-backend",  // Wayland client and server logging shims
+];
 const BUILD_TOOLS: &[&str] = &["cc", "cmake", "bindgen", "cxx-build"];
-const SDL_PROBES: &[&str] = &["build.rs", "crates/platform/build.rs"];
 
 #[derive(Deserialize)]
 pub struct Metadata {
@@ -108,7 +109,7 @@ fn inspect_package(
             }
             if let Some(path) = &dependency.path {
                 // The pinned Real Disunity snapshot under vendor/ is a
-                // third-party tree consumed through the rd2d feature's path
+                // third-party tree consumed through path
                 // dependencies; it is not a workspace member.
                 if path.starts_with(vendor) {
                     continue;
@@ -143,21 +144,7 @@ fn inspect_build_scripts(package: &Package, rust: &Path) -> Result<(), String> {
                 .strip_prefix(rust)
                 .map_err(|e| e.to_string())?
                 .to_string_lossy();
-            if !SDL_PROBES.contains(&path.as_ref())
-                || !package.dependencies.iter().any(|d| d.name == "sdl2")
-            {
-                return Err(format!("unapproved build script {path}"));
-            }
-            if package
-                .dependencies
-                .iter()
-                .any(|d| d.kind.as_deref() == Some("build") && d.name != "pkg-config")
-            {
-                return Err(format!(
-                    "{} SDL probe has non-pkg-config build dependency",
-                    package.name
-                ));
-            }
+            return Err(format!("unapproved build script {path}"));
         }
     }
     Ok(())
@@ -354,13 +341,8 @@ mod tests {
             },
         ];
         assert!(
-            inspect_package(&package, &members, root.path(), Path::new("vendor"), true).is_ok()
-        );
-        package.dependencies[1].name = "other".into();
-        assert!(
             inspect_package(&package, &members, root.path(), Path::new("vendor"), true).is_err()
         );
-        package.dependencies[1].name = "pkg-config".into();
         package.targets[0].src_path = root.path().join("unapproved.rs");
         assert!(
             inspect_package(&package, &members, root.path(), Path::new("vendor"), true).is_err()

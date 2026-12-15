@@ -3,7 +3,6 @@
 
 import argparse
 import hashlib
-import json
 import os
 from pathlib import Path
 import plistlib
@@ -85,14 +84,14 @@ def windows_imports(binary, target):
     print(f"PE {target} system imports: {', '.join(names)}", flush=True)
 
 
-def copy_payload(binary, content, docs, source, sdl_license):
+def copy_payload(binary, content, docs, source):
     binary.parent.mkdir(parents=True, exist_ok=True)
     shutil.copy2(source, binary)
     shutil.copytree(ROOT / "sc2/content", content)
     docs.mkdir(parents=True, exist_ok=True)
     shutil.copy2(ROOT / "sc2/COPYING", docs / "COPYING")
     shutil.copy2(ROOT / "sc2/src/libs/uio/COPYING", docs / "COPYING-UIO")
-    shutil.copy2(sdl_license, docs / "SDL2-LICENSE.txt")
+    shutil.copy2(ROOT / "vendor/real-disunity-57e96002/LICENSE", docs / "Real-Disunity-LICENSE.txt")
 
 
 def digest_file(path):
@@ -121,10 +120,10 @@ def linux_packages(stage, work, version, target, identity):
         f"Package: uqm\nVersion: {deb_version}\nArchitecture: {deb_arch}\n"
         "Maintainer: UQM contributors <andrew@acoliver.org>\n"
         "Section: games\nPriority: optional\n"
-        "Depends: libc6 (>= 2.39), libasound2t64, libgcc-s1\n"
+        "Depends: libc6 (>= 2.39), libasound2t64, libudev1, libgcc-s1\n"
         "Homepage: https://github.com/acoliver/uqm\n"
         "Description: The Ur-Quan Masters\n"
-        " Rust port with the base game content and bundled SDL2.\n"
+        " Rust game with Real Disunity and the base game content.\n"
     )
     deb = OUT / f"uqm-v{version}-{target}.deb"
     run("dpkg-deb", "--root-owner-group", "--build", stage, deb)
@@ -146,7 +145,7 @@ def linux_packages(stage, work, version, target, identity):
         "License: GPL-2.0-or-later AND CC-BY-NC-SA-2.5\n"
         "URL: https://github.com/acoliver/uqm\n"
         "Requires: alsa-lib\nAutoReqProv: yes\n"
-        "%description\nRust port with the base game content and bundled SDL2.\n"
+        "%description\nRust game with Real Disunity and the base game content.\n"
         f"%install\nmkdir -p %{{buildroot}}\ncp -a {stage}/usr %{{buildroot}}/\n"
         "%files\n/usr/bin/uqm\n/usr/share/uqm\n%doc /usr/share/doc/uqm\n"
     )
@@ -184,12 +183,8 @@ def package(tag, target):
     OUT.mkdir(parents=True, exist_ok=True)
     env = os.environ.copy()
     env["MACOSX_DEPLOYMENT_TARGET"] = "11.0"
-    run("cargo", "build", "--release", "--locked", "--bin", "uqm", "--features", "bundled-sdl",
+    run("cargo", "build", "--release", "--locked", "--bin", "uqm",
         "--target", target, cwd=ROOT / "rust", env=env)
-    metadata = json.loads(run("cargo", "metadata", "--locked", "--format-version=1",
-                              cwd=ROOT / "rust", capture_output=True, text=True).stdout)
-    sdl_manifest = next(p["manifest_path"] for p in metadata["packages"] if p["name"] == "sdl2-sys")
-    sdl_license = Path(sdl_manifest).parent / "SDL/LICENSE.txt"
     windows = "windows" in target
     mac = "darwin" in target
     source = ROOT / f"rust/target/{target}/release" / ("uqm.exe" if windows else "uqm")
@@ -201,7 +196,7 @@ def package(tag, target):
             app = stage / "UQM.app"
             contents = app / "Contents"
             binary = contents / "MacOS/uqm"
-            copy_payload(binary, contents / "Resources/content", contents / "Resources/licenses", source, sdl_license)
+            copy_payload(binary, contents / "Resources/content", contents / "Resources/licenses", source)
             with (contents / "Info.plist").open("wb") as output:
                 plistlib.dump({
                     "CFBundleIdentifier": "org.uqm.uqm", "CFBundleExecutable": "uqm",
@@ -221,10 +216,10 @@ def package(tag, target):
         elif windows:
             windows_imports(source, target)
             binary = stage / "uqm.exe"
-            copy_payload(binary, stage / "content", stage / "licenses", source, sdl_license)
+            copy_payload(binary, stage / "content", stage / "licenses", source)
         else:
             binary = stage / "usr/bin/uqm"
-            copy_payload(binary, stage / "usr/share/uqm", stage / "usr/share/doc/uqm", source, sdl_license)
+            copy_payload(binary, stage / "usr/share/uqm", stage / "usr/share/doc/uqm", source)
         staged_content = stage / ("content" if windows else "UQM.app/Contents/Resources/content" if mac else "usr/share/uqm")
         identity = digest_file(binary), content_inventory(staged_content)
         archive = OUT / f"uqm-{tag}-{target}.{'zip' if windows else 'tar.gz'}"

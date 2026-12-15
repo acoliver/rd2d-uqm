@@ -2,7 +2,6 @@
 
 from pathlib import Path
 import hashlib
-import json
 import plistlib
 import struct
 import subprocess
@@ -65,14 +64,13 @@ class PackagingTests(unittest.TestCase):
             root = Path(temporary)
             out = root / "artifacts/release"
             source = root / f"rust/target/{target}/release/uqm"
-            sdl_manifest = root / "vendor/sdl2-sys/Cargo.toml"
             fixtures = {
                 "rust/Cargo.toml": b'[workspace.package]\nversion = "0.9.0"\n',
                 "sc2/content/version": b"synthetic version marker\n",
                 "sc2/content/packages/uqm-0.8.0-content.uqm": b"synthetic content; never opened by game\n",
                 "sc2/COPYING": b"synthetic project license\n",
                 "sc2/src/libs/uio/COPYING": b"synthetic UIO license\n",
-                "vendor/sdl2-sys/SDL/LICENSE.txt": b"synthetic SDL license\n",
+                "vendor/real-disunity-57e96002/LICENSE": b"synthetic Real Disunity license\n",
             }
             for relative, data in fixtures.items():
                 path = root / relative
@@ -94,7 +92,7 @@ class PackagingTests(unittest.TestCase):
                 for name, original in [
                     ("COPYING", "sc2/COPYING"),
                     ("COPYING-UIO", "sc2/src/libs/uio/COPYING"),
-                    ("SDL2-LICENSE.txt", "vendor/sdl2-sys/SDL/LICENSE.txt"),
+                    ("Real-Disunity-LICENSE.txt", "vendor/real-disunity-57e96002/LICENSE"),
                 ]:
                     self.assertEqual((contents / "Resources/licenses" / name).read_bytes(), fixtures[original])
                 with (contents / "Info.plist").open("rb") as stream:
@@ -109,16 +107,11 @@ class PackagingTests(unittest.TestCase):
             def external_boundary(*args, **kwargs):
                 argv = [str(arg) for arg in args]
                 if argv == ["cargo", "build", "--release", "--locked", "--bin", "uqm",
-                            "--features", "bundled-sdl", "--target", target]:
+                            "--target", target]:
                     self.assertEqual(kwargs["cwd"], root / "rust")
                     self.assertEqual(kwargs["env"]["MACOSX_DEPLOYMENT_TARGET"], "11.0")
                     events.append("build-stub")
                     return subprocess.CompletedProcess(argv, 0)
-                if argv == ["cargo", "metadata", "--locked", "--format-version=1"]:
-                    self.assertEqual(kwargs["cwd"], root / "rust")
-                    return subprocess.CompletedProcess(argv, 0, json.dumps({"packages": [
-                        {"name": "sdl2-sys", "manifest_path": str(sdl_manifest)}
-                    ]}))
                 if argv[:2] == ["otool", "-L"]:
                     self.assertEqual(Path(argv[2]).read_bytes(), unsigned)
                     return subprocess.CompletedProcess(argv, 0, f"{argv[2]}:\n\t/usr/lib/libSystem.B.dylib (compatibility version 1.0.0)\n")

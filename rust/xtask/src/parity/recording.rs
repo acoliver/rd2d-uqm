@@ -148,7 +148,7 @@ pub(super) fn build_command(root: &Path) -> Command {
         "uqm",
         "--no-default-features",
         "--features",
-        "audio_heart,debug-process,bundled-sdl",
+        "audio_heart,debug-process",
     ]);
     command
 }
