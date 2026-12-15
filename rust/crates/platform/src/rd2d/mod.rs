@@ -671,8 +671,7 @@ impl Display for RdDisplay {
         // queue it here and the next present applies it before acquiring.
         // Without this the surface keeps the old extent and the window
         // server stretches it to the new layer bounds.
-        if let Some(size) = surface_size_for_window_change(self.token, change, self.window_size())
-        {
+        if let Some(size) = surface_size_for_window_change(self.token, change, self.window_size()) {
             if let Err(error) = self.resize_presenter(size) {
                 self.samples.push(PresentationSample::Display {
                     event: format!("surface resize after window change failed: {error}"),
