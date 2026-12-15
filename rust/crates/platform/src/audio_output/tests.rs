@@ -23,25 +23,43 @@ fn the_pump_starts_and_stops_with_or_without_a_device() {
 fn the_silent_selection_never_asks_the_system_for_a_device() {
     let asked = Arc::new(AtomicBool::new(false));
     let probe = asked.clone();
-    let owner = Arc::new(());
-    let retained = Arc::downgrade(&owner);
-    let fill: FillAudio = Box::new(move |output| {
-        let _ = &owner;
-        output.fill(0.0);
-    });
+    let fill: FillAudio = Box::new(|output| output.fill(0.0));
     let output = start_selected::<()>(AudioMode::Silent, fill, move |_, _, _| {
         probe.store(true, Ordering::Release);
         Ok(())
     });
-    assert!(output.is_none());
+    output.unwrap().stop().unwrap();
     assert!(!asked.load(Ordering::Acquire), "no device was opened");
-    assert!(
-        retained.upgrade().is_none(),
-        "the mixer callback is released"
-    );
     // The same selection function still opens a device when one is asked for.
     let opened = start_selected(AudioMode::Device, Box::new(|_| {}), |_, _, _| Ok(()));
     opened.unwrap().stop().unwrap();
+}
+
+#[test]
+fn the_silent_selection_pulls_samples_on_the_clock_and_discards_them() {
+    let pulled = Arc::new(AtomicU64::new(0));
+    let counter = pulled.clone();
+    let fill: FillAudio = Box::new(move |output| {
+        counter.fetch_add(output.len() as u64, Ordering::Relaxed);
+        output.fill(0.0);
+    });
+    let output = start(AudioMode::Silent, fill).expect("silent output");
+    std::thread::sleep(Duration::from_millis(500));
+    output.stop().unwrap();
+    let samples = pulled.load(Ordering::Relaxed);
+    // Half a second of 44.1 kHz stereo is 44100 interleaved samples.
+    assert!(
+        (35_000..=53_000).contains(&samples),
+        "silent output pulled {samples} samples in half a second"
+    );
+}
+
+#[test]
+fn a_panicking_mixer_in_silent_mode_is_reported_when_the_output_stops() {
+    let fill: FillAudio = Box::new(|_| panic!("mixer"));
+    let output = start(AudioMode::Silent, fill).expect("silent output");
+    std::thread::sleep(Duration::from_millis(50));
+    assert!(output.stop().is_err());
 }
 
 #[test]

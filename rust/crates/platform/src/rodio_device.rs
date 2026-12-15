@@ -210,6 +210,7 @@ mod tests {
     }
     #[test]
     fn the_silent_selection_plays_clips_on_the_clock_without_starting_the_device() {
+        crate::install_once_for_tests();
         let clips = ClipPort::new(AudioMode::Silent);
         let port = clips.port();
         assert!(port.start());
@@ -238,6 +239,29 @@ mod tests {
         );
         assert!(locked(&RODIO.thread).is_none());
         assert_eq!(ClipPort::new(AudioMode::Device).mode(), AudioMode::Device);
+    }
+
+    #[test]
+    fn a_silent_clip_finishes_when_its_duration_elapses_on_the_clock() {
+        crate::install_once_for_tests();
+        let clips = ClipPort::new(AudioMode::Silent);
+        let port = clips.port();
+        assert!(port.start());
+        let (reply, handle) = mpsc::channel();
+        // 3200 bytes of 16 bit mono at 8 kHz last 0.2 seconds.
+        let clip = PcmClip::from_bytes(&[0; 3200], 8000, 1, 16, false)
+            .unwrap_or_else(|| panic!("short clip"));
+        assert!(port.send(AudioCommand::Play(clip, reply)));
+        let handle = handle.recv().unwrap_or(0);
+        let is_playing = |port: &dyn uqm_engine::host::AudioPort| {
+            let (reply, playing) = mpsc::channel();
+            assert!(port.send(AudioCommand::IsPlaying(handle, reply)));
+            playing.recv().unwrap_or(true)
+        };
+        assert!(is_playing(port));
+        std::thread::sleep(std::time::Duration::from_millis(400));
+        assert!(!is_playing(port), "the clip ended without a device");
+        port.shutdown().unwrap();
     }
 
     #[test]
