@@ -99,7 +99,13 @@ pub(crate) fn validate_checkpoint_rgb(
     if width == 0 || height == 0 {
         return Err("checkpoint dimensions must be nonzero".to_string());
     }
-    let reference_rgb = decode_checkpoint_rgb(reference_png, width, height, byte_budget, "reference readback")?;
+    let reference_rgb = decode_checkpoint_rgb(
+        reference_png,
+        width,
+        height,
+        byte_budget,
+        "reference readback",
+    )?;
     let native_rgb =
         decode_checkpoint_rgb(native_png, width, height, byte_budget, "native capture")?;
     let differing = reference_rgb
@@ -405,7 +411,12 @@ mod tests {
         output
     }
 
-    fn readback(generation: u64, width: u32, height: u32, rgba: Vec<u8>) -> uqm_engine::host::OutputReadback {
+    fn readback(
+        generation: u64,
+        width: u32,
+        height: u32,
+        rgba: Vec<u8>,
+    ) -> uqm_engine::host::OutputReadback {
         uqm_engine::host::OutputReadback {
             generation,
             width,
@@ -438,7 +449,13 @@ mod tests {
                 reference.width, reference.height
             ));
         }
-        validate_checkpoint_rgb(&reference.encode_png()?, native_png, width, height, byte_budget)
+        validate_checkpoint_rgb(
+            &reference.encode_png()?,
+            native_png,
+            width,
+            height,
+            byte_budget,
+        )
     }
 
     const HELD_PIXELS: [u8; 16] = [
@@ -505,7 +522,12 @@ mod tests {
         let reference =
             held_reference_frame(&frame, readback(7, 2, 2, HELD_PIXELS.to_vec())).unwrap();
         assert_eq!(
-            (reference.count, reference.generation, reference.width, reference.height),
+            (
+                reference.count,
+                reference.generation,
+                reference.width,
+                reference.height
+            ),
             (12, 7, 2, 2)
         );
         assert_eq!(reference.rgba, HELD_PIXELS);
@@ -545,10 +567,7 @@ mod tests {
             &[0, 1, 2, 0],
         );
         for other in [rgb.clone(), rgba, palette] {
-            assert_eq!(
-                validate_checkpoint_rgb(&rgb, &other, 2, 2, 65536),
-                Ok(())
-            );
+            assert_eq!(validate_checkpoint_rgb(&rgb, &other, 2, 2, 65536), Ok(()));
         }
     }
 
@@ -570,10 +589,7 @@ mod tests {
             Some(&[1, 2, 3, 4, 5, 6]),
             &[0b0101_1111, 0b1010_0000],
         );
-        assert_eq!(
-            validate_checkpoint_rgb(&rgb, &packed, 3, 2, 65536),
-            Ok(())
-        );
+        assert_eq!(validate_checkpoint_rgb(&rgb, &packed, 3, 2, 65536), Ok(()));
     }
 
     #[test]
@@ -654,8 +670,8 @@ mod tests {
             None,
             &changed,
         );
-        let error = validate_checkpoint_rgb(&left, &right, 3, 2, 65536)
-            .expect_err("one pixel must fail");
+        let error =
+            validate_checkpoint_rgb(&left, &right, 3, 2, 65536).expect_err("one pixel must fail");
         assert!(error.contains("1 of 6 pixels"), "{error}");
     }
 
@@ -724,9 +740,7 @@ mod tests {
         );
         let decoded = 64 * 64 * 4;
         assert!(solid.len() < decoded);
-        assert!(
-            validate_checkpoint_rgb(&solid, &solid, 64, 64, solid.len() as u64 + 1).is_err()
-        );
+        assert!(validate_checkpoint_rgb(&solid, &solid, 64, 64, solid.len() as u64 + 1).is_err());
         assert!(validate_checkpoint_rgb(&solid, &solid, 64, 64, decoded as u64).is_ok());
         // A zero budget rejects everything.
         assert!(validate_checkpoint_rgb(&bytes, &bytes, 2, 2, 0).is_err());

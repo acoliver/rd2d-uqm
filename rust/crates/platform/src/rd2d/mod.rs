@@ -16,7 +16,6 @@
 use std::time::{Duration, Instant};
 
 use uqm_engine::graphics::canvas::{Canvas, PixelFormat};
-use uqm_engine::graphics::geometry::Rect;
 use uqm_engine::graphics::presentation_diagnostics::PresentationSample;
 use uqm_engine::graphics::presented_frame::PresentedFrame;
 use uqm_engine::graphics::state::{GFXFLAGS_FULLSCREEN, SCREEN_HEIGHT, SCREEN_WIDTH};

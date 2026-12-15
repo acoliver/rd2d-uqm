@@ -8,12 +8,12 @@ use super::presented_frame::PresentedFrame;
 use super::renderer::Renderer;
 use super::restore_frame::{matches_restore_view, InvocationState, RestoreFrameCandidate};
 use super::state::{VideoMode, GFXFLAGS_FULLSCREEN};
-#[cfg(feature = "debug-process")]
-use crate::host::{OutputReadback, WindowToken};
 use crate::host::{
     Display, RestoreArmed, RestoreDeliveryStatus, RestoreReceipt, TailSpriteBatch,
     WindowSurfaceChange,
 };
+#[cfg(feature = "debug-process")]
+use crate::host::{OutputReadback, WindowToken};
 use crate::threading::loop_timing::{begin_presentation_source, measure, TailCheckpoint};
 #[cfg(test)]
 #[path = "present_tests.rs"]

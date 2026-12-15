@@ -75,8 +75,6 @@ pub(super) fn replay(
         .arg("--contentdir")
         .arg(&context.content)
         .args(["--res", "320x240", "--scale", "none"])
-        .env("SDL_VIDEODRIVER", "dummy")
-        .env("SDL_AUDIODRIVER", "dummy")
         .env_remove("UQM_SAVE_CAPTURE_BIN")
         .env_remove("UQM_SAVE_CAPTURE_OUT")
         .env_remove("UQM_SAVE_CAPTURE_SOURCE")

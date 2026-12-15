@@ -216,8 +216,11 @@ mod tests {
     fn replay_and_headless_platforms_open_no_window_and_read_no_input() {
         for (name, platform) in [
             ("replay", new(true)),
-            ("headless replay", new_headless(true)),
-            ("headless live", new_headless(false)),
+            (
+                "headless replay",
+                new_headless_with(true, AudioMode::Device),
+            ),
+            ("headless live", new_headless_with(false, AudioMode::Device)),
         ] {
             let mut display = platform
                 .open_display(0, None, 320, 240)
