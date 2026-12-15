@@ -82,7 +82,7 @@ def summarize(evidence, fleet_counts=None):
     }
 
 
-def run(work, scenario, backend, diagnostics, fleet_file=None, fleet_counts=None, binary=None,
+def run(work, scenario, diagnostics, fleet_file=None, fleet_counts=None, binary=None,
         *, summarize_run=summarize, content_dir=ROOT / "sc2/content"):
     existing = subprocess.run(["pgrep", "-x", "uqm"], stdout=subprocess.DEVNULL,
                               timeout=5, check=False)
@@ -103,17 +103,15 @@ def run(work, scenario, backend, diagnostics, fleet_file=None, fleet_counts=None
     if diagnostics == "loop":
         env["UQM_LOOP_TIMING"] = "1"
     env["TMPDIR"] = str(work / "tmp")
-    if backend == "rd2d":
-        env["UQM_RD2D"] = "1"
-        if diagnostics in ("metal", "loop"):
-            env["UQM_RD2D_TIMING"] = "1"
+    if diagnostics in ("metal", "loop"):
+        env["UQM_RD2D_TIMING"] = "1"
     if binary is not None:
         with (work / "binary.sha256").open("w") as digest:
             subprocess.run(["shasum", "-a", "256", str(binary)], stdout=digest, check=True)
     cmd = [str(binary or ROOT / "rust/target/debug/uqm"), "--contentdir", str(content_dir),
            "--configdir", str(work / "config"), "--windowed", "--res=1280x960", "--scale=none",
            "--automation-script", str(scenario), "--automation-output", str(evidence)]
-    print(f"{backend}: {work}", flush=True)
+    print(f"rd2d: {work}", flush=True)
     with (work / "uqm.log").open("w") as log:
         child = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=log,
                                  stderr=subprocess.STDOUT, env=env, cwd=ROOT)
@@ -128,13 +126,13 @@ def run(work, scenario, backend, diagnostics, fleet_file=None, fleet_counts=None
                     child.kill()
                     child.wait()
     if code:
-        raise RuntimeError(f"{backend} exited {code}; see {work / 'uqm.log'}")
-    required = ["RD2D_FIRST_SUBMIT"] if backend == "rd2d" else []
+        raise RuntimeError(f"rd2d exited {code}; see {work / 'uqm.log'}")
+    required = ["RD2D_FIRST_SUBMIT"]
     if diagnostics == "battle":
         required.append("UQM_BATTLE_TRACE:")
     if diagnostics == "loop":
         required.append("UQM_LOOP_TIMING: trace_origin_us=")
-    if diagnostics in ("metal", "loop") and backend == "rd2d":
+    if diagnostics in ("metal", "loop"):
         required.append("RD2D_TIMING:")
     with (work / "uqm.log").open() as log:
         for line in log:
@@ -142,7 +140,7 @@ def run(work, scenario, backend, diagnostics, fleet_file=None, fleet_counts=None
             if not required:
                 break
     if required:
-        raise ValueError(f"{backend} missing log markers: {required}")
+        raise ValueError(f"rd2d missing log markers: {required}")
     return summarize_run(evidence, fleet_counts)
 
 
@@ -184,15 +182,15 @@ def main():
     parser.add_argument("--pairs", type=int, default=1, choices=(1, 2))
     parser.add_argument("--diagnostics", choices=("battle", "metal", "loop"),
                         help="collect battle, Metal, or game-loop diagnostics separately from baseline")
-    parser.add_argument("--fleet-files", nargs=2, type=Path, metavar=("SDL", "RD2D"),
-                        help="time the fleet reload scenario with one exported team per backend")
+    parser.add_argument("--fleet-files", nargs=2, type=Path, metavar=("FIRST", "SECOND"),
+                        help="time the fleet reload scenario with two exported teams")
     parser.add_argument("--binary", type=Path,
                         help="use this executable instead of rust/target/debug/uqm (requires --sha256)")
     parser.add_argument("--sha256", metavar="DIGEST",
                         help="expected SHA-256 of --binary; every retained receipt must match")
     options = parser.parse_args()
     binary, expected = paired_binary_args(parser, options.binary, options.sha256)
-    fleet_files = dict(zip(("sdl", "rd2d"), options.fleet_files or ()))
+    fleet_files = dict(zip(("rd2d-1", "rd2d-2"), options.fleet_files or ()))
     if fleet_files:
         if options.diagnostics:
             parser.error("--fleet-files is a separate, uninstrumented pacing run")
@@ -222,11 +220,10 @@ def main():
     scenario.write_text(json.dumps(doc, indent=2) + "\n")
     results = {}
     for pair in range(options.pairs):
-        backends = ("sdl", "rd2d") if pair == 0 else ("rd2d", "sdl")
-        for backend in backends:
-            name = f"{backend}-{pair + 1}"
-            results[name] = run(out / name, scenario, backend, options.diagnostics,
-                                fleet_file=fleet_files.get(backend),
+        for slot in ("rd2d-1", "rd2d-2"):
+            name = slot if pair == 0 else f"{slot}-b"
+            results[name] = run(out / name, scenario, options.diagnostics,
+                                fleet_file=fleet_files.get(slot),
                                 fleet_counts=(2, 1) if fleet_files else None, binary=binary)
             if binary is not None:
                 verify_receipt(out / name, expected)

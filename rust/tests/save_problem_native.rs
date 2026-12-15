@@ -100,8 +100,6 @@ impl InputRuntime for Runtime {
 #[serial_test::serial]
 fn save_failure_restores_the_drawable_after_text_and_empty_resource_messages() {
     let renderer = uqm_engine::graphics::renderer::Renderer::new();
-    std::env::set_var("SDL_VIDEODRIVER", "dummy");
-    std::env::set_var("SDL_AUDIODRIVER", "dummy");
     let fixture_root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .parent()
         .unwrap()

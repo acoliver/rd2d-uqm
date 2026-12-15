@@ -20,7 +20,7 @@ class OpeningPickerTests(unittest.TestCase):
             binary.write_bytes(b"candidate")
             digest = hashlib.sha256(binary.read_bytes()).hexdigest()
             (root / "no-capture.json").write_text(json.dumps({"steps": [{"action": "finish"}]}))
-            audit = dict(receipt=lambda _: None, backend_log=lambda path, _: path.read_text())
+            audit = dict(receipt=lambda _: None, backend_log=lambda path: path.read_text())
             timing = dict(summarize=lambda _, counts: {"fleet": list(counts)})
             stalls = dict(picker_p2_range=lambda _: (1, 3),
                           report=lambda _, log, sequence_range: {"gaps": [622]})

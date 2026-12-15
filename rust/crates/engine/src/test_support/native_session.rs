@@ -1,4 +1,4 @@
-//! Content mounts, SDL graphics, and SDL input for serialized native fixtures.
+//! Content mounts, graphics, and SDL input for serialized native fixtures.
 //!
 //! Each guard undoes exactly what it installed. Fixtures declare the guards
 //! after the display resources they back, so the resources drop first.
@@ -52,14 +52,12 @@ impl Default for FixtureFiles {
     }
 }
 
-/// The SDL dummy video and audio drivers with a 320x240 software display
-/// for a renderer.
+/// A 320x240 display for a renderer, on the platform the test installed (the
+/// in-memory test platform unless the test installed a headless one).
 pub struct Graphics(Renderer);
 
 impl Graphics {
     pub fn start(renderer: &Renderer) -> Self {
-        std::env::set_var("SDL_VIDEODRIVER", "dummy");
-        std::env::set_var("SDL_AUDIODRIVER", "dummy");
         renderer
             .init_graphics(
                 crate::host::platform(),

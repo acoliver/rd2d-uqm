@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Sample a UQM window around Super Melee startup, separately from baseline pacing."""
+"""Sample the RD/winit UQM window around Super Melee startup, separately from baseline pacing."""
 import argparse
 import hashlib
 import json
@@ -20,7 +20,7 @@ BASE = ROOT / "tmp/rd2d"
 def find_window(child):
     deadline = time.monotonic() + 12
     while child.poll() is None and time.monotonic() < deadline:
-        result = subprocess.run([str(BASE / "window-id"), str(child.pid)],
+        result = subprocess.run([str(BASE / "window-id"), str(child.pid), "1280", "960"],
                                 capture_output=True, timeout=4)
         if result.returncode == 0:
             return int(result.stdout)
@@ -196,10 +196,11 @@ def marker_replay(run, log, picker, gap):
 
 def replay(directory, digest, timing, audit, *, picker_gap=False):
     saved = json.loads((directory / "summary.json").read_text())
-    if set(saved) != {"sdl", "rd2d"}:
-        raise ValueError(f"{directory}: expected both SDL and RD2D streams")
+    # An archived pilot holds an SDL stream next to the RD one; a new pilot holds RD only.
+    if set(saved) not in ({"rd2d"}, {"sdl", "rd2d"}):
+        raise ValueError(f"{directory}: expected the RD stream, with the archived SDL one at most")
     report = {}
-    for backend in ("sdl", "rd2d"):
+    for backend in sorted(saved, reverse=True):
         run = directory / backend
         binding = json.loads((run / "binding.json").read_text())
         if binding["binary_sha256"] != digest:
@@ -225,13 +226,12 @@ def replay(directory, digest, timing, audit, *, picker_gap=False):
             if binding["frame_marker"] != 1 or not binding.get("align_clock"):
                 raise ValueError(f"{run}: invalid frame marker binding")
             report[backend]["frame_marker"] = marker_replay(run, log, summary["picker_window"], gap)
-    sdl, rd2d = (report[backend]["binding"] for backend in ("sdl", "rd2d"))
-    if sdl["scenario"] != rd2d["scenario"]:
-        raise ValueError(f"{directory}: SDL and RD2D used different scenarios")
-    if sdl.get("frame_marker") != rd2d.get("frame_marker"):
-        raise ValueError(f"{directory}: SDL and RD2D used different marker modes")
-    if sdl.get("loop_timing") != rd2d.get("loop_timing"):
-        raise ValueError(f"{directory}: SDL and RD2D used different loop timing modes")
+    if "sdl" in report:
+        sdl, rd2d = (report[backend]["binding"] for backend in ("sdl", "rd2d"))
+        for key, name in (("scenario", "scenarios"), ("frame_marker", "marker modes"),
+                          ("loop_timing", "loop timing modes")):
+            if sdl.get(key) != rd2d.get(key):
+                raise ValueError(f"{directory}: SDL and RD2D used different {name}")
     return report
 
 
@@ -276,7 +276,7 @@ def main():
     output = Path(tempfile.mkdtemp(prefix=prefix, dir=BASE))
     print(output, flush=True)
     results = {}
-    for backend in ("sdl", "rd2d"):
+    for backend in ("rd2d",):
         if subprocess.run(["pgrep", "-x", "uqm"], stdout=subprocess.DEVNULL).returncode != 1:
             raise RuntimeError("cannot confirm the desktop has no existing UQM process")
         run = output / backend
@@ -292,8 +292,7 @@ def main():
             env["UQM_WINDOW_FRAME_MARKER"] = "1"
         if args.loop_timing:
             env["UQM_LOOP_TIMING"] = "1"
-        if backend == "rd2d":
-            env.update(UQM_RD2D="1", UQM_RD2D_GPU_COMPOSE="1")
+        env.update(UQM_RD2D_GPU_COMPOSE="1")
         command = [str(binary), "--contentdir", str(ROOT / "sc2/content"), "--configdir", str(config),
                    "--windowed", "--res=1280x960", "--scale=none", "--automation-script", str(scenario),
                    "--automation-output", str(evidence)]
@@ -340,7 +339,7 @@ def main():
                         child.kill()
                         child.wait()
         audit["receipt"](evidence)
-        log = audit["backend_log"](run / "uqm.log", backend)
+        log = audit["backend_log"](run / "uqm.log")
         results[backend] = dict(timing=timing["summarize"](evidence, (1, 1)),
                                 window=sample_summary(stream, child.pid, window))
         if args.align_clock:

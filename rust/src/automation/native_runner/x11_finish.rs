@@ -138,10 +138,14 @@ mod tests {
             height: 480,
         };
         let state = NativeWindowChildState {
-            schema: "uqm-native-window-state-v2".into(),
+            schema: crate::automation::native_window::COMMITTED_NATIVE_WINDOW_STATE_SCHEMA.into(),
             nonce: "a".repeat(64),
             pid: 42,
-            sdl_window_id: 1,
+            sdl_window_id: None,
+            window_token: Some(1),
+            os_window: Some(crate::automation::native_window::NativeOsWindow::X11(
+                0x3c00001,
+            )),
             committed_presentation: 1,
             shown: true,
             requested_client_bounds: bounds,

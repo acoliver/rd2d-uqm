@@ -31,6 +31,11 @@ const SCHEMA: &str = "uqm-lcar-v2";
 /// unknown version is rejected by name, and so adding a version is a visible
 /// change here rather than a silent widening.
 const SUPPORTED_SCHEMAS: &[&str] = &[SCHEMA];
+/// The game child composes frames in memory; no window, no SDL driver.
+const HEADLESS_ARGUMENT: &str = "--headless-display";
+const HEADLESS_RENDERER: &str = "rd2d-headless";
+/// Recorded by bundles sealed before the SDL host was retired. Read, never written.
+const LEGACY_RENDERER: &str = "sdl2-software-dummy";
 const FAILURE_FILE: &str = "failure-lcar-v2.json";
 const PASS_FILE: &str = "lcar-v2.json";
 const PRODUCTION_SCHEMA: &str = "uqm-deterministic-artifacts-v4";
@@ -201,7 +206,9 @@ struct RunEvidence {
 }
 
 fn main() {
-    uqm_platform::install(false);
+    // The harness composes no frames of its own; the game child it launches
+    // carries the headless display option.
+    uqm_platform::install_headless_with(false, uqm_engine::host::AudioMode::Device);
     if let Err(error) = run() {
         eprintln!("uqm-gameplay-proof: {error}");
         std::process::exit(1);
@@ -356,11 +363,9 @@ fn prepare_evidence(
         "--res=640x480".into(),
         "--windowed".into(),
         "--scroll=pc".into(),
+        HEADLESS_ARGUMENT.into(),
     ];
-    let environment = BTreeMap::from([
-        ("SDL_AUDIODRIVER".into(), "dummy".into()),
-        ("SDL_VIDEODRIVER".into(), "dummy".into()),
-    ]);
+    let environment = BTreeMap::new();
     let provenance = Provenance {
         production_manifest_sha256: hash_file(&snapshots.join("production-manifest.json"))?,
         executable_sha256: hash_file(&snapshots.join("uqm"))?,
@@ -396,11 +401,14 @@ fn supervise_child(
         .arg(format!("--configdir={}", evidence.config_root.display()))
         .arg(format!("--automation-script={}", script.display()))
         .arg(format!("--automation-output={}", run_root.display()))
-        .args(["--res=640x480", "--windowed", "--scroll=pc"])
+        .args([
+            "--res=640x480",
+            "--windowed",
+            "--scroll=pc",
+            HEADLESS_ARGUMENT,
+        ])
         .current_dir(repo_root)
-        .env_clear()
-        .env("SDL_VIDEODRIVER", "dummy")
-        .env("SDL_AUDIODRIVER", "dummy");
+        .env_clear();
     // The run must not proceed under a digest nobody checked: the declared
     // provenance is verified against the binary this command would launch.
     if let Err(error) = verified_command_digest(&command, &evidence.provenance.executable_sha256) {
@@ -497,7 +505,7 @@ fn complete_run_with(
         target: evidence.production.target.clone(),
         profile: evidence.production.profile.clone(),
         features: evidence.production.features.clone(),
-        renderer: "rd2d-winit".into(),
+        renderer: HEADLESS_RENDERER.into(),
         seed: evidence.seed,
         input_identity: String::new(),
         provenance: evidence.provenance.clone(),
@@ -1257,12 +1265,16 @@ fn validate_manifest_identity(path: &Path, manifest: &LcarManifest) -> Result<()
             manifest.git_head
         ));
     }
-    if manifest.renderer != "rd2d-winit" {
-        return Err(format!(
-            "LCAR renderer {:?} is not the accepted renderer rd2d-winit",
-            manifest.renderer
-        ));
-    }
+    let headless = match manifest.renderer.as_str() {
+        HEADLESS_RENDERER => true,
+        LEGACY_RENDERER => false,
+        other => {
+            return Err(format!(
+                "LCAR renderer {other:?} is not an accepted renderer ({HEADLESS_RENDERER} or the \
+                 sealed {LEGACY_RENDERER})"
+            ))
+        }
+    };
     if manifest.profile != "release" {
         return Err(format!(
             "LCAR profile {:?} is not release",
@@ -1287,12 +1299,18 @@ fn validate_manifest_identity(path: &Path, manifest: &LcarManifest) -> Result<()
             manifest.process.executable_sha256, manifest.provenance.executable_sha256
         ));
     }
-    let expected_env = BTreeMap::from([
-        ("SDL_AUDIODRIVER".into(), "dummy".into()),
-        ("SDL_VIDEODRIVER".into(), "dummy".into()),
-    ]);
+    // A sealed SDL-era bundle recorded the dummy drivers it ran under; a run
+    // under the headless display option records no environment at all.
+    let expected_env = if headless {
+        BTreeMap::new()
+    } else {
+        BTreeMap::from([
+            ("SDL_AUDIODRIVER".into(), "dummy".into()),
+            ("SDL_VIDEODRIVER".into(), "dummy".into()),
+        ])
+    };
     if manifest.environment != expected_env {
-        return Err("LCAR SDL dummy environment is not exact".into());
+        return Err("LCAR environment is not exact for its renderer".into());
     }
     Ok(())
 }
@@ -1511,7 +1529,7 @@ fn validate_command(manifest: &LcarManifest) -> Result<(), String> {
         .ok_or_else(|| {
             "recorded content command path is not an absolute normalized sc2/content".to_string()
         })?;
-    let expected = vec![
+    let mut expected = vec![
         recorded_root.join("snapshots/uqm").display().to_string(),
         content_argument.clone(),
         format!("--configdir={}", recorded_root.join("config").display()),
@@ -1527,6 +1545,9 @@ fn validate_command(manifest: &LcarManifest) -> Result<(), String> {
         "--windowed".into(),
         "--scroll=pc".into(),
     ];
+    if manifest.renderer == HEADLESS_RENDERER {
+        expected.push(HEADLESS_ARGUMENT.into());
+    }
     if manifest.command != expected {
         return Err("recorded gameplay command is not the exact supported command".into());
     }
@@ -2534,6 +2555,11 @@ mod tests {
     }
 
     pub(super) fn fixture() -> Fixture {
+        fixture_for(true)
+    }
+
+    /// `headless` is the current run shape; `false` is a sealed SDL-era bundle.
+    pub(super) fn fixture_for(headless: bool) -> Fixture {
         let temp = tempfile::tempdir().unwrap();
         let root = temp.path();
         fs::create_dir_all(root.join("run/captures")).unwrap();
@@ -2673,18 +2699,30 @@ mod tests {
                 "--res=640x480".into(),
                 "--windowed".into(),
                 "--scroll=pc".into(),
-            ],
-            environment: BTreeMap::from([
-                ("SDL_AUDIODRIVER".into(), "dummy".into()),
-                ("SDL_VIDEODRIVER".into(), "dummy".into()),
-            ]),
+            ]
+            .into_iter()
+            .chain(headless.then(|| HEADLESS_ARGUMENT.to_string()))
+            .collect(),
+            environment: if headless {
+                BTreeMap::new()
+            } else {
+                BTreeMap::from([
+                    ("SDL_AUDIODRIVER".into(), "dummy".into()),
+                    ("SDL_VIDEODRIVER".into(), "dummy".into()),
+                ])
+            },
             target: target.into(),
             profile: "release".into(),
             features: PRODUCTION_FEATURES
                 .iter()
                 .map(|feature| (*feature).into())
                 .collect(),
-            renderer: "rd2d-winit".into(),
+            renderer: if headless {
+                HEADLESS_RENDERER
+            } else {
+                LEGACY_RENDERER
+            }
+            .into(),
             seed: 42,
             input_identity: String::new(),
             provenance: Provenance {
@@ -2750,6 +2788,33 @@ mod tests {
             environment: manifest.environment,
             provenance: manifest.provenance,
         }
+    }
+
+    #[test]
+    fn a_sealed_sdl_dummy_bundle_and_a_headless_bundle_both_validate() {
+        for headless in [true, false] {
+            let fixture = fixture_for(headless);
+            validate_manifest(&fixture.path)
+                .unwrap_or_else(|error| panic!("headless={headless}: {error}"));
+        }
+    }
+
+    #[test]
+    fn a_bundle_cannot_mix_the_legacy_renderer_with_the_headless_run_shape() {
+        let fixture = fixture_for(false);
+        let mut manifest: LcarManifest = read_json(&fixture.path).unwrap();
+        manifest.environment = BTreeMap::new();
+        assert!(validate_manifest_identity(&fixture.path, &manifest).is_err());
+        let mut manifest: LcarManifest = read_json(&fixture.path).unwrap();
+        manifest.command.push(HEADLESS_ARGUMENT.into());
+        assert!(validate_command(&manifest).is_err());
+        let headless = fixture_for(true);
+        let mut manifest: LcarManifest = read_json(&headless.path).unwrap();
+        manifest.environment = BTreeMap::from([("SDL_VIDEODRIVER".into(), "dummy".into())]);
+        assert!(validate_manifest_identity(&headless.path, &manifest).is_err());
+        let mut manifest: LcarManifest = read_json(&headless.path).unwrap();
+        manifest.command.pop();
+        assert!(validate_command(&manifest).is_err());
     }
 
     #[test]
@@ -3582,7 +3647,7 @@ mod tests {
             (
                 "wrong renderer",
                 &|value| value["renderer"] = json!("opengl"),
-                "not the accepted renderer",
+                "not an accepted renderer",
             ),
             (
                 "wrong profile",

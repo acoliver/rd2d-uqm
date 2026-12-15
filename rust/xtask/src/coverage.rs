@@ -253,9 +253,7 @@ fn collect(root: &Path, cargo: &std::ffi::OsStr) -> Result<Measured, String> {
                 "--summary-only",
                 "--output-path",
             ])
-            .arg(&report)
-            .env("SDL_VIDEODRIVER", "dummy")
-            .env("SDL_AUDIODRIVER", "dummy"),
+            .arg(&report),
     )?;
     let files = parse(root, &fs::read(report).map_err(|e| e.to_string())?)?;
     let lcov_path = root.join("rust/target/quality-coverage.lcov");
@@ -494,7 +492,6 @@ if [ "$1 $2" = 'llvm-cov report' ]; then
   exit 0
 fi
 [ "$*" = "llvm-cov --workspace --locked --no-default-features --features audio_heart,debug-process,native --json --summary-only --output-path $PWD/target/quality-coverage.json" ]
-[ "$SDL_VIDEODRIVER" = dummy ] && [ "$SDL_AUDIODRIVER" = dummy ]
 printf '%s' '{"data":[{"files":[{"filename":"src/lib.rs","summary":{"lines":{"count":10,"covered":7}}}]}]}' > target/quality-coverage.json
 "#,
         );

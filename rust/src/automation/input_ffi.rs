@@ -422,6 +422,8 @@ impl uqm_engine::graphics::present::PresentObserver for PresentHooks {
         renderer: &uqm_engine::graphics::renderer::Renderer,
         frame: Option<uqm_engine::graphics::presented_frame::PresentedFrame>,
     ) {
+        #[cfg(feature = "debug-process")]
+        let frame = super::native_window::native_proof_reference_frame(renderer, frame);
         let mut owner = super::observer::Handle(self.0.clone());
         let io = uqm_engine::observe::Io {
             observer: &mut owner,

@@ -8,12 +8,12 @@ use super::presented_frame::PresentedFrame;
 use super::renderer::Renderer;
 use super::restore_frame::{matches_restore_view, InvocationState, RestoreFrameCandidate};
 use super::state::{VideoMode, GFXFLAGS_FULLSCREEN};
-#[cfg(feature = "debug-process")]
-use crate::host::WindowToken;
 use crate::host::{
     Display, RestoreArmed, RestoreDeliveryStatus, RestoreReceipt, TailSpriteBatch,
     WindowSurfaceChange,
 };
+#[cfg(feature = "debug-process")]
+use crate::host::{OutputReadback, WindowToken};
 use crate::threading::loop_timing::{begin_presentation_source, measure, TailCheckpoint};
 #[cfg(test)]
 #[path = "present_tests.rs"]
@@ -358,6 +358,18 @@ impl Renderer {
         self.with(|g| match g.display.as_mut() {
             Some(presentation) => Some(presentation.display.native_window(show)),
             None => None,
+        })
+    }
+
+    /// The display's output-sized pixels of its last successful final pass,
+    /// bound to the committed generation. `None` without a display or when
+    /// the display cannot read its output back.
+    #[cfg(feature = "debug-process")]
+    pub fn read_back_output(&self) -> Option<OutputReadback> {
+        self.with(|g| {
+            g.display
+                .as_mut()
+                .and_then(|presentation| presentation.display.read_back_output())
         })
     }
 

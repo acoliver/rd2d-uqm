@@ -106,7 +106,7 @@ log "=== Preflight ==="
 
 # Check binary exists
 if [[ ! -x "${UQM_BIN}" ]]; then
-    fail "UQM binary not found at ${UQM_BIN}. Build with: cargo build -p uqm --bin uqm"
+    fail "UQM binary not found at ${UQM_BIN}. Build the default host: cargo +1.97.0 build -p uqm --bin uqm"
 fi
 
 # Check content
@@ -180,7 +180,7 @@ CMD=(
     --res=1280x960
 )
 
-# Opt-in unfiltered scaler (for stock SDL which times out with default CPU scaler)
+# Opt-in unfiltered scaler
 if [[ "${UNFILTERED}" -eq 1 ]]; then
     CMD+=(--scale=none)
 fi
@@ -196,7 +196,7 @@ if [[ "${GUIDED_MODE}" -eq 0 ]]; then
     )
 fi
 
-# RD on a winit window is the only presenter; no backend selector.
+# The default build selects RD/winit; no renderer selector is exported.
 export RUST_LOG="${RUST_LOG:-info},uqm_engine::logging=debug"
 
 log "Command: ${CMD[*]}"
@@ -231,7 +231,7 @@ trap 'cleanup_child; exit 129' HUP
 log "Waiting for window..."
 WINDOW_ID=""
 for i in {1..30}; do
-    WINDOW_ID=$("${WINDOW_ID_BIN}" "${UQM_PID}" 2>/dev/null || echo "")
+    WINDOW_ID=$("${WINDOW_ID_BIN}" "${UQM_PID}" 1280 960 2>/dev/null || echo "")
     if [[ -n "$WINDOW_ID" ]]; then
         log "Found window ID: $WINDOW_ID"
         break
@@ -393,7 +393,7 @@ if [[ $EXPECTED_MIN -gt 1 && -z "${UQM_PROOF_CAPTURE_ACK:-}" ]]; then
     fi
 fi
 
-# RD2D proof markers (RD is the only presenter).
+# RD proof markers on the default RD/winit build
 if ! grep -q "RD2D_ADAPTER:.*backend=Metal" "${RUN_DIR}/logs/stdout.log"; then
     fail "RD2D Metal backend not evidenced in ${RUN_DIR}/logs/stdout.log"
 fi
@@ -438,6 +438,7 @@ Run Directory: ${RUN_DIR}
 UQM PID: ${UQM_PID}
 Window ID: ${WINDOW_ID}
 Mode: $([ "${GUIDED_MODE}" -eq 1 ] && echo "Guided" || echo "Automation")
+Backend: rd2d
 Exit Code: ${EXIT_CODE}
 
 Evidence:

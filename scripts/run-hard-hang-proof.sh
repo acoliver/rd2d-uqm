@@ -52,8 +52,9 @@ echo ""
 
 # Run with a 30s outer alarm (safety net in case the binary truly hangs)
 EXIT_CODE=0
-SDL_VIDEODRIVER=dummy SDL_AUDIODRIVER=dummy perl -e 'alarm 30; exec @ARGV' \
+perl -e 'alarm 30; exec @ARGV' \
     "${UQM_BIN}" \
+    --headless-display \
     --automation-script="${OUTPUT}/hard-hang.json" \
     --automation-output="${OUTPUT}" \
     >"${OUTPUT}/stdout.log" 2>&1 || EXIT_CODE=$?

@@ -51,8 +51,6 @@ pub(in crate::parity) fn command(
         .env("UQM_SAVE_CAPTURE_BIN", executable)
         .env("UQM_SAVE_CAPTURE_OUT", destination)
         .env("UQM_SAVE_CAPTURE_CONTENT", content)
-        .env("SDL_VIDEODRIVER", "dummy")
-        .env("SDL_AUDIODRIVER", "dummy")
         .env_remove("UQM_SAVE_CAPTURE_FILTER")
         .env_remove("UQM_SAVE_CAPTURE_SOURCE")
         .env_remove("UQM_PARITY");

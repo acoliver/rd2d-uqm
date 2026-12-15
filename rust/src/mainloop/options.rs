@@ -107,6 +107,9 @@ pub struct ParsedOptions {
     pub native_window_proof: Option<String>,
     pub replay: Option<String>,
     pub replay_summary: Option<String>,
+    /// Compose frames in memory instead of opening a window. Only a replay or
+    /// an automation script may ask for it; native evidence never may.
+    pub headless_display: bool,
 }
 
 impl ParsedOptions {
@@ -166,6 +169,7 @@ impl Default for ParsedOptions {
             native_window_proof: None,
             replay: None,
             replay_summary: None,
+            headless_display: false,
         }
     }
 }
@@ -398,6 +402,12 @@ pub fn build_command() -> Command {
                 .value_name("FILE")
                 .requires("replay")
                 .help("Write the deterministic replay summary"),
+        )
+        .arg(
+            Arg::new("headless-display")
+                .long("headless-display")
+                .action(ArgAction::SetTrue)
+                .help("Run a replay or automation script without opening a window"),
         )
         // Automation options
         .arg(
@@ -691,6 +701,18 @@ fn apply_path_arguments(matches: &clap::ArgMatches, opts: &mut ParsedOptions) {
     #[cfg(feature = "debug-process")]
     if let Some(v) = matches.get_one::<String>("native-window-proof") {
         opts.native_window_proof = Some(v.clone());
+    }
+
+    opts.headless_display = matches.get_flag("headless-display");
+    if opts.headless_display
+        && (opts.replay.is_none() && opts.automation_script.is_none()
+            || opts.native_window_proof.is_some())
+    {
+        // A window-less run is for scripted runs only, and native evidence
+        // needs a real window, so neither an interactive launch nor a
+        // native proof may ask for it.
+        opts.parse_error = true;
+        return;
     }
 
     // Addons (can be specified multiple times)
@@ -1610,6 +1632,58 @@ mod config_file_tests {
         let opts = parse(&["uqm", "--native-window-proof", "proof.json"]);
 
         assert_eq!(opts.native_window_proof.as_deref(), Some("proof.json"));
+    }
+}
+
+#[cfg(test)]
+mod headless {
+    use super::*;
+
+    fn parsed(arguments: &[&str]) -> ParsedOptions {
+        let args = arguments
+            .iter()
+            .map(|argument| (*argument).to_string())
+            .collect::<Vec<_>>();
+        let mut parsed = ParsedOptions::default();
+        parse_args_into(&args, &mut parsed);
+        parsed
+    }
+
+    #[test]
+    fn a_replay_or_an_automation_script_may_run_without_a_window() {
+        for arguments in [
+            vec!["uqm", "--headless-display", "--replay", "super-melee-v1"],
+            vec![
+                "uqm",
+                "--headless-display",
+                "--automation-script",
+                "script.json",
+            ],
+        ] {
+            let options = parsed(&arguments);
+            assert!(!options.parse_error, "{arguments:?}");
+            assert!(options.headless_display, "{arguments:?}");
+        }
+        assert!(!parsed(&["uqm", "--replay", "super-melee-v1"]).headless_display);
+    }
+
+    #[test]
+    fn an_interactive_launch_cannot_ask_for_a_headless_display() {
+        assert!(parsed(&["uqm", "--headless-display"]).parse_error);
+    }
+
+    #[cfg(feature = "debug-process")]
+    #[test]
+    fn native_window_evidence_cannot_run_headless() {
+        let options = parsed(&[
+            "uqm",
+            "--headless-display",
+            "--automation-script",
+            "script.json",
+            "--native-window-proof",
+            "proof.json",
+        ]);
+        assert!(options.parse_error);
     }
 }
 

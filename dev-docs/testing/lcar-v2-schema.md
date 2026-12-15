@@ -31,7 +31,7 @@ files cannot coexist. Unknown fields are rejected.
 | --- | --- |
 | `passed`, `first_failed_contract` | Result and first failure, if any |
 | `git_head`, `target`, `profile`, `features` | Bound source/build identity; release with `audio_heart` |
-| `command`, `environment`, `renderer` | Child invocation, dummy SDL variables and `sdl2-software-dummy` renderer |
+| `command`, `environment`, `renderer` | Child invocation and its environment. A current run passes `--headless-display`, records an empty environment and the `rd2d-headless` renderer. Bundles sealed under SDL record the dummy SDL variables and the `sdl2-software-dummy` renderer and still validate |
 | `seed`, `input_identity` | Resolved nonzero automation seed and replay-input digest |
 | `provenance` | Production manifest, executable, script, content and configuration identities |
 | `process`, `cleanup` | Child supervision and teardown receipts |
