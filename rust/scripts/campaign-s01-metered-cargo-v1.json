@@ -1,0 +1,1272 @@
+{
+  "version": 1,
+  "name": "s01-metered-cargo-full-fresh-slot-0",
+  "budgets": {
+    "max_input_ticks": 74566,
+    "max_presentations": 140000,
+    "max_wallclock_seconds": 900
+  },
+  "seed": 1437213463,
+  "steps": [
+    {
+      "action": "wait_for_main_menu_ready"
+    },
+    {
+      "action": "tap_menu_key",
+      "key": "down",
+      "value": 1,
+      "hold": 3,
+      "settle": 5
+    },
+    {
+      "action": "tap_menu_key",
+      "key": "select",
+      "value": 1,
+      "hold": 3,
+      "settle": 15
+    },
+    {
+      "action": "tap_menu_key",
+      "key": "select",
+      "value": 1,
+      "hold": 3,
+      "settle": 45
+    },
+    {
+      "action": "wait_input_ticks",
+      "count": 50
+    },
+    {
+      "action": "capture",
+      "label": "loaded-allied-start-save"
+    },
+    {
+      "action": "assert_activity",
+      "mask": 255,
+      "equals": 4
+    },
+    {
+      "action": "assert_ship_resources",
+      "fuel_on_board": 896,
+      "res_units": 2500
+    },
+    {
+      "action": "assert_state",
+      "all": [
+        {
+          "key": "story:RADIOACTIVES_PROVIDED",
+          "op": "eq",
+          "value": 1
+        },
+        {
+          "key": "story:MOONBASE_DESTROYED",
+          "op": "eq",
+          "value": 1
+        },
+        {
+          "key": "story:STARBASE_AVAILABLE",
+          "op": "eq",
+          "value": 1
+        },
+        {
+          "key": "sis:fuel",
+          "op": "eq",
+          "value": 896
+        },
+        {
+          "key": "sis:ru",
+          "op": "eq",
+          "value": 2500
+        },
+        {
+          "key": "sis:crew",
+          "op": "ge",
+          "value": 1
+        }
+      ]
+    },
+    {
+      "action": "assert_state",
+      "all": [
+        {
+          "key": "sis:drive:0",
+          "op": "eq",
+          "value": 20
+        }
+      ]
+    },
+    {
+      "action": "navigate_to_moon",
+      "planet": 2,
+      "moon": 0,
+      "max_ticks": 2000
+    },
+    {
+      "action": "wait_input_ticks",
+      "count": 120
+    },
+    {
+      "action": "assert_mode",
+      "mode": "starbase"
+    },
+    {
+      "action": "assert_ship_resources",
+      "fuel_on_board": 896,
+      "res_units": 2500
+    },
+    {
+      "action": "capture",
+      "label": "starbase-menu-arrival-commander-highlighted"
+    },
+    {
+      "action": "assert_state",
+      "all": [
+        {
+          "key": "sis:crew",
+          "op": "eq",
+          "value": 3
+        },
+        {
+          "key": "sis:ru",
+          "op": "eq",
+          "value": 2500
+        },
+        {
+          "key": "sis:fuel",
+          "op": "eq",
+          "value": 896
+        },
+        {
+          "key": "sis:mineral_mass",
+          "op": "eq",
+          "value": 19
+        },
+        {
+          "key": "sis:drive:0",
+          "op": "eq",
+          "value": 20
+        }
+      ]
+    },
+    {
+      "action": "tap_menu_key",
+      "key": "down",
+      "value": 1,
+      "hold": 2,
+      "settle": 10
+    },
+    {
+      "action": "tap_menu_key",
+      "key": "down",
+      "value": 1,
+      "hold": 2,
+      "settle": 10
+    },
+    {
+      "action": "tap_menu_key",
+      "key": "select",
+      "value": 1,
+      "hold": 2,
+      "settle": 60
+    },
+    {
+      "action": "capture",
+      "label": "shipyard-menu-opened"
+    },
+    {
+      "action": "assert_ship_resources",
+      "fuel_on_board": 896,
+      "res_units": 2500
+    },
+    {
+      "action": "tap_menu_key",
+      "key": "select",
+      "value": 1,
+      "hold": 2,
+      "settle": 10
+    },
+    {
+      "action": "capture",
+      "label": "shipyard-hangar-opened"
+    },
+    {
+      "action": "tap_menu_key",
+      "key": "select",
+      "value": 1,
+      "hold": 2,
+      "settle": 10
+    },
+    {
+      "action": "tap_menu_key",
+      "key": "up",
+      "value": 1,
+      "hold": 2,
+      "settle": 10
+    },
+    {
+      "action": "assert_state",
+      "all": [
+        {
+          "key": "sis:crew",
+          "op": "eq",
+          "value": 4
+        },
+        {
+          "key": "sis:ru",
+          "op": "eq",
+          "value": 2497
+        },
+        {
+          "key": "sis:fuel",
+          "op": "eq",
+          "value": 896
+        },
+        {
+          "key": "sis:mineral_mass",
+          "op": "eq",
+          "value": 19
+        },
+        {
+          "key": "sis:drive:0",
+          "op": "eq",
+          "value": 20
+        }
+      ]
+    },
+    {
+      "action": "capture",
+      "label": "shipyard-hired-first"
+    },
+    {
+      "action": "tap_menu_key",
+      "key": "up",
+      "value": 1,
+      "hold": 2,
+      "settle": 10
+    },
+    {
+      "action": "tap_menu_key",
+      "key": "up",
+      "value": 1,
+      "hold": 2,
+      "settle": 10
+    },
+    {
+      "action": "tap_menu_key",
+      "key": "up",
+      "value": 1,
+      "hold": 2,
+      "settle": 10
+    },
+    {
+      "action": "tap_menu_key",
+      "key": "up",
+      "value": 1,
+      "hold": 2,
+      "settle": 10
+    },
+    {
+      "action": "tap_menu_key",
+      "key": "up",
+      "value": 1,
+      "hold": 2,
+      "settle": 10
+    },
+    {
+      "action": "tap_menu_key",
+      "key": "up",
+      "value": 1,
+      "hold": 2,
+      "settle": 10
+    },
+    {
+      "action": "tap_menu_key",
+      "key": "up",
+      "value": 1,
+      "hold": 2,
+      "settle": 10
+    },
+    {
+      "action": "tap_menu_key",
+      "key": "up",
+      "value": 1,
+      "hold": 2,
+      "settle": 10
+    },
+    {
+      "action": "tap_menu_key",
+      "key": "up",
+      "value": 1,
+      "hold": 2,
+      "settle": 10
+    },
+    {
+      "action": "tap_menu_key",
+      "key": "up",
+      "value": 1,
+      "hold": 2,
+      "settle": 10
+    },
+    {
+      "action": "tap_menu_key",
+      "key": "up",
+      "value": 1,
+      "hold": 2,
+      "settle": 10
+    },
+    {
+      "action": "tap_menu_key",
+      "key": "up",
+      "value": 1,
+      "hold": 2,
+      "settle": 10
+    },
+    {
+      "action": "tap_menu_key",
+      "key": "up",
+      "value": 1,
+      "hold": 2,
+      "settle": 10
+    },
+    {
+      "action": "tap_menu_key",
+      "key": "up",
+      "value": 1,
+      "hold": 2,
+      "settle": 10
+    },
+    {
+      "action": "tap_menu_key",
+      "key": "up",
+      "value": 1,
+      "hold": 2,
+      "settle": 10
+    },
+    {
+      "action": "tap_menu_key",
+      "key": "up",
+      "value": 1,
+      "hold": 2,
+      "settle": 10
+    },
+    {
+      "action": "tap_menu_key",
+      "key": "up",
+      "value": 1,
+      "hold": 2,
+      "settle": 10
+    },
+    {
+      "action": "tap_menu_key",
+      "key": "up",
+      "value": 1,
+      "hold": 2,
+      "settle": 10
+    },
+    {
+      "action": "tap_menu_key",
+      "key": "up",
+      "value": 1,
+      "hold": 2,
+      "settle": 10
+    },
+    {
+      "action": "tap_menu_key",
+      "key": "up",
+      "value": 1,
+      "hold": 2,
+      "settle": 10
+    },
+    {
+      "action": "tap_menu_key",
+      "key": "up",
+      "value": 1,
+      "hold": 2,
+      "settle": 10
+    },
+    {
+      "action": "tap_menu_key",
+      "key": "up",
+      "value": 1,
+      "hold": 2,
+      "settle": 10
+    },
+    {
+      "action": "tap_menu_key",
+      "key": "up",
+      "value": 1,
+      "hold": 2,
+      "settle": 10
+    },
+    {
+      "action": "tap_menu_key",
+      "key": "up",
+      "value": 1,
+      "hold": 2,
+      "settle": 10
+    },
+    {
+      "action": "tap_menu_key",
+      "key": "up",
+      "value": 1,
+      "hold": 2,
+      "settle": 10
+    },
+    {
+      "action": "tap_menu_key",
+      "key": "up",
+      "value": 1,
+      "hold": 2,
+      "settle": 10
+    },
+    {
+      "action": "tap_menu_key",
+      "key": "up",
+      "value": 1,
+      "hold": 2,
+      "settle": 10
+    },
+    {
+      "action": "tap_menu_key",
+      "key": "up",
+      "value": 1,
+      "hold": 2,
+      "settle": 10
+    },
+    {
+      "action": "tap_menu_key",
+      "key": "up",
+      "value": 1,
+      "hold": 2,
+      "settle": 10
+    },
+    {
+      "action": "tap_menu_key",
+      "key": "up",
+      "value": 1,
+      "hold": 2,
+      "settle": 10
+    },
+    {
+      "action": "tap_menu_key",
+      "key": "up",
+      "value": 1,
+      "hold": 2,
+      "settle": 10
+    },
+    {
+      "action": "tap_menu_key",
+      "key": "up",
+      "value": 1,
+      "hold": 2,
+      "settle": 10
+    },
+    {
+      "action": "tap_menu_key",
+      "key": "up",
+      "value": 1,
+      "hold": 2,
+      "settle": 10
+    },
+    {
+      "action": "tap_menu_key",
+      "key": "up",
+      "value": 1,
+      "hold": 2,
+      "settle": 10
+    },
+    {
+      "action": "tap_menu_key",
+      "key": "up",
+      "value": 1,
+      "hold": 2,
+      "settle": 10
+    },
+    {
+      "action": "tap_menu_key",
+      "key": "up",
+      "value": 1,
+      "hold": 2,
+      "settle": 10
+    },
+    {
+      "action": "tap_menu_key",
+      "key": "up",
+      "value": 1,
+      "hold": 2,
+      "settle": 10
+    },
+    {
+      "action": "tap_menu_key",
+      "key": "up",
+      "value": 1,
+      "hold": 2,
+      "settle": 10
+    },
+    {
+      "action": "tap_menu_key",
+      "key": "up",
+      "value": 1,
+      "hold": 2,
+      "settle": 10
+    },
+    {
+      "action": "tap_menu_key",
+      "key": "up",
+      "value": 1,
+      "hold": 2,
+      "settle": 10
+    },
+    {
+      "action": "tap_menu_key",
+      "key": "up",
+      "value": 1,
+      "hold": 2,
+      "settle": 10
+    },
+    {
+      "action": "tap_menu_key",
+      "key": "up",
+      "value": 1,
+      "hold": 2,
+      "settle": 10
+    },
+    {
+      "action": "tap_menu_key",
+      "key": "up",
+      "value": 1,
+      "hold": 2,
+      "settle": 10
+    },
+    {
+      "action": "tap_menu_key",
+      "key": "up",
+      "value": 1,
+      "hold": 2,
+      "settle": 10
+    },
+    {
+      "action": "tap_menu_key",
+      "key": "up",
+      "value": 1,
+      "hold": 2,
+      "settle": 10
+    },
+    {
+      "action": "tap_menu_key",
+      "key": "up",
+      "value": 1,
+      "hold": 2,
+      "settle": 10
+    },
+    {
+      "action": "assert_state",
+      "all": [
+        {
+          "key": "sis:crew",
+          "op": "eq",
+          "value": 50
+        },
+        {
+          "key": "sis:ru",
+          "op": "eq",
+          "value": 2359
+        },
+        {
+          "key": "sis:fuel",
+          "op": "eq",
+          "value": 896
+        },
+        {
+          "key": "sis:mineral_mass",
+          "op": "eq",
+          "value": 19
+        },
+        {
+          "key": "sis:drive:0",
+          "op": "eq",
+          "value": 20
+        }
+      ]
+    },
+    {
+      "action": "capture",
+      "label": "shipyard-crew-50"
+    },
+    {
+      "action": "tap_menu_key",
+      "key": "select",
+      "value": 1,
+      "hold": 2,
+      "settle": 10
+    },
+    {
+      "action": "tap_menu_key",
+      "key": "cancel",
+      "value": 1,
+      "hold": 2,
+      "settle": 10
+    },
+    {
+      "action": "tap_menu_key",
+      "key": "cancel",
+      "value": 1,
+      "hold": 2,
+      "settle": 40
+    },
+    {
+      "action": "assert_mode",
+      "mode": "starbase"
+    },
+    {
+      "action": "tap_menu_key",
+      "key": "down",
+      "value": 1,
+      "hold": 2,
+      "settle": 10
+    },
+    {
+      "action": "tap_menu_key",
+      "key": "select",
+      "value": 1,
+      "hold": 2,
+      "settle": 60
+    },
+    {
+      "action": "wait_input_ticks",
+      "count": 60
+    },
+    {
+      "action": "assert_activity",
+      "mask": 255,
+      "equals": 4
+    },
+    {
+      "action": "assert_state",
+      "all": [
+        {
+          "key": "sis:crew",
+          "op": "eq",
+          "value": 50
+        },
+        {
+          "key": "sis:ru",
+          "op": "eq",
+          "value": 2359
+        },
+        {
+          "key": "sis:fuel",
+          "op": "eq",
+          "value": 896
+        },
+        {
+          "key": "sis:mineral_mass",
+          "op": "eq",
+          "value": 19
+        },
+        {
+          "key": "sis:drive:0",
+          "op": "eq",
+          "value": 20
+        }
+      ]
+    },
+    {
+      "action": "capture",
+      "label": "departed-starbase-with-50-crew"
+    },
+    {
+      "action": "navigate_to_planet",
+      "planet": 0,
+      "max_ticks": 6000
+    },
+    {
+      "action": "navigate_to_orbit",
+      "planet": 0,
+      "max_ticks": 6000
+    },
+    {
+      "action": "select_planet_menu",
+      "phase": "orbit",
+      "max_ticks": 500
+    },
+    {
+      "action": "capture",
+      "label": "mercury-orbit-before-mining"
+    },
+    {
+      "action": "select_planet_menu",
+      "phase": "auto_scan",
+      "max_ticks": 500
+    },
+    {
+      "action": "select_planet_menu",
+      "phase": "dispatch",
+      "max_ticks": 500
+    },
+    {
+      "action": "select_planet_menu",
+      "phase": "landing_site",
+      "max_ticks": 500
+    },
+    {
+      "action": "wait_for_planet_side_start",
+      "max_ticks": 5000
+    },
+    {
+      "action": "capture",
+      "label": "mercury-lander-before-collection"
+    },
+    {
+      "action": "collect_planet_minerals",
+      "category": "radioactive",
+      "minimum_units": 1,
+      "max_ticks": 3000
+    },
+    {
+      "action": "collect_planet_minerals",
+      "category": "precious",
+      "minimum_units": 1,
+      "max_ticks": 3000
+    },
+    {
+      "action": "collect_planet_minerals",
+      "category": "precious",
+      "minimum_units": 12,
+      "max_ticks": 3000
+    },
+    {
+      "action": "collect_planet_minerals",
+      "category": "precious",
+      "minimum_units": 18,
+      "max_ticks": 3000
+    },
+    {
+      "action": "collect_planet_minerals",
+      "category": "precious",
+      "minimum_units": 24,
+      "max_ticks": 3000
+    },
+    {
+      "action": "collect_planet_minerals",
+      "category": "base_metal",
+      "minimum_units": 8,
+      "max_ticks": 3000
+    },
+    {
+      "action": "tap_player_key",
+      "key": "special",
+      "value": 1,
+      "hold": 3,
+      "settle": 80
+    },
+    {
+      "action": "wait_for_planet_side_end",
+      "outcome": "returned",
+      "max_ticks": 6000
+    },
+    {
+      "action": "capture",
+      "label": "mercury-orbit-with-earned-cargo"
+    },
+    {
+      "action": "wait_input_ticks",
+      "count": 100
+    },
+    {
+      "action": "assert_ship_element",
+      "category": "radioactive",
+      "minimum": 32
+    },
+    {
+      "action": "assert_ship_element",
+      "category": "precious",
+      "minimum": 29
+    },
+    {
+      "action": "assert_ship_element",
+      "category": "base_metal",
+      "minimum": 8
+    },
+    {
+      "action": "assert_state",
+      "all": [
+        {
+          "key": "sis:crew",
+          "op": "eq",
+          "value": 46
+        },
+        {
+          "key": "sis:ru",
+          "op": "eq",
+          "value": 2359
+        },
+        {
+          "key": "sis:drive:0",
+          "op": "eq",
+          "value": 20
+        }
+      ]
+    },
+    {
+      "action": "assert_ship_element",
+      "category": "radioactive",
+      "minimum": 1
+    },
+    {
+      "action": "assert_state",
+      "all": [
+        {
+          "key": "sis:crew",
+          "op": "eq",
+          "value": 46
+        },
+        {
+          "key": "sis:ru",
+          "op": "eq",
+          "value": 2359
+        },
+        {
+          "key": "sis:fuel",
+          "op": "eq",
+          "value": 822
+        },
+        {
+          "key": "sis:mineral_mass",
+          "op": "eq",
+          "value": 69
+        }
+      ]
+    },
+    {
+      "action": "tap_menu_key",
+      "key": "cancel",
+      "value": 1,
+      "hold": 2,
+      "settle": 24
+    },
+    {
+      "action": "tap_menu_key",
+      "key": "down",
+      "value": 1,
+      "hold": 2,
+      "settle": 10
+    },
+    {
+      "action": "tap_menu_key",
+      "key": "down",
+      "value": 1,
+      "hold": 2,
+      "settle": 10
+    },
+    {
+      "action": "tap_menu_key",
+      "key": "select",
+      "value": 1,
+      "hold": 2,
+      "settle": 10
+    },
+    {
+      "action": "tap_menu_key",
+      "key": "select",
+      "value": 1,
+      "hold": 2,
+      "settle": 24
+    },
+    {
+      "action": "tap_menu_key",
+      "key": "down",
+      "value": 1,
+      "hold": 2,
+      "settle": 10
+    },
+    {
+      "action": "tap_menu_key",
+      "key": "down",
+      "value": 1,
+      "hold": 2,
+      "settle": 10
+    },
+    {
+      "action": "capture",
+      "label": "mercury-base-metal-before-discard"
+    },
+    {
+      "action": "tap_menu_key",
+      "key": "select",
+      "value": 1,
+      "hold": 2,
+      "settle": 10
+    },
+    {
+      "action": "tap_menu_key",
+      "key": "select",
+      "value": 1,
+      "hold": 2,
+      "settle": 10
+    },
+    {
+      "action": "tap_menu_key",
+      "key": "select",
+      "value": 1,
+      "hold": 2,
+      "settle": 10
+    },
+    {
+      "action": "capture",
+      "label": "mercury-base-metal-after-discard"
+    },
+    {
+      "action": "tap_menu_key",
+      "key": "cancel",
+      "value": 1,
+      "hold": 2,
+      "settle": 20
+    },
+    {
+      "action": "tap_menu_key",
+      "key": "cancel",
+      "value": 1,
+      "hold": 2,
+      "settle": 20
+    },
+    {
+      "action": "tap_menu_key",
+      "key": "up",
+      "value": 1,
+      "hold": 2,
+      "settle": 10
+    },
+    {
+      "action": "tap_menu_key",
+      "key": "up",
+      "value": 1,
+      "hold": 2,
+      "settle": 10
+    },
+    {
+      "action": "assert_state",
+      "all": [
+        {
+          "key": "sis:crew",
+          "op": "eq",
+          "value": 46
+        },
+        {
+          "key": "sis:ru",
+          "op": "eq",
+          "value": 2359
+        },
+        {
+          "key": "sis:fuel",
+          "op": "eq",
+          "value": 822
+        },
+        {
+          "key": "sis:mineral_mass",
+          "op": "eq",
+          "value": 66
+        }
+      ]
+    },
+    {
+      "action": "assert_ship_element",
+      "category": "radioactive",
+      "minimum": 32
+    },
+    {
+      "action": "assert_ship_element",
+      "category": "precious",
+      "minimum": 29
+    },
+    {
+      "action": "assert_ship_element",
+      "category": "base_metal",
+      "minimum": 5
+    },
+    {
+      "action": "navigate_to_planet",
+      "planet": 2,
+      "max_ticks": 6000
+    },
+    {
+      "action": "navigate_to_moon",
+      "planet": 2,
+      "moon": 0,
+      "max_ticks": 6000
+    },
+    {
+      "action": "wait_input_ticks",
+      "count": 120
+    },
+    {
+      "action": "tap_menu_key",
+      "key": "select",
+      "value": 1,
+      "hold": 2,
+      "settle": 60
+    },
+    {
+      "action": "wait_for_communication_responses",
+      "minimum": 2,
+      "max_ticks": 3000
+    },
+    {
+      "action": "select_response",
+      "phrase": "have_minerals",
+      "max_ticks": 2000
+    },
+    {
+      "action": "wait_for_communication_responses",
+      "minimum": 2,
+      "max_ticks": 3000
+    },
+    {
+      "action": "assert_state",
+      "all": [
+        {
+          "key": "sis:ru",
+          "op": "eq",
+          "value": 2804
+        },
+        {
+          "key": "sis:mineral_mass",
+          "op": "eq",
+          "value": 0
+        }
+      ]
+    },
+    {
+      "action": "capture",
+      "label": "hayes-mineral-sale"
+    },
+    {
+      "action": "select_response",
+      "phrase": "goodbye_commander",
+      "max_ticks": 2000
+    },
+    {
+      "action": "wait_for_communication_end",
+      "minimum_completions": 1,
+      "max_ticks": 5000
+    },
+    {
+      "action": "wait_input_ticks",
+      "count": 60
+    },
+    {
+      "action": "tap_menu_key",
+      "key": "down",
+      "value": 1,
+      "hold": 2,
+      "settle": 10
+    },
+    {
+      "action": "tap_menu_key",
+      "key": "select",
+      "value": 1,
+      "hold": 2,
+      "settle": 60
+    },
+    {
+      "action": "tap_menu_key",
+      "key": "down",
+      "value": 1,
+      "hold": 2,
+      "settle": 10
+    },
+    {
+      "action": "tap_menu_key",
+      "key": "select",
+      "value": 1,
+      "hold": 2,
+      "settle": 20
+    },
+    {
+      "action": "tap_menu_key",
+      "key": "up",
+      "value": 1,
+      "hold": 2,
+      "settle": 10
+    },
+    {
+      "action": "tap_menu_key",
+      "key": "up",
+      "value": 1,
+      "hold": 2,
+      "settle": 10
+    },
+    {
+      "action": "tap_menu_key",
+      "key": "select",
+      "value": 1,
+      "hold": 2,
+      "settle": 10
+    },
+    {
+      "action": "tap_menu_key",
+      "key": "select",
+      "value": 1,
+      "hold": 2,
+      "settle": 10
+    },
+    {
+      "action": "assert_state",
+      "all": [
+        {
+          "key": "sis:drive:0",
+          "op": "eq",
+          "value": 1
+        },
+        {
+          "key": "sis:ru",
+          "op": "eq",
+          "value": 2304
+        }
+      ]
+    },
+    {
+      "action": "capture",
+      "label": "outfit-purchased-thruster"
+    },
+    {
+      "action": "tap_menu_key",
+      "key": "cancel",
+      "value": 1,
+      "hold": 2,
+      "settle": 10
+    },
+    {
+      "action": "tap_menu_key",
+      "key": "cancel",
+      "value": 1,
+      "hold": 2,
+      "settle": 40
+    },
+    {
+      "action": "tap_menu_key",
+      "key": "down",
+      "value": 1,
+      "hold": 2,
+      "settle": 10
+    },
+    {
+      "action": "tap_menu_key",
+      "key": "down",
+      "value": 1,
+      "hold": 2,
+      "settle": 10
+    },
+    {
+      "action": "tap_menu_key",
+      "key": "select",
+      "value": 1,
+      "hold": 2,
+      "settle": 60
+    },
+    {
+      "action": "wait_input_ticks",
+      "count": 60
+    },
+    {
+      "action": "assert_activity",
+      "mask": 255,
+      "equals": 4
+    },
+    {
+      "action": "assert_state",
+      "all": [
+        {
+          "key": "sis:drive:0",
+          "op": "eq",
+          "value": 1
+        },
+        {
+          "key": "sis:crew",
+          "op": "eq",
+          "value": 46
+        },
+        {
+          "key": "sis:fuel",
+          "op": "eq",
+          "value": 800
+        },
+        {
+          "key": "sis:ru",
+          "op": "eq",
+          "value": 2304
+        }
+      ]
+    },
+    {
+      "action": "tap_menu_key",
+      "key": "cancel",
+      "value": 1,
+      "hold": 3,
+      "settle": 20
+    },
+    {
+      "action": "tap_menu_key",
+      "key": "up",
+      "value": 1,
+      "hold": 3,
+      "settle": 10
+    },
+    {
+      "action": "tap_menu_key",
+      "key": "up",
+      "value": 1,
+      "hold": 3,
+      "settle": 10
+    },
+    {
+      "action": "tap_menu_key",
+      "key": "select",
+      "value": 1,
+      "hold": 1,
+      "settle": 1
+    },
+    {
+      "action": "assert_game_options"
+    },
+    {
+      "action": "tap_menu_key",
+      "key": "select",
+      "value": 1,
+      "hold": 3,
+      "settle": 30
+    },
+    {
+      "action": "tap_menu_key",
+      "key": "down",
+      "value": 1,
+      "hold": 3,
+      "settle": 5
+    },
+    {
+      "action": "tap_menu_key",
+      "key": "select",
+      "value": 1,
+      "hold": 3,
+      "settle": 15
+    },
+    {
+      "action": "tap_menu_key",
+      "key": "select",
+      "value": 1,
+      "hold": 3,
+      "settle": 45
+    },
+    {
+      "action": "wait_input_ticks",
+      "count": 30
+    },
+    {
+      "action": "capture",
+      "label": "saved-funded-sol-slot-1"
+    },
+    {
+      "action": "finish"
+    }
+  ]
+}
