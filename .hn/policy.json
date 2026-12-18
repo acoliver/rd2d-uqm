@@ -1,0 +1,73 @@
+{
+  "version": "hn.policy/0",
+  "maintainers": [
+    "478149c3b4829558ffddddfbcca1b5f989d92bffcb3ab2697d2fedb4890ac232"
+  ],
+  "proposals": {
+    "requiredApprovals": 0,
+    "requiredAccepts": 1,
+    "trustedReviewers": [
+      "12f665d851729faeab4418f828c98f1c69c267d7f11897a20bb268cd8eac9808",
+      "9f2dd746ff3fc315f29e55f6ad3460d200b0cd7611b28649c79da19c21773a04",
+      "478149c3b4829558ffddddfbcca1b5f989d92bffcb3ab2697d2fedb4890ac232"
+    ],
+    "allowAuthorApproval": false
+  },
+  "pipelines": {
+    "gate": {
+      "requiredResults": 1,
+      "trustedRunners": [
+        "ca16945685ea550bf606ac1f65522d60017f5284ed8eda090efacd19faf85c11"
+      ],
+      "requesters": [
+        "9f2dd746ff3fc315f29e55f6ad3460d200b0cd7611b28649c79da19c21773a04",
+        "12f665d851729faeab4418f828c98f1c69c267d7f11897a20bb268cd8eac9808"
+      ]
+    }
+  },
+  "protectedChecks": {
+    "paths": [
+      ".hn/",
+      ".github/",
+      "AGENTS.md"
+    ],
+    "trustedReviewers": [
+      "478149c3b4829558ffddddfbcca1b5f989d92bffcb3ab2697d2fedb4890ac232"
+    ],
+    "requiredApprovals": 1
+  },
+  "automerge": {
+    "rules": [
+      {
+        "name": "ordinary",
+        "acceptance": "rule",
+        "targetBranch": "main",
+        "actors": [
+          "12f665d851729faeab4418f828c98f1c69c267d7f11897a20bb268cd8eac9808",
+          "9f2dd746ff3fc315f29e55f6ad3460d200b0cd7611b28649c79da19c21773a04"
+        ],
+        "authors": [
+          "12f665d851729faeab4418f828c98f1c69c267d7f11897a20bb268cd8eac9808",
+          "9f2dd746ff3fc315f29e55f6ad3460d200b0cd7611b28649c79da19c21773a04"
+        ],
+        "paths": [
+          ".gitattributes",
+          ".gitignore",
+          "Cargo.lock",
+          "Cargo.toml",
+          "README.md",
+          "assets/",
+          "crates/",
+          "docs/",
+          "evidence/",
+          "games/",
+          "reference/",
+          "reports/",
+          "research/",
+          "runtime-handoff/",
+          "tools/"
+        ]
+      }
+    ]
+  }
+}

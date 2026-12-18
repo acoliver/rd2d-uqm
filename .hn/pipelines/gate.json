@@ -1,0 +1,12 @@
+{
+  "version": "hn.pipeline/0",
+  "steps": [
+    {
+      "name": "rd2d Rust checks (mirrors the ci.yaml rust job)",
+      "command": "bash",
+      "args": ["scripts/rd2d-gate.sh"],
+      "workingDirectory": ".",
+      "timeoutSeconds": 3600
+    }
+  ]
+}
