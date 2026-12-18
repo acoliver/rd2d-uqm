@@ -135,7 +135,8 @@ pub fn play_stream_with_offset_override(
 
     // Scope buffer
     if scope {
-        let buf_size = BUFFER_SIZE as u32;
+        let decoder = sample.decoder.as_ref().ok_or(AudioError::InvalidDecoder)?;
+        let buf_size = decoder.buffer_size() as u32;
         let scope_size = sample.num_buffers * buf_size + PAD_SCOPE_BYTES as u32;
         source.sbuf_size = scope_size;
         source.sbuffer = Some(vec![0u8; scope_size as usize]);
@@ -158,7 +159,7 @@ pub fn play_stream_with_offset_override(
     for &buf_handle in buf_handles.iter() {
         let decode_result = {
             let decoder = sample.decoder.as_mut().ok_or(AudioError::InvalidDecoder)?;
-            let mut buf = vec![0u8; BUFFER_SIZE];
+            let mut buf = vec![0u8; decoder.buffer_size()];
             match decoder.decode(&mut buf) {
                 Ok(0) => None,
                 Ok(n) => Some((buf, n, false)),
@@ -805,23 +806,23 @@ fn process_source_stream(source_index: usize, stream: &Weak<Mutex<SoundSample>>,
                         let mut did_queue = false;
                         let sample_buffers = sample.buffers.clone();
                         for buf_handle in sample_buffers {
-                            let mut buf = vec![0u8; BUFFER_SIZE];
-                            let (freq, format, n) = {
+                            let (freq, format, n, buf) = {
                                 let decoder = match sample.decoder.as_mut() {
                                     Some(d) => d,
                                     None => break,
                                 };
+                                let mut buf = vec![0u8; decoder.buffer_size()];
                                 let freq = decoder.frequency();
                                 let format = decoder.format();
-                                match decoder.decode(&mut buf) {
-                                    Ok(0) => (freq, format, 0usize),
-                                    Ok(n) => (freq, format, n),
+                                let n = match decoder.decode(&mut buf) {
+                                    Ok(n) => n,
                                     Err(DecodeError::EndOfFile) => {
                                         deferred.push(DeferredCallback::EndChunk { buf_handle });
-                                        (freq, format, 0usize)
+                                        0
                                     }
-                                    Err(_) => (freq, format, 0usize),
-                                }
+                                    Err(_) => 0,
+                                };
+                                (freq, format, n, buf)
                             };
 
                             if n > 0 {
@@ -918,7 +919,7 @@ fn process_source_stream(source_index: usize, stream: &Weak<Mutex<SoundSample>>,
             };
 
             // Decode into the unqueued buffer
-            let mut buf = vec![0u8; BUFFER_SIZE];
+            let mut buf = vec![0u8; decoder.buffer_size()];
             let decode_result = decoder.decode(&mut buf);
 
             let n = match decode_result {
@@ -1712,6 +1713,61 @@ mod replay {
         assert!(session().stream.decoder_thread.lock_arc().is_none());
         assert!(session().stream.output.lock_arc().is_none());
         trackplayer::stop_track().unwrap();
+        with_source(SPEECH_SOURCE, |source| *source = SoundSource::new());
+        mixer::mixer_delete_sources(&[handle]).unwrap();
+        mixer::mixer_uninit().unwrap();
+    }
+
+    /// After a smooth fast-forward the speech already queued in the mixer
+    /// still plays before the seek is heard. With C's 4096-byte speech chunks
+    /// that is at most eight chunks, about 1.5 s at 11 kHz mono.
+    #[test]
+    fn speech_queue_is_bounded_by_the_decoders_chunk_size_across_a_fast_forward() {
+        let _lease = crate::sound::test_support::ENGINE_TEST_LOCK.lock();
+        mixer::mixer_init(
+            44100,
+            mixer::MixerFormat::Stereo16,
+            mixer::MixerQuality::Medium,
+            mixer::MixerFlags::None,
+        )
+        .unwrap();
+        let handle = mixer::mixer_gen_sources(1).unwrap()[0];
+        let queued = || {
+            with_source(SPEECH_SOURCE, |source| {
+                source.queued_buf_sizes.iter().copied().collect::<Vec<_>>()
+            })
+            .unwrap()
+        };
+        for (chunk, label) in [(None, "default"), (Some(4096), "speech")] {
+            with_source(SPEECH_SOURCE, |source| {
+                *source = SoundSource::new();
+                source.handle = handle;
+            });
+            let mut silent = NullDecoder::with_duration(20.0);
+            assert!(silent.init());
+            let decoder: Box<dyn Decoder> = match chunk {
+                Some(chunk) => Box::new(crate::sound::decoder::ChunkedDecoder::new(
+                    Box::new(silent),
+                    chunk,
+                )),
+                None => Box::new(silent),
+            };
+            let expected = chunk.unwrap_or(BUFFER_SIZE);
+            trackplayer::splice_track(Some("ff"), Some("Speech"), None, None, vec![decoder])
+                .unwrap();
+            trackplayer::play_track(false).unwrap();
+            let before = queued();
+            assert_eq!(before.len(), 8, "{label}");
+            assert!(
+                before.iter().all(|&bytes| bytes == expected),
+                "{label}: {before:?}"
+            );
+            crate::sound::heart_ffi::fast_forward_smooth();
+            assert!(playing_stream(SPEECH_SOURCE), "{label}");
+            let stale: usize = queued().iter().sum();
+            assert!(stale <= 8 * expected, "{label}: {stale}");
+            trackplayer::stop_track().unwrap();
+        }
         with_source(SPEECH_SOURCE, |source| *source = SoundSource::new());
         mixer::mixer_delete_sources(&[handle]).unwrap();
         mixer::mixer_uninit().unwrap();

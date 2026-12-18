@@ -84,6 +84,71 @@ pub trait Decoder: Send {
 
     /// Returns true if byte swapping is needed
     fn needs_swap(&self) -> bool;
+
+    /// Bytes the stream decodes into each mixer buffer for this decoder: C
+    /// `SoundDecoder_Load`'s `buffer_size`. Together with the sample's buffer
+    /// count it bounds how much already-decoded audio is queued ahead of a
+    /// seek.
+    fn buffer_size(&self) -> usize {
+        super::types::BUFFER_SIZE
+    }
+}
+
+/// A decoder with an explicit stream chunk size, as C loads speech
+/// (`SoundDecoder_Load(..., 4096, ...)`) and number clips (32768).
+pub struct ChunkedDecoder {
+    inner: Box<dyn Decoder>,
+    chunk: usize,
+}
+
+impl ChunkedDecoder {
+    #[must_use]
+    pub fn new(inner: Box<dyn Decoder>, chunk: usize) -> Self {
+        assert!(chunk > 0, "stream chunk size must be positive");
+        Self { inner, chunk }
+    }
+}
+
+impl Decoder for ChunkedDecoder {
+    fn name(&self) -> &'static str {
+        self.inner.name()
+    }
+
+    fn decode(&mut self, buf: &mut [u8]) -> DecodeResult<usize> {
+        self.inner.decode(buf)
+    }
+
+    fn seek(&mut self, pcm_pos: u32) -> DecodeResult<u32> {
+        self.inner.seek(pcm_pos)
+    }
+
+    fn get_frame(&self) -> u32 {
+        self.inner.get_frame()
+    }
+
+    fn frequency(&self) -> u32 {
+        self.inner.frequency()
+    }
+
+    fn format(&self) -> AudioFormat {
+        self.inner.format()
+    }
+
+    fn length(&self) -> f32 {
+        self.inner.length()
+    }
+
+    fn is_null(&self) -> bool {
+        self.inner.is_null()
+    }
+
+    fn needs_swap(&self) -> bool {
+        self.inner.needs_swap()
+    }
+
+    fn buffer_size(&self) -> usize {
+        self.chunk
+    }
 }
 
 /// A wrapper decoder that limits decoding to a specific sample range.

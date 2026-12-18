@@ -125,6 +125,21 @@ fn create_per_page_decoders(
         }
     });
     page_decoders(name, file_data.as_deref(), &page_run_times)
+        .into_iter()
+        .map(|decoder| chunked(decoder, SPEECH_CHUNK_BYTES))
+        .collect()
+}
+
+/// C `SpliceTrack` loads each speech page with a 4096-byte stream buffer.
+/// Eight such buffers queue about 1.5 s of 11 kHz mono speech, which bounds how
+/// long already-decoded speech keeps playing after a fast-forward or rewind.
+const SPEECH_CHUNK_BYTES: usize = 4096;
+
+/// C `SpliceMultiTrack` loads number clips with a 32768-byte buffer.
+const NUMBER_CLIP_CHUNK_BYTES: usize = 32768;
+
+fn chunked(decoder: Box<dyn Decoder>, chunk: usize) -> Box<dyn Decoder> {
+    Box::new(super::decoder::ChunkedDecoder::new(decoder, chunk))
 }
 
 /// Build one decoder per subtitle page, mirroring C `SoundDecoder_Load` per
@@ -295,11 +310,15 @@ pub fn splice_multi_track(
         });
         // C loads the complete clip, or its timed null decoder when voice
         // content is absent. Never append an audio chunk without a decoder.
-        decoders.extend(page_decoders(
-            &name,
-            data.as_deref(),
-            &[-(3.0 * trackplayer::TEXT_SPEED) as i32],
-        ));
+        decoders.extend(
+            page_decoders(
+                &name,
+                data.as_deref(),
+                &[-(3.0 * trackplayer::TEXT_SPEED) as i32],
+            )
+            .into_iter()
+            .map(|decoder| chunked(decoder, NUMBER_CLIP_CHUNK_BYTES)),
+        );
     }
     if let Err(error) = trackplayer::splice_multi_track(decoders, Some(&text)) {
         eprintln!("[SpliceMultiTrack] {error}");
@@ -564,6 +583,52 @@ mod tests {
     #[test]
     fn clip_without_extension_has_no_decoder_like_c() {
         assert!(super::page_decoders("speech", None, &[1000]).is_empty());
+    }
+
+    /// C streams speech pages in 4096-byte buffers. Larger buffers leave
+    /// seconds of pre-seek speech queued after a conversation fast-forward.
+    #[test]
+    fn speech_pages_stream_in_c_sized_chunks() {
+        let decoders = super::create_per_page_decoders(
+            None,
+            Some("commander-047.ogg"),
+            Some(
+                "First page.
+Second page.",
+            ),
+            None,
+        );
+        assert_eq!(decoders.len(), 2);
+        for decoder in &decoders {
+            assert_eq!(decoder.buffer_size(), 4096);
+            assert!(decoder.is_null());
+        }
+        let queued_seconds =
+            8.0 * super::SPEECH_CHUNK_BYTES as f64 / (2.0 * f64::from(decoders[0].frequency()));
+        assert!(queued_seconds < 1.5, "{queued_seconds}");
+    }
+
+    #[test]
+    fn chunked_decoders_delegate_everything_but_the_chunk_size() {
+        let mut plain = super::page_decoders("urquan-027.ogg", None, &[1000]);
+        let mut wrapped = super::chunked(
+            super::page_decoders("urquan-027.ogg", None, &[1000]).remove(0),
+            super::NUMBER_CLIP_CHUNK_BYTES,
+        );
+        let plain = &mut plain[0];
+        assert_eq!(plain.buffer_size(), crate::sound::types::BUFFER_SIZE);
+        assert_eq!(wrapped.buffer_size(), 32768);
+        assert_eq!(wrapped.frequency(), plain.frequency());
+        assert_eq!(wrapped.format(), plain.format());
+        assert_eq!(wrapped.is_null(), plain.is_null());
+        assert!((wrapped.length() - plain.length()).abs() < f32::EPSILON);
+        assert_eq!(wrapped.seek(2205).unwrap(), plain.seek(2205).unwrap());
+        let (mut a, mut b) = (vec![1u8; 4096], vec![2u8; 4096]);
+        assert_eq!(
+            wrapped.decode(&mut a).unwrap(),
+            plain.decode(&mut b).unwrap()
+        );
+        assert_eq!(a, b);
     }
 
     use super::*;
