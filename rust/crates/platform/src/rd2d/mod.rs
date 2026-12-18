@@ -367,6 +367,16 @@ enum PresentOutcome {
     Reconfigure,
 }
 
+/// Whether this present left the composed CPU frame in `RdDisplay::composed`.
+///
+/// Only a present that reached a drawable stages the frame, and only the CPU
+/// path (no sprite tail, no GPU compose) composes it there. A capture of any
+/// other present must compose the frame itself, or it reads an empty buffer
+/// (before the first submit) or the previous frame.
+fn present_composed_on_cpu(outcome: PresentOutcome, tail: bool, gpu_compose: bool) -> bool {
+    outcome == PresentOutcome::Submitted && !tail && !gpu_compose
+}
+
 enum PresentStage {
     Configure,
     Compose,
@@ -681,7 +691,8 @@ impl RdDisplay {
             }
             (true, None) => None,
             (false, generation) => generation.map(|generation| {
-                if self.gpu.gpu_compose.is_some() {
+                if !present_composed_on_cpu(outcome, tail.is_some(), self.gpu.gpu_compose.is_some())
+                {
                     compose_layers(frame, &mut self.composed);
                 }
                 PresentedFrame {
@@ -2079,6 +2090,32 @@ mod tests {
             "the resize request follows retirement"
         );
         assert_eq!(delivery.service(armed), None);
+    }
+
+    #[test]
+    fn captures_compose_unless_the_present_composed_on_the_cpu() {
+        // Only a submitted CPU present filled the composed frame.
+        assert!(present_composed_on_cpu(
+            PresentOutcome::Submitted,
+            false,
+            false
+        ));
+        // A skipped or reconfiguring present staged nothing, so a capture of
+        // it must compose (the old order composed before acquiring).
+        for outcome in [PresentOutcome::Skip, PresentOutcome::Reconfigure] {
+            assert!(!present_composed_on_cpu(outcome, false, false));
+        }
+        // Sprite tails and GPU compose never fill the CPU frame.
+        assert!(!present_composed_on_cpu(
+            PresentOutcome::Submitted,
+            true,
+            false
+        ));
+        assert!(!present_composed_on_cpu(
+            PresentOutcome::Submitted,
+            false,
+            true
+        ));
     }
 
     #[test]
