@@ -123,6 +123,10 @@ const GAME_ASPECT: f64 = LOGICAL[0] as f64 / LOGICAL[1] as f64;
 /// wgpu handles the channel permutation during presentation.
 const SOURCE_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
 
+/// The window title: the stock game name and the workspace version, the same
+/// version `--version` prints.
+const WINDOW_TITLE: &str = concat!("The Ur-Quan Masters v", env!("CARGO_PKG_VERSION"));
+
 /// The engine pin the local vendor snapshot is based at: real-disunity
 /// 57e96002a6a917d5122fedc7f1c031149d0b47fb, carried in
 /// vendor/real-disunity-57e96002 with the local patch
@@ -396,7 +400,7 @@ impl RdDisplay {
             "RD2D_INIT: flags=0x{flags:x} ({flags}) width={width} height={height} pin={ENGINE_PIN}"
         );
         let mut attributes = winit::window::Window::default_attributes()
-            .with_title("The Ur-Quan Masters v0.8.0 (RD2D)")
+            .with_title(WINDOW_TITLE)
             .with_inner_size(winit::dpi::PhysicalSize::new(
                 width.max(1) as u32,
                 height.max(1) as u32,
