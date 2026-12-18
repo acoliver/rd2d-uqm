@@ -39,3 +39,13 @@ rust/src/graphics/font
 sc2/.llxprt/
 /artifacts/
 /scripts/release/__pycache__/
+
+# Local run logs, launch pids and scratch notes
+/build-*.log
+/*.pid
+/scratch/
+
+# Local checkouts and stray self-referencing symlinks
+/vendor/real-disunity/
+/rust/crates/platform/platform
+/rust/crates/platform/src/src
