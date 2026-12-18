@@ -101,8 +101,8 @@ pub struct ZipEntry {
     pub compression_method: u16,
     /// CRC32 checksum
     pub crc32: u32,
-    /// Offset of local file header in archive
-    pub local_header_offset: u64,
+    /// Offset of the entry data (just past its local header) in the archive
+    pub data_offset: u64,
     /// True if this is a directory entry
     pub is_directory: bool,
     /// Index in the ZIP archive
@@ -171,7 +171,7 @@ impl ZipIndex {
                 _ => 99, // Unknown/unsupported methods
             };
 
-            let local_header_offset = entry.data_start().ok_or_else(|| {
+            let data_offset = entry.data_start().ok_or_else(|| {
                 std::io::Error::new(
                     std::io::ErrorKind::InvalidData,
                     format!("ZIP entry {} has no data offset", i),
@@ -184,7 +184,7 @@ impl ZipIndex {
                 uncompressed_size: entry.size(),
                 compression_method,
                 crc32: entry.crc32(),
-                local_header_offset,
+                data_offset,
                 is_directory: is_dir,
                 index: i,
             };
@@ -274,30 +274,7 @@ impl ZipIndex {
             ));
         }
 
-        let file = self.disk.open_read(&self.archive_path)?;
-        let mut archive = ZipArchive::new(file)
-            .map_err(|e| archive_error(&self.archive_path, Some(entry.index), e))?;
-
-        let mut zip_file = archive
-            .by_index(entry.index)
-            .map_err(|e| archive_error(&self.archive_path, Some(entry.index), e))?;
-
-        let mut buffer = Vec::with_capacity(entry.uncompressed_size as usize);
-        zip_file.read_to_end(&mut buffer)?;
-
-        // Validate CRC32
-        let actual_crc = crc32fast::hash(&buffer);
-        if actual_crc != entry.crc32 {
-            return Err(std::io::Error::new(
-                std::io::ErrorKind::InvalidData,
-                format!(
-                    "CRC32 mismatch for '{}': expected {:08x}, got {:08x}",
-                    path, entry.crc32, actual_crc
-                ),
-            ));
-        }
-
-        Ok(buffer)
+        ZipEntryReader::new(&*self.disk, &self.archive_path, entry).map(|reader| reader.data)
     }
 
     /// Open an entry for streaming reads
@@ -314,7 +291,7 @@ impl ZipIndex {
             ));
         }
 
-        ZipEntryReader::new(&*self.disk, &self.archive_path, entry.index)
+        ZipEntryReader::new(&*self.disk, &self.archive_path, entry)
     }
 }
 
@@ -328,34 +305,58 @@ pub struct ZipEntryReader {
 }
 
 impl ZipEntryReader {
-    fn new(disk: &dyn Files, archive_path: &Path, index: usize) -> Result<Self, std::io::Error> {
+    /// Read one entry straight from the data offset recorded at mount time.
+    ///
+    /// The central directory was parsed once when the archive was mounted;
+    /// parsing it again here costs a full index walk (about 20 ms for the
+    /// 10,559-entry base package) on every resource load.
+    fn new(
+        disk: &dyn Files,
+        archive_path: &Path,
+        entry: &ZipEntry,
+    ) -> Result<Self, std::io::Error> {
         let started = loop_timing::origin().map(|_| Instant::now());
-        let file = disk.open_read(archive_path)?;
-        let mut archive =
-            ZipArchive::new(file).map_err(|e| archive_error(archive_path, Some(index), e))?;
+        let corrupt = |reason: String| archive_error(archive_path, Some(entry.index), reason);
+        let stored = usize::try_from(entry.compressed_size)
+            .map_err(|_| corrupt("compressed size exceeds the address space".into()))?;
+        let expected = usize::try_from(entry.uncompressed_size)
+            .map_err(|_| corrupt("uncompressed size exceeds the address space".into()))?;
+        let mut file = disk.open_read(archive_path)?;
+        file.seek(SeekFrom::Start(entry.data_offset))?;
+        let mut raw = vec![0; stored];
+        file.read_exact(&mut raw)
+            .map_err(|error| match error.kind() {
+                std::io::ErrorKind::UnexpectedEof => {
+                    corrupt("archive ends inside the entry".into())
+                }
+                _ => error,
+            })?;
         let indexed = started.map(|start| (start, Instant::now()));
 
-        let expected_crc = {
-            let entry = archive
-                .by_index_raw(index)
-                .map_err(|e| archive_error(archive_path, Some(index), e))?;
-            entry.crc32()
+        let data = match entry.compression_method {
+            0 => raw,
+            8 => {
+                let mut data = Vec::with_capacity(expected);
+                flate2::read::DeflateDecoder::new(raw.as_slice())
+                    .read_to_end(&mut data)
+                    .map_err(|error| corrupt(format!("deflate stream: {error}")))?;
+                data
+            }
+            method => return Err(corrupt(format!("unsupported compression method {method}"))),
         };
-
-        let mut zip_file = archive
-            .by_index(index)
-            .map_err(|e| archive_error(archive_path, Some(index), e))?;
-
-        let mut data = Vec::new();
-        zip_file.read_to_end(&mut data)?;
-
+        if data.len() != expected {
+            return Err(corrupt(format!(
+                "entry inflated to {} bytes, expected {expected}",
+                data.len()
+            )));
+        }
         let actual_crc = crc32fast::hash(&data);
-        if actual_crc != expected_crc {
+        if actual_crc != entry.crc32 {
             return Err(std::io::Error::new(
                 std::io::ErrorKind::InvalidData,
                 format!(
-                    "CRC mismatch for ZIP entry: expected 0x{:08x}, got 0x{:08x}",
-                    expected_crc, actual_crc
+                    "CRC mismatch for ZIP entry '{}': expected 0x{:08x}, got 0x{:08x}",
+                    entry.path, entry.crc32, actual_crc
                 ),
             ));
         }
@@ -691,5 +692,94 @@ mod error_tests {
             index.read_entry("docs/data").unwrap_err().kind(),
             ErrorKind::InvalidData
         );
+    }
+
+    fn archive(entries: &[(&str, &[u8], zip::CompressionMethod)]) -> (tempfile::TempDir, PathBuf) {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("archive.zip");
+        let mut writer = zip::ZipWriter::new(std::fs::File::create(&path).unwrap());
+        for (name, data, method) in entries {
+            let options = zip::write::SimpleFileOptions::default().compression_method(*method);
+            writer.start_file(*name, options).unwrap();
+            writer.write_all(data).unwrap();
+        }
+        writer.finish().unwrap();
+        (dir, path)
+    }
+
+    #[test]
+    fn stored_and_deflated_entries_read_back_exactly() {
+        let text = b"Ur-Quan Masters ".repeat(512);
+        let (_dir, path) = archive(&[
+            ("stored.bin", b"0123456789", zip::CompressionMethod::Stored),
+            ("deflated.txt", &text, zip::CompressionMethod::Deflated),
+            ("empty", b"", zip::CompressionMethod::Deflated),
+        ]);
+        let index = ZipIndex::new(crate::host::platform().disk(), &path).unwrap();
+        assert_eq!(
+            index.get_entry("deflated.txt").unwrap().compression_method,
+            8
+        );
+        assert!(index.get_entry("deflated.txt").unwrap().compressed_size < text.len() as u64);
+        assert_eq!(index.read_entry("stored.bin").unwrap(), b"0123456789");
+        assert_eq!(index.read_entry("deflated.txt").unwrap(), text);
+        assert_eq!(index.read_entry("empty").unwrap(), b"");
+        let mut streamed = Vec::new();
+        index
+            .open_entry("deflated.txt")
+            .unwrap()
+            .read_to_end(&mut streamed)
+            .unwrap();
+        assert_eq!(streamed, text);
+    }
+
+    #[test]
+    fn entries_are_read_from_the_mount_time_index_without_reparsing_the_archive() {
+        let (_dir, path) = archive(&[
+            ("a.txt", b"first entry", zip::CompressionMethod::Deflated),
+            ("b.txt", b"second entry", zip::CompressionMethod::Stored),
+        ]);
+        let index = ZipIndex::new(crate::host::platform().disk(), &path).unwrap();
+        // Wipe the end-of-central-directory record. A fresh parse now fails,
+        // but entry data is untouched, so reads through the existing index work.
+        let mut bytes = std::fs::read(&path).unwrap();
+        let tail = bytes.len() - 22;
+        bytes[tail..].fill(0);
+        std::fs::write(&path, &bytes).unwrap();
+        assert_eq!(
+            ZipIndex::new(crate::host::platform().disk(), &path)
+                .unwrap_err()
+                .kind(),
+            ErrorKind::InvalidData
+        );
+        assert_eq!(index.read_entry("a.txt").unwrap(), b"first entry");
+        assert_eq!(index.read_entry("b.txt").unwrap(), b"second entry");
+    }
+
+    #[test]
+    fn corrupted_entry_data_is_rejected() {
+        let (_dir, path) = archive(&[
+            (
+                "stored.bin",
+                b"payload bytes",
+                zip::CompressionMethod::Stored,
+            ),
+            ("deflated.bin", &[7; 4096], zip::CompressionMethod::Deflated),
+        ]);
+        let index = ZipIndex::new(crate::host::platform().disk(), &path).unwrap();
+        let stored = index.get_entry("stored.bin").unwrap().data_offset as usize;
+        let deflated = index.get_entry("deflated.bin").unwrap().data_offset as usize;
+        let mut bytes = std::fs::read(&path).unwrap();
+        bytes[stored] ^= 0xff;
+        bytes[deflated] ^= 0xff;
+        std::fs::write(&path, &bytes).unwrap();
+        for name in ["stored.bin", "deflated.bin"] {
+            assert_eq!(
+                index.read_entry(name).unwrap_err().kind(),
+                ErrorKind::InvalidData,
+                "{name}"
+            );
+            assert!(matches!(index.open_entry(name), Err(e) if e.kind() == ErrorKind::InvalidData));
+        }
     }
 }

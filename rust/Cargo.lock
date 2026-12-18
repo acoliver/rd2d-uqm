@@ -3111,6 +3111,7 @@ dependencies = [
  "crc32fast",
  "crossbeam-queue",
  "fast_image_resize",
+ "flate2",
  "image",
  "lewton",
  "log",
