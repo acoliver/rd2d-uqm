@@ -52,6 +52,26 @@ class PackagingTests(unittest.TestCase):
             with self.subTest(tag=tag), self.assertRaises(ValueError):
                 package.package(tag, "aarch64-apple-darwin")
 
+    def test_macos_rejects_non_system_libraries_before_signing(self):
+        def stage(binary, content, docs, source):
+            binary.parent.mkdir(parents=True)
+
+        for library in ["/opt/homebrew/lib/libSDL2-2.0.0.dylib", "@rpath/SDL3.framework/SDL3",
+                        "@executable_path/../Frameworks/libother.dylib"]:
+            with self.subTest(library=library), tempfile.TemporaryDirectory() as temporary:
+                out = Path(temporary)
+                imports = ("uqm:\n\t/usr/lib/libSystem.B.dylib (compatibility version 1.0.0)\n"
+                           f"\t{library} (compatibility version 1.0.0)\n")
+                with patch.object(package, "OUT", out), patch.object(package, "copy_payload", stage), \
+                        patch.object(package, "run", return_value=subprocess.CompletedProcess(
+                            [], 0, imports)) as commands, \
+                        self.assertRaisesRegex(RuntimeError, "non-system dynamic library") as error:
+                    package.package("v0.9.0", "aarch64-apple-darwin")
+                self.assertIn(library, str(error.exception))
+                self.assertEqual([call.args[:2] for call in commands.call_args_list],
+                                 [("cargo", "build"), ("otool", "-L")])
+                self.assertEqual(list(out.iterdir()), [])
+
     def test_macos_signed_payload_round_trip_and_archive_checksum_binding(self):
         target = "aarch64-apple-darwin"
         version = "0.9.0"

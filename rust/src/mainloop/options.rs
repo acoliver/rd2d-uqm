@@ -215,14 +215,14 @@ pub fn build_command() -> Command {
                 .short('o')
                 .long("opengl")
                 .action(ArgAction::SetTrue)
-                .help("Use OpenGL renderer"),
+                .help("Legacy flag; desktop rendering always uses Real Disunity"),
         )
         .arg(
             Arg::new("nogl")
                 .short('x')
                 .long("nogl")
                 .action(ArgAction::SetTrue)
-                .help("Use pure SDL2 renderer (default)"),
+                .help("Legacy flag; desktop rendering always uses Real Disunity"),
         )
         .arg(
             Arg::new("scale")
@@ -368,7 +368,7 @@ pub fn build_command() -> Command {
             Arg::new("sound")
                 .long("sound")
                 .value_name("DRIVER")
-                .help("openal, mixsdl, or none"),
+                .help("Device audio (mixsdl) or silence (none, nosound)"),
         )
         .arg(
             Arg::new("stereosfx")
@@ -388,7 +388,12 @@ pub fn build_command() -> Command {
                 .action(ArgAction::SetTrue)
                 .help("Start in safe mode"),
         )
-        .arg(Arg::new("renderer").long("renderer").value_name("NAME"))
+        .arg(
+            Arg::new("renderer")
+                .long("renderer")
+                .value_name("NAME")
+                .help("Legacy option; desktop rendering always uses Real Disunity"),
+        )
         .arg(
             Arg::new("replay")
                 .long("replay")
@@ -880,6 +885,27 @@ mod tests {
     fn test_help() {
         let opts = parse(&["uqm", "-h"]);
         assert_eq!(opts.run_mode, RunMode::Usage);
+    }
+
+    #[test]
+    fn help_describes_desktop_rendering_and_sound() {
+        let help = build_command()
+            .render_long_help()
+            .to_string()
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ");
+        for option in [
+            "--opengl Legacy flag",
+            "--nogl Legacy flag",
+            "--renderer <NAME> Legacy option",
+        ] {
+            assert!(help.contains(&format!(
+                "{option}; desktop rendering always uses Real Disunity"
+            )));
+        }
+        assert!(help.contains("--sound <DRIVER> Device audio (mixsdl) or silence (none, nosound)"));
+        assert!(!help.contains("openal"));
     }
 
     #[test]
