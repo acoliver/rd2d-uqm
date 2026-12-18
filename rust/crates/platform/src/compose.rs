@@ -6,6 +6,7 @@
 //! before any output scaling.
 
 use uqm_engine::graphics::canvas::Canvas;
+use uqm_engine::graphics::dcq::Screen;
 use uqm_engine::graphics::geometry::Rect;
 use uqm_engine::graphics::state::{SCREEN_HEIGHT, SCREEN_WIDTH};
 use uqm_engine::host::{Layer, PresentFrame};
@@ -96,6 +97,13 @@ fn composite_screen(
         return;
     }
     let opaque = layer_alpha == 255 && !has_alpha;
+    // Recorded transitions use an eight-bit fixed-point weight (alpha/256).
+    // Fades and other screen layers use normalized alpha instead.
+    let denominator = if screen == Screen::Transition as i32 {
+        256
+    } else {
+        255
+    };
     for y in clip_y0..clip_y1 {
         // SDL composites at absolute canvas coordinates; the source rect
         // equals the destination rect. A clipped patch at (5,7) reads from
@@ -119,6 +127,7 @@ fn composite_screen(
                     if has_alpha { *word as u8 } else { 0xff },
                 ],
                 layer_alpha,
+                denominator,
             );
         }
     }
@@ -136,13 +145,14 @@ fn blend_color(pixels: &mut [u8], rgba: [u8; 4]) {
             destination,
             [rgba[0], rgba[1], rgba[2], 255],
             u16::from(rgba[3]),
+            255,
         );
     }
 }
 
 /// Straight-alpha source-over of `source` (already scaled to `alpha`'s
 /// contribution) onto one destination pixel.
-fn blend_pixel(destination: &mut [u8], source: [u8; 4], alpha: u16) {
+fn blend_pixel(destination: &mut [u8], source: [u8; 4], alpha: u16, denominator: u16) {
     let source_alpha = u16::from(source[3]) * alpha / 255;
     if source_alpha == 0 {
         return;
@@ -151,11 +161,11 @@ fn blend_pixel(destination: &mut [u8], source: [u8; 4], alpha: u16) {
         destination.copy_from_slice(&source);
         return;
     }
-    let inverse = 255 - source_alpha;
+    let inverse = denominator - source_alpha;
     for (destination, source_channel) in destination.iter_mut().zip(source) {
         *destination = ((u16::from(source_channel) * source_alpha
             + u16::from(*destination) * inverse)
-            / 255) as u8;
+            / denominator) as u8;
     }
 }
 
@@ -168,6 +178,21 @@ mod tests {
         let mut canvas = Canvas::new(format, width, height);
         canvas.words_mut().copy_from_slice(words);
         canvas
+    }
+
+    #[test]
+    fn transition_weights_are_fixed_point_except_at_opaque_endpoint() {
+        let source = canvas(CanvasFormat::Rgbx, 1, 1, &[0x00ffff00]);
+        let mut pixel = [255, 0, 0, 255];
+        let transition = Screen::Transition as i32;
+        composite_screen(&mut pixel, transition, &source, 0, None);
+        assert_eq!(pixel, [255, 0, 0, 255]);
+        composite_screen(&mut pixel, transition, &source, 128, None);
+        assert_eq!(pixel, [127, 127, 127, 255]);
+        composite_screen(&mut pixel, transition, &source, 255, None);
+        assert_eq!(pixel, [0, 255, 255, 255]);
+        blend_color(&mut pixel, [255, 0, 0, 128]);
+        assert_eq!(pixel, [128, 127, 127, 255]);
     }
 
     #[test]
