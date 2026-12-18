@@ -92,6 +92,8 @@ def copy_payload(binary, content, docs, source):
     shutil.copy2(ROOT / "sc2/COPYING", docs / "COPYING")
     shutil.copy2(ROOT / "sc2/src/libs/uio/COPYING", docs / "COPYING-UIO")
     shutil.copy2(ROOT / "vendor/real-disunity-57e96002/LICENSE", docs / "Real-Disunity-LICENSE.txt")
+    shutil.copy2(ROOT / "vendor/real-disunity-57e96002/crates/render-post/LICENSE-MIT-XBR.txt",
+                 docs / "xBR-LICENSE.txt")
 
 
 def digest_file(path):

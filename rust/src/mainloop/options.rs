@@ -229,7 +229,9 @@ pub fn build_command() -> Command {
                 .short('c')
                 .long("scale")
                 .value_name("MODE")
-                .help("Scaler: hq, xbrz3, xbrz4, or none (default xbrz3)"),
+                .help(
+                    "Scaler: hq (xBR 2x), xbrz3 (xBR 3x), xbrz4 (xBR 4x), or none (default xbrz3)",
+                ),
         )
         .arg(
             Arg::new("meleezoom")

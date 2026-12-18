@@ -83,9 +83,9 @@ usually hardware-accelerated.
 
 #(CAT_2_OPTS)
 None
-HQ
-xBRZ 3x
-xBRZ 4x
+xBR 2x
+xBR 3x
+xBR 4x
 
 #(CAT_2_OPT_0_DESC)
 No scaling.
@@ -93,16 +93,16 @@ Simulates the original 320x240 display.
 Fastest, though least attractive, option.
 
 #(CAT_2_OPT_1_DESC)
-HQ2x scaling.
-High quality 2x interpolation.
+xBR pixel-art scaling.
+2x magnification with smoothed edges.
 
 #(CAT_2_OPT_2_DESC)
-High quality xBRZ scaling.
-3x magnification for crisp pixel art.
+xBR pixel-art scaling.
+3x magnification with smoothed edges.
 
 #(CAT_2_OPT_3_DESC)
-High quality xBRZ scaling.
-4x magnification for crisp pixel art.
+xBR pixel-art scaling.
+4x magnification with smoothed edges.
 
 #(CAT_3_OPTS)
 Disabled

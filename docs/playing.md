@@ -43,7 +43,7 @@ The following options are listed by the current executable's help:
 | --- | --- |
 | `--res=WIDTHxHEIGHT` | Window/display dimensions; compiled default 1280x960 |
 | `--fullscreen`, `--windowed` | Fullscreen or windowed mode; windowed is the default |
-| `--scale=hq`, `--scale=xbrz3`, `--scale=xbrz4`, `--scale=none` | Scaling mode; default xbrz3 |
+| `--scale=hq`, `--scale=xbrz3`, `--scale=xbrz4`, `--scale=none` | Pixel-art scaling with xBR at 2x, 3x or 4x, or none; default xbrz3 (3x) |
 | `--meleezoom=step`, `--meleezoom=smooth` | Combat zoom style; default smooth (3DO) |
 | `--musicvol=0` through `--musicvol=100` | Music volume |
 | `--sfxvol=0` through `--sfxvol=100` | Sound-effects volume |

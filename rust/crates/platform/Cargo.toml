@@ -20,7 +20,6 @@ wgpu = "=30.0.1"
 libc = "0.2"
 rodio = { version = "0.19", default-features = false, features = ["wav", "vorbis"] }
 cpal = "0.15"
-xbrz-rs = "0.1.0"
 # Real Disunity presentation on the winit-owned window: the local 57e96002
 # snapshot under vendor/real-disunity-57e96002 with the
 # real-disunity-render-post-57e96002-fmt.patch applied locally

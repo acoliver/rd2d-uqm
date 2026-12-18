@@ -26,7 +26,6 @@ pub mod presented_frame;
 pub mod renderer;
 pub mod restore_frame;
 pub mod screen;
-pub mod software_scalers;
 pub mod state;
 pub mod surface;
 

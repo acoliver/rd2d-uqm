@@ -91,6 +91,7 @@ class PackagingTests(unittest.TestCase):
                 "sc2/COPYING": b"synthetic project license\n",
                 "sc2/src/libs/uio/COPYING": b"synthetic UIO license\n",
                 "vendor/real-disunity-57e96002/LICENSE": b"synthetic Real Disunity license\n",
+                "vendor/real-disunity-57e96002/crates/render-post/LICENSE-MIT-XBR.txt": b"synthetic xBR license\n",
             }
             for relative, data in fixtures.items():
                 path = root / relative
@@ -113,6 +114,7 @@ class PackagingTests(unittest.TestCase):
                     ("COPYING", "sc2/COPYING"),
                     ("COPYING-UIO", "sc2/src/libs/uio/COPYING"),
                     ("Real-Disunity-LICENSE.txt", "vendor/real-disunity-57e96002/LICENSE"),
+                    ("xBR-LICENSE.txt", "vendor/real-disunity-57e96002/crates/render-post/LICENSE-MIT-XBR.txt"),
                 ]:
                     self.assertEqual((contents / "Resources/licenses" / name).read_bytes(), fixtures[original])
                 with (contents / "Info.plist").open("rb") as stream:
