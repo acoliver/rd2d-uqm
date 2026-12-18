@@ -16,6 +16,12 @@ fn install_content(root: &Path) -> Result<(), Box<dyn Error>> {
     Ok(())
 }
 
+fn scratch_with_content(prefix: &str) -> Result<tempfile::TempDir, Box<dyn Error>> {
+    let root = tempfile::Builder::new().prefix(prefix).tempdir()?;
+    install_content(root.path())?;
+    Ok(root)
+}
+
 fn run_replay(
     root: &Path,
     scenario: &str,
@@ -106,12 +112,7 @@ trace tail: {:?}",
 
 #[test]
 fn super_melee_replays_complete_with_equal_nonempty_summaries() -> Result<(), Box<dyn Error>> {
-    let temporary = Path::new(env!("CARGO_MANIFEST_DIR")).join("../tmp");
-    std::fs::create_dir_all(&temporary)?;
-    let root = tempfile::Builder::new()
-        .prefix("replay-smoke-")
-        .tempdir_in(temporary)?;
-    install_content(root.path())?;
+    let root = scratch_with_content("replay-smoke-")?;
     let first = run_replay(root.path(), "super-melee-v1", "first", false)?;
     let second = run_replay(root.path(), "super-melee-v1", "second", false)?;
     for summary in [&first, &second] {
@@ -134,12 +135,7 @@ fn super_melee_replays_complete_with_equal_nonempty_summaries() -> Result<(), Bo
 
 #[test]
 fn solar_system_save_load_restores_sol_after_a_hyperspace_exit() -> Result<(), Box<dyn Error>> {
-    let temporary = Path::new(env!("CARGO_MANIFEST_DIR")).join("../tmp");
-    std::fs::create_dir_all(&temporary)?;
-    let root = tempfile::Builder::new()
-        .prefix("replay-solar-save-")
-        .tempdir_in(temporary)?;
-    install_content(root.path())?;
+    let root = scratch_with_content("replay-solar-save-")?;
     let script =
         Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/native/sol-save-load-v1.json");
     let summary = run_script(root.path(), &script, "roundtrip", false)?;
@@ -157,12 +153,7 @@ fn solar_system_save_load_restores_sol_after_a_hyperspace_exit() -> Result<(), B
 #[test]
 #[serial_test::serial]
 fn starbase_visits_run_the_owned_outfit_and_shipyard_sessions() -> Result<(), Box<dyn Error>> {
-    let temporary = Path::new(env!("CARGO_MANIFEST_DIR")).join("../tmp");
-    std::fs::create_dir_all(&temporary)?;
-    let root = tempfile::Builder::new()
-        .prefix("replay-starbase-ui-")
-        .tempdir_in(temporary)?;
-    install_content(root.path())?;
+    let root = scratch_with_content("replay-starbase-ui-")?;
     let summary = run_replay(root.path(), "starbase-visit-v1", "visit", false)?;
     assert_eq!(summary["completed"], true, "{summary}");
     assert_eq!(summary["final_activity"], 4, "{summary}");
@@ -174,12 +165,7 @@ fn starbase_visits_run_the_owned_outfit_and_shipyard_sessions() -> Result<(), Bo
 #[test]
 fn campaign_failure_replays_complete_twice_with_identical_summaries() -> Result<(), Box<dyn Error>>
 {
-    let temporary = Path::new(env!("CARGO_MANIFEST_DIR")).join("../tmp");
-    std::fs::create_dir_all(&temporary)?;
-    let root = tempfile::Builder::new()
-        .prefix("replay-campaign-")
-        .tempdir_in(temporary)?;
-    install_content(root.path())?;
+    let root = scratch_with_content("replay-campaign-")?;
     for scenario in ["lost-battle-v1", "lander-destroyed-v1"] {
         let first = run_replay(root.path(), scenario, &format!("{scenario}-first"), false)?;
         let second = run_replay(root.path(), scenario, &format!("{scenario}-second"), false)?;
@@ -193,12 +179,7 @@ fn campaign_failure_replays_complete_twice_with_identical_summaries() -> Result<
 #[test]
 #[cfg(feature = "debug-process")]
 fn quasispace_roundtrip_restores_the_saved_hyperspace_position() -> Result<(), Box<dyn Error>> {
-    let temporary = Path::new(env!("CARGO_MANIFEST_DIR")).join("../tmp");
-    std::fs::create_dir_all(&temporary)?;
-    let root = tempfile::Builder::new()
-        .prefix("replay-portal-")
-        .tempdir_in(temporary)?;
-    install_content(root.path())?;
+    let root = scratch_with_content("replay-portal-")?;
     let summary = run_replay(
         root.path(),
         "campaign-s08f-portal-roundtrip",
@@ -213,12 +194,7 @@ fn quasispace_roundtrip_restores_the_saved_hyperspace_position() -> Result<(), B
 #[test]
 #[cfg(feature = "debug-process")]
 fn bounded_parity_scenarios_exercise_the_production_observer() -> Result<(), Box<dyn Error>> {
-    let temporary = Path::new(env!("CARGO_MANIFEST_DIR")).join("../tmp");
-    std::fs::create_dir_all(&temporary)?;
-    let root = tempfile::Builder::new()
-        .prefix("parity-runtime-")
-        .tempdir_in(temporary)?;
-    install_content(root.path())?;
+    let root = scratch_with_content("parity-runtime-")?;
     for name in [
         "androsynth-blazer",
         "pkunk-rebirth",

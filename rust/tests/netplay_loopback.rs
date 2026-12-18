@@ -148,20 +148,36 @@ impl Bridge {
             }
         }
     }
-    fn poll(&mut self) -> Result<()> {
+    fn describe(&self) -> String {
+        format!(
+            "forwarded {} bytes, {} pending output bytes, {} inputs, {} checksums (last {:?})",
+            self.forwarded,
+            self.output.len(),
+            self.inputs,
+            self.checksums.len(),
+            self.checksums.last()
+        )
+    }
+    /// Moves available bytes in both directions. Returns whether any data moved.
+    fn poll(&mut self) -> Result<bool> {
+        let mut moved = false;
         let mut bytes = [0; 8192];
         match self.socket.read(&mut bytes) {
             Ok(count) if count != 0 => {
                 assert_eq!(self.net.send(self.connection, &bytes[..count])?, count);
                 self.forwarded += count;
                 self.observe(&bytes[..count]);
+                moved = true;
             }
             Ok(_) => {}
             Err(error) if error.kind() == io::ErrorKind::WouldBlock => {}
             Err(error) => return Err(error.into()),
         }
         match self.net.recv(self.connection, &mut bytes) {
-            Ok(count) => self.output.extend_from_slice(&bytes[..count]),
+            Ok(count) => {
+                self.output.extend_from_slice(&bytes[..count]);
+                moved |= count != 0;
+            }
             Err(error) if error.kind() == io::ErrorKind::WouldBlock => {}
             Err(error) => return Err(error.into()),
         }
@@ -169,12 +185,13 @@ impl Bridge {
             match self.socket.write(&self.output) {
                 Ok(count) => {
                     self.output.drain(..count);
+                    moved |= count != 0;
                 }
                 Err(error) if error.kind() == io::ErrorKind::WouldBlock => {}
                 Err(error) => return Err(error.into()),
             }
         }
-        Ok(())
+        Ok(moved)
     }
 }
 fn join_peers(
@@ -267,8 +284,19 @@ fn run_peers(manifest: &Path, root_path: &Path) -> Result<()> {
         Bridge::new(a_socket, a_net, server)?,
         Bridge::new(b_socket, b_net, client)?,
     ];
+    let mut idle_polls = 0u32;
     loop {
-        let error = bridges.iter_mut().find_map(|bridge| bridge.poll().err());
+        let mut moved = false;
+        let mut error = None;
+        for bridge in bridges.iter_mut() {
+            match bridge.poll() {
+                Ok(bridge_moved) => moved |= bridge_moved,
+                Err(poll_error) => {
+                    error = Some(poll_error);
+                    break;
+                }
+            }
+        }
         if let Some(error) = error {
             drop(bridges);
             while Instant::now() < deadline {
@@ -294,10 +322,23 @@ fn run_peers(manifest: &Path, root_path: &Path) -> Result<()> {
         }
         assert!(
             Instant::now() < deadline,
-            "battle replay exceeded scenario budget; artifacts {}",
-            root_path.display()
+            "battle replay exceeded scenario budget; artifacts {}; peer 0 exit {:?}, bridge {}; peer 1 exit {:?}, bridge {}",
+            root_path.display(),
+            statuses[0],
+            bridges[0].describe(),
+            statuses[1],
+            bridges[1].describe()
         );
-        std::thread::yield_now();
+        if moved {
+            idle_polls = 0;
+            std::thread::yield_now();
+        } else {
+            // Both bridges are idle: wait for the peers instead of spinning,
+            // growing the pause from 100us to 5ms while nothing moves.
+            idle_polls = idle_polls.saturating_add(1);
+            let micros = (100u64 << idle_polls.min(6)).min(5_000);
+            std::thread::sleep(Duration::from_micros(micros));
+        }
     }
     let expected = battle_checksums(
         include_str!("golden/parity/melee-input/parity.trace"),

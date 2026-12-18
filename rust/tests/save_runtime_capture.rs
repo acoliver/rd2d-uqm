@@ -1,10 +1,12 @@
 //! V3b: capture each save through a fresh release game, never through a codec substitute.
 //! UQM_SAVE_CAPTURE_BIN selects a release executable; UQM_SAVE_CAPTURE_OUT records candidates.
+//! UQM_SAVE_CAPTURE_WORKERS caps concurrent games independently of libtest's thread count.
 #![forbid(unsafe_code)]
 
 use anyhow::{bail, ensure, Context, Result};
 use serde_json::{json, Value};
 use std::fs;
+use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
@@ -372,8 +374,37 @@ fn check_capture(
     Ok(())
 }
 
+fn capture_workers(
+    limit: Option<&std::ffi::OsStr>,
+    available: NonZeroUsize,
+) -> Result<NonZeroUsize> {
+    let Some(value) = limit else {
+        return Ok(available);
+    };
+    let requested = value
+        .to_str()
+        .context("UQM_SAVE_CAPTURE_WORKERS must be UTF-8")?
+        .parse::<NonZeroUsize>()
+        .context("UQM_SAVE_CAPTURE_WORKERS must be a positive integer")?;
+    Ok(requested.min(available))
+}
+
+#[test]
+fn capture_worker_limit_only_reduces_concurrency() -> Result<()> {
+    let available = NonZeroUsize::new(4).context("test worker count")?;
+    assert_eq!(capture_workers(None, available)?, available);
+    assert_eq!(capture_workers(Some("1".as_ref()), available)?.get(), 1);
+    assert_eq!(capture_workers(Some("8".as_ref()), available)?, available);
+    for invalid in ["", "0", "-1", "many"] {
+        assert!(capture_workers(Some(invalid.as_ref()), available).is_err());
+    }
+    Ok(())
+}
+
 #[test]
 fn all_saves_match_runtime_captures() -> Result<()> {
+    let limit = std::env::var_os("UQM_SAVE_CAPTURE_WORKERS");
+    let workers = capture_workers(limit.as_deref(), parallel::workers())?;
     let mut inputs = sources()?;
     let filter = std::env::var_os("UQM_SAVE_CAPTURE_FILTER");
     if let Some(filter) = &filter {
@@ -423,7 +454,7 @@ fn all_saves_match_runtime_captures() -> Result<()> {
         .tempdir_in(temporary)?;
     let binary = release_binary(temporary.path())?;
     let content = install_content(temporary.path())?;
-    let results = parallel::map(&inputs, parallel::workers(), |source| {
+    let results = parallel::map(&inputs, workers, |source| {
         let started = Instant::now();
         let result = check_capture(
             &binary,

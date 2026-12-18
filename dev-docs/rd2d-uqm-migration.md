@@ -42,6 +42,20 @@ Keep the opaque engine token separate from the PID-bound OS window identity and 
 
 **Exit criteria:** Match exact RGB at the drawable size and reject stale, foreign, forged, miscropped and skipped-frame evidence. Check identity, geometry and trace order, then write the native PNG and receipt durably before acknowledging the checkpoint. Require clean teardown. Verify archive replay and the display-free replay, save, and loopback suites without SDL dummy drivers. GPU readback alone does not qualify as OS evidence.
 
+#### Reproduce the headless checks
+
+Run these commands separately from `rust/` with stock content installed and no other game running. Leave `UQM_SAVE_CAPTURE_FILTER`, `UQM_SAVE_CAPTURE_OUT`, `UQM_SAVE_CAPTURE_BIN` and `UQM_SAVE_CAPTURE_CONTENT` unset for the full 74-save comparison.
+
+```sh
+cargo test --locked -p uqm --features debug-process --test netplay_loopback -- --test-threads=1
+UQM_SAVE_CAPTURE_WORKERS=2 cargo test --locked -p uqm --features debug-process --test save_runtime_capture -- --test-threads=1
+cargo test --locked -p uqm --features debug-process --test replay_smoke -- --test-threads=1
+```
+
+The [save harness](../rust/tests/save_runtime_capture.rs) starts its own game workers. `--test-threads=1` serializes test cases; `UQM_SAVE_CAPTURE_WORKERS` caps the games within a case. The [replay harness](../rust/tests/replay_smoke.rs) extracts content into a private system temporary directory before starting each case. Its 420-second watchdog starts after each child launches. The scenario has a separate wall limit. Replay `elapsed_ms` measures virtual game time, so use host timestamps for startup and pacing.
+
+The bounded replay smoke test checks completion and the presence of observer records. For parity, retain `parity.trace` and `parity.fields` before temporary directory cleanup and compare both files against the [matching reference](../rust/tests/golden/parity/). Check the order of input (`I`), state (`S`) and presentation (`P`) records. Report truncated records and missing tails separately from mismatches. A matching prefix cannot establish a complete run.
+
 #### Integrated macOS acceptance
 
 Use a checksummed build that launches RD by default, stock assets and isolated config. Add `debug-process` only for evidence. Record the backend, submit and capture generation, PID and OS window identity, ordered semantic trace, original OS PNGs and teardown. Review the images. Use the following fixtures, with separate OS-generated input checks for chunk 2:

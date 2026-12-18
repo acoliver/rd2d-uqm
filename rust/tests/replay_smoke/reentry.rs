@@ -1,14 +1,9 @@
-use super::{install_content, run_script};
+use super::{run_script, scratch_with_content};
 use std::{error::Error, path::Path};
 
 #[test]
 fn load_picker_cancel_reenters_the_production_restart_menu() -> Result<(), Box<dyn Error>> {
-    let temporary = Path::new(env!("CARGO_MANIFEST_DIR")).join("../tmp");
-    std::fs::create_dir_all(&temporary)?;
-    let root = tempfile::Builder::new()
-        .prefix("replay-reentry-")
-        .tempdir_in(temporary)?;
-    install_content(root.path())?;
+    let root = scratch_with_content("replay-reentry-")?;
     let script = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("tests/fixtures/restart-load-cancel-prep-v1.json");
     let summary = run_script(root.path(), &script, "cancel", false)?;
@@ -77,12 +72,7 @@ fn load_picker_cancel_reenters_the_production_restart_menu() -> Result<(), Box<d
 #[test]
 fn load_cancel_then_new_stops_in_the_admitted_solar_frame_and_retires_both_campaigns(
 ) -> Result<(), Box<dyn Error>> {
-    let temporary = Path::new(env!("CARGO_MANIFEST_DIR")).join("../tmp");
-    std::fs::create_dir_all(&temporary)?;
-    let root = tempfile::Builder::new()
-        .prefix("replay-two-campaigns-")
-        .tempdir_in(temporary)?;
-    install_content(root.path())?;
+    let root = scratch_with_content("replay-two-campaigns-")?;
     let script =
         Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/restart-two-campaigns-v1.json");
     let summary = run_script(root.path(), &script, "two-campaigns", false)?;
