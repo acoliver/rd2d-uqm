@@ -56,7 +56,7 @@ impl InputRuntime for Driver {
         // slow update can expire it and add waits. Pressing on every second
         // update after the first two dismisses each wait within two updates
         // however many there are.
-        let pressed = index >= 2 && index % 2 == 0;
+        let pressed = index >= 2 && index.is_multiple_of(2);
         self.updates.set(index + 1);
         assert_eq!(self.context.batch_depth(), 0, "report waited under a batch");
         self.context.flush();
