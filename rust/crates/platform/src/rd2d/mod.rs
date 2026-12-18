@@ -536,27 +536,30 @@ impl RdDisplay {
         }
         mark(PresentStage::Configure);
 
-        // If GPU compose is enabled, stage it; else retain CPU compose. A
-        // tail-first present skips both: the sprite path composes on the GPU
-        // and never touches the CPU frame pixels.
-        if tail.is_some() {
-            mark(PresentStage::Compose);
-            mark(PresentStage::Upload);
-        } else if let Some(compositor) = &mut self.gpu.gpu_compose {
-            compositor.stage(&self.gpu.queue, frame)?;
-            mark(PresentStage::Compose);
-            mark(PresentStage::Upload);
-        } else {
-            let composed = compose_layers(frame, &mut self.composed);
-            mark(PresentStage::Compose);
-            self.gpu.upload(composed)?;
-            mark(PresentStage::Upload);
-        }
-
+        // Acquire before staging any frame data. Queue writes are released
+        // only by a later submit, so staging a frame that is then skipped
+        // (no drawable) queues one frame-sized staging buffer per present
+        // until the window accepts frames again.
         let acquired = self.acquire_outcome(self.window_size())?;
         mark(PresentStage::Acquire);
         match acquired {
             AcquiredFrame::Frame(drawable) => {
+                // If GPU compose is enabled, stage it; else retain CPU
+                // compose. A tail-first present skips both: the sprite path
+                // composes on the GPU and never touches the CPU frame pixels.
+                if tail.is_some() {
+                    mark(PresentStage::Compose);
+                    mark(PresentStage::Upload);
+                } else if let Some(compositor) = &mut self.gpu.gpu_compose {
+                    compositor.stage(&self.gpu.queue, frame)?;
+                    mark(PresentStage::Compose);
+                    mark(PresentStage::Upload);
+                } else {
+                    let composed = compose_layers(frame, &mut self.composed);
+                    mark(PresentStage::Compose);
+                    self.gpu.upload(composed)?;
+                    mark(PresentStage::Upload);
+                }
                 let draw_tail = match tail {
                     Some(batch) => {
                         let sprites = self
