@@ -60,6 +60,8 @@ pub use bloom_builder::BloomPyramid;
 mod bloom_policy;
 mod byte_compose;
 mod byte_sprites;
+mod xbr;
+pub use xbr::{XBR_FACTORS, XBR_UNIFORM_BYTES, XbrFrame, XbrUpscale, xbr_scale};
 mod chain;
 pub use chain::{
     PostChainDestinationAudit, PostChainDestinationClose, PostChainDestinationError,
