@@ -3704,6 +3704,27 @@ mod tests {
         );
     }
 
+    /// A fixture root laid out as a suite `scenarios/NNNN` directory, which is
+    /// the only layout the shared-inputs check accepts. The guard keeps the
+    /// temporary parent alive for the whole test.
+    struct ScenarioRoot {
+        guard: tempfile::TempDir,
+        path: std::path::PathBuf,
+    }
+
+    impl ScenarioRoot {
+        fn new() -> std::io::Result<Self> {
+            let guard = tempfile::tempdir()?;
+            let path = guard.path().join("scenarios").join("0001");
+            fs::create_dir_all(&path)?;
+            Ok(Self { guard, path })
+        }
+
+        fn path(&self) -> &std::path::Path {
+            &self.path
+        }
+    }
+
     fn process() -> NativeProcessIdentity {
         NativeProcessIdentity {
             pid: 42,
@@ -3975,11 +3996,8 @@ mod tests {
         assert!(validate_native_acceptance_bundle(root.path(), &manifest).is_err());
     }
 
-    fn playable_acceptance_fixture() -> (
-        tempfile::TempDir,
-        NativeWindowReceipt,
-        NativeAcceptanceManifest,
-    ) {
+    fn playable_acceptance_fixture() -> (ScenarioRoot, NativeWindowReceipt, NativeAcceptanceManifest)
+    {
         let mut proof = NativeWindowProof::new(process(), bounds(), policy());
         advance(&mut proof, 120);
         proof
@@ -4008,7 +4026,7 @@ mod tests {
         assert!(receipt.passed);
         assert!(validate_native_window_receipt(&receipt).is_ok());
 
-        let root = tempfile::tempdir().unwrap();
+        let root = ScenarioRoot::new().unwrap();
         for screenshot in &mut receipt.screenshots {
             let pixel = match screenshot.stage {
                 NativeScreenshotStage::Stable => image::Rgb([0, 0, 0]),
