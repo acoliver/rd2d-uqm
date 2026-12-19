@@ -1,5 +1,6 @@
 //! Offline contract cover for the Metal S03a Beta Centauri transit-only
-//! diagnostic (`tmp/rd2d/m3-s03a-beta-centauri-transit-01`).
+//! diagnostic. The route and the pinned save are committed in
+//! `tests/fixtures/m3-s03a`.
 //!
 //! The diagnostic route is a derivation of the accepted fresh S02 route: the
 //! same normal Load, the same entry predicates and seed, the same 3449 raw
@@ -18,24 +19,19 @@ use std::path::PathBuf;
 use uqm_rust::automation::script::{parse_script, validate_script, Action};
 use uqm_rust::automation::star_flight::StarTarget;
 
-/// Repository root, derived from the manifest directory (`rust/`).
-fn repo_root() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .parent()
-        .unwrap_or_else(|| panic!("{} has no parent", env!("CARGO_MANIFEST_DIR")))
-        .to_path_buf()
-}
-
-fn scratch_dir() -> PathBuf {
-    repo_root().join("tmp/rd2d/m3-s03a-beta-centauri-transit-01")
+/// The two inputs are committed fixtures next to this test. They used to be
+/// read from `tmp/rd2d`, which no fresh checkout has, so the target failed in
+/// every clone but the one that produced them.
+fn fixture_dir() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/m3-s03a")
 }
 
 fn route_path() -> PathBuf {
-    scratch_dir().join("campaign-s03a-beta-centauri-transit.json")
+    fixture_dir().join("campaign-s03a-beta-centauri-transit.json")
 }
 
 fn s02_save_path() -> PathBuf {
-    repo_root().join("tmp/rd2d/proof/run-20261206-192215-Clnxgq/config/save/uqmsave.01")
+    fixture_dir().join("uqmsave.01")
 }
 
 fn route_text() -> String {
