@@ -8,7 +8,11 @@
 # time out (4 of 8 at load 30-50, 64 minutes for the target) and would fail
 # or outlast the gate. GitHub CI still runs them on each publish of main.
 set -euo pipefail
-export PATH=$HOME/.cargo/bin:/opt/homebrew/bin:/usr/bin:/bin
+# The hub runner gives each gate step a scratch HOME with no toolchain in it,
+# so the account's real home has to replace it before PATH is built.
+real_home=$(eval echo "~$(id -un)")
+export HOME=$real_home RUSTUP_HOME=$real_home/.rustup CARGO_HOME=$real_home/.cargo
+export PATH=$CARGO_HOME/bin:/opt/homebrew/bin:/usr/bin:/bin
 cd "$(dirname "$0")/../rust"
 FEATURES=audio_heart,debug-process,native
 step() { printf '== %s %s\n' "$(date -u +%H:%M:%SZ)" "$*"; "$@"; }
