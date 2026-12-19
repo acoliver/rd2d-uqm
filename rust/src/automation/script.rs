@@ -980,6 +980,11 @@ pub struct RootDocument {
     /// before launch. Absent for a script that starts from a fresh profile.
     #[serde(default)]
     pub start_save: Option<StartSave>,
+    /// A committed team file the harness places in the run's teams directory
+    /// before launch, so the melee fleet browser can select it. Absent for a
+    /// script that starts without one.
+    #[serde(default)]
+    pub start_team: Option<StartTeam>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub native_obligation: Option<NativeObligation>,
 }
@@ -1039,6 +1044,50 @@ impl StartSave {
     }
 }
 
+/// A committed team file a scenario starts with.
+///
+/// `path` is relative to the directory holding the script and must name a
+/// `.mle` file under `teams/`. The harness installs the file unchanged in the
+/// run's teams directory, where the melee fleet browser reads it.
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct StartTeam {
+    pub path: String,
+}
+
+impl StartTeam {
+    /// The file name the game reads the team from.
+    #[must_use]
+    pub fn file_name(&self) -> String {
+        self.path
+            .rsplit_once('/')
+            .map_or(self.path.as_str(), |(_, name)| name)
+            .to_string()
+    }
+
+    fn validate(&self, script_path: &str) -> Result<(), AutomationError> {
+        let invalid = |reason: &str| AutomationError::InvalidValue {
+            path: script_path.to_string(),
+            field: "start_team",
+            reason: reason.to_string(),
+        };
+        let relative = self
+            .path
+            .strip_prefix("teams/")
+            .ok_or_else(|| invalid("path must be under teams/ next to the script"))?;
+        if !std::path::Path::new(relative)
+            .extension()
+            .is_some_and(|extension| extension == "mle")
+            || relative.contains('/')
+            || relative.contains('\\')
+            || relative.starts_with('.')
+        {
+            return Err(invalid("path must name one teams/<name>.mle file"));
+        }
+        Ok(())
+    }
+}
+
 // ===========================================================================
 //  Validated, closed contract (post-validation)
 // ===========================================================================
@@ -1061,6 +1110,7 @@ pub struct ValidatedScript {
     pub(crate) seed: u32,
     pub(crate) fixture: String,
     pub(crate) start_save: Option<StartSave>,
+    pub(crate) start_team: Option<StartTeam>,
     pub(crate) native_obligation: Option<NativeObligation>,
 }
 
@@ -1069,6 +1119,12 @@ impl ValidatedScript {
     #[must_use]
     pub fn start_save(&self) -> Option<&StartSave> {
         self.start_save.as_ref()
+    }
+
+    /// The committed team file this scenario starts with, if it declares one.
+    #[must_use]
+    pub fn start_team(&self) -> Option<&StartTeam> {
+        self.start_team.as_ref()
     }
 
     /// The u32 initialization argument supplied to each automation-owned RNG.
@@ -1629,6 +1685,9 @@ fn validate_document(doc: RootDocument, path: &str) -> Result<ValidatedScript, A
     if let Some(start_save) = &doc.start_save {
         start_save.validate(path)?;
     }
+    if let Some(start_team) = &doc.start_team {
+        start_team.validate(path)?;
+    }
     Ok(ValidatedScript {
         name: doc.name,
         start_scene: doc.start_scene,
@@ -1638,6 +1697,7 @@ fn validate_document(doc: RootDocument, path: &str) -> Result<ValidatedScript, A
         seed,
         fixture,
         start_save: doc.start_save,
+        start_team: doc.start_team,
         native_obligation: doc.native_obligation,
     })
 }
@@ -2344,6 +2404,56 @@ mod tests {
     fn accepts_known_start_scene() {
         let txt = r#"{"version":1,"name":"probe","start_scene":"sol_probe_encounter","budgets":{"max_input_ticks":2,"max_presentations":1,"max_wallclock_seconds":1},"steps":[{"action":"finish"}]}"#;
         assert!(parse_script(txt.as_bytes(), p()).is_ok());
+    }
+
+    fn start_team_document(path: &str) -> String {
+        format!(
+            r#"{{"version":1,"name":"x","start_team":{{"path":"{path}"}},"budgets":{{"max_input_ticks":2,"max_presentations":1,"max_wallclock_seconds":1}},"steps":[{{"action":"finish"}}]}}"#
+        )
+    }
+
+    #[test]
+    fn accepts_a_valid_start_team() {
+        let txt = start_team_document("teams/Balanced Team 2.mle");
+        let script = validate_script(parse_script(txt.as_bytes(), p()).unwrap(), p()).unwrap();
+        assert_eq!(
+            script.start_team().map(|team| team.path.as_str()),
+            Some("teams/Balanced Team 2.mle")
+        );
+        assert_eq!(
+            script.start_team().map(|team| team.file_name()),
+            Some("Balanced Team 2.mle".to_string())
+        );
+    }
+
+    #[test]
+    fn rejects_a_start_team_that_is_not_one_teams_mle_file() {
+        for path in [
+            "/tmp/Balanced.mle",
+            "../teams/Balanced.mle",
+            "teams/../teams/Balanced.mle",
+            "teams/Balanced.sav",
+            "saves/Balanced.mle",
+            "teams/.hidden.mle",
+            "teams/nested/Balanced.mle",
+        ] {
+            let txt = start_team_document(path);
+            let err = validate_script(parse_script(txt.as_bytes(), p()).unwrap(), p()).unwrap_err();
+            assert!(
+                matches!(err, AutomationError::InvalidValue { ref field, .. } if *field == "start_team"),
+                "{path}: {err}"
+            );
+        }
+    }
+
+    #[test]
+    fn rejects_unknown_fields_inside_start_team() {
+        let txt = start_team_document("teams/Balanced.mle").replace(
+            r#""start_team":{"path":"teams/Balanced.mle"}"#,
+            r#""start_team":{"path":"teams/Balanced.mle","slot":1}"#,
+        );
+        let err = parse_script(txt.as_bytes(), p()).unwrap_err();
+        assert!(matches!(err, AutomationError::UnknownField { .. }), "{err}");
     }
 
     #[test]
