@@ -17,11 +17,12 @@ step cargo +1.98.0 xtask clippy
 RUSTFLAGS=-Dwarnings step cargo +1.98.0 check --release --locked --bin uqm
 step cargo +1.98.0 test --locked --no-run
 # Skip replay_smoke by its exact test names, listed from the target itself so
-# a test added to it later is skipped too.
+# a test added to it later is skipped too. `native` belongs to uqm-xtask, so
+# the listing names only the uqm package's features.
 skips=()
 while IFS= read -r name; do
     skips+=(--skip "$name")
-done < <(cargo +1.98.0 test --locked --no-default-features --features "$FEATURES" \
+done < <(cargo +1.98.0 test --locked --no-default-features --features audio_heart,debug-process \
     -p uqm --test replay_smoke -- --list --format terse | sed -n 's/: test$//p')
 if [[ ${#skips[@]} -eq 0 ]]; then
     echo "replay_smoke listed no tests; refusing to guess what to skip" >&2
