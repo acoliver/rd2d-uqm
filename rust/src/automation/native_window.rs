@@ -3708,7 +3708,7 @@ mod tests {
     /// the only layout the shared-inputs check accepts. The guard keeps the
     /// temporary parent alive for the whole test.
     struct ScenarioRoot {
-        guard: tempfile::TempDir,
+        _guard: tempfile::TempDir,
         path: std::path::PathBuf,
     }
 
@@ -3717,7 +3717,10 @@ mod tests {
             let guard = tempfile::tempdir()?;
             let path = guard.path().join("scenarios").join("0001");
             fs::create_dir_all(&path)?;
-            Ok(Self { guard, path })
+            Ok(Self {
+                _guard: guard,
+                path,
+            })
         }
 
         fn path(&self) -> &std::path::Path {
