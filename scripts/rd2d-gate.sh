@@ -33,6 +33,9 @@ if [[ ${#skips[@]} -eq 0 ]]; then
     exit 1
 fi
 echo "skipping $((${#skips[@]} / 2)) replay_smoke tests"
+# One test thread: the setupmenu native tests each start a real graphics
+# session and take 7 s alone, so with the default thread count they pile up
+# under load and the step timeout kills them (gate run 279d9d0c2c45).
 step cargo +1.98.0 test --workspace --locked --no-default-features --features "$FEATURES" \
-    -- --exact "${skips[@]}"
+    -- --exact --test-threads=1 "${skips[@]}"
 echo "== $(date -u +%H:%M:%SZ) rd2d gate passed"
