@@ -13,6 +13,15 @@ set -euo pipefail
 real_home=$(eval echo "~$(id -un)")
 export HOME=$real_home RUSTUP_HOME=$real_home/.rustup CARGO_HOME=$real_home/.cargo
 export PATH=$CARGO_HOME/bin:/opt/homebrew/bin:/usr/bin:/bin
+# The runner extracts each commit into a fresh directory with no target
+# directory, so a gate that does not share one rebuilds everything and can
+# exceed the 3600 s step timeout. Only the runner sets HN_COMMIT; when it is
+# set, reuse the runner's persistent target directory. Locally this is unset
+# and the gate uses the checkout's own target directory.
+if [[ -n ${HN_COMMIT:-} ]]; then
+    export CARGO_TARGET_DIR=/Users/acoliver/rd2d-runner/target
+    export CARGO_HOME=/Users/acoliver/.cargo RUSTUP_HOME=/Users/acoliver/.rustup
+fi
 cd "$(dirname "$0")/../rust"
 FEATURES=audio_heart,debug-process,native
 step() { printf '== %s %s\n' "$(date -u +%H:%M:%SZ)" "$*"; "$@"; }
@@ -33,9 +42,6 @@ if [[ ${#skips[@]} -eq 0 ]]; then
     exit 1
 fi
 echo "skipping $((${#skips[@]} / 2)) replay_smoke tests"
-# One test thread: the setupmenu native tests each start a real graphics
-# session and take 7 s alone, so with the default thread count they pile up
-# under load and the step timeout kills them (gate run 279d9d0c2c45).
 step cargo +1.98.0 test --workspace --locked --no-default-features --features "$FEATURES" \
-    -- --exact --test-threads=1 "${skips[@]}"
+    -- --exact "${skips[@]}"
 echo "== $(date -u +%H:%M:%SZ) rd2d gate passed"
