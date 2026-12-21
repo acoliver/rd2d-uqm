@@ -185,14 +185,14 @@ pub fn check(root: &Path) -> Result<(), String> {
                 paths.push(root.join(name));
             }
         }
-        Ok(output) if std::env::var("HN_COMMIT").is_ok() => collect_files(root, &mut paths)?,
+        Ok(_) if std::env::var("HN_COMMIT").is_ok() => collect_files(root, &mut paths)?,
         Ok(output) => {
             return Err(format!(
                 "git ls-files failed: {}",
                 String::from_utf8_lossy(&output.stderr)
             ));
         }
-        Err(error) if std::env::var("HN_COMMIT").is_ok() => collect_files(root, &mut paths)?,
+        Err(_) if std::env::var("HN_COMMIT").is_ok() => collect_files(root, &mut paths)?,
         Err(error) => return Err(error),
     }
     let vendor = root.join("vendor");
