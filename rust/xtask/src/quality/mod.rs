@@ -571,13 +571,22 @@ fn native_files(root: &Path) -> Result<u64, String> {
                 }
             }
         }
-        _ => count_native_files(root, &mut count)?,
+        Ok(output) => {
+            return Err(format!(
+                "git ls-files failed: {}",
+                String::from_utf8_lossy(&output.stderr)
+            ));
+        }
+        Err(error) if std::env::var("HN_COMMIT").is_ok() => count_native_files(root, &mut count)?,
+        Err(error) => return Err(error),
     }
     Ok(count)
 }
 
 fn count_native_files(directory: &Path, count: &mut u64) -> Result<(), String> {
-    for entry in std::fs::read_dir(directory).map_err(|error| format!("{}: {error}", directory.display()))? {
+    for entry in
+        std::fs::read_dir(directory).map_err(|error| format!("{}: {error}", directory.display()))?
+    {
         let entry = entry.map_err(|error| error.to_string())?;
         let path = entry.path();
         let file_type = entry.file_type().map_err(|error| error.to_string())?;

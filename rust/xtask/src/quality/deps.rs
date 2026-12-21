@@ -185,7 +185,14 @@ pub fn check(root: &Path) -> Result<(), String> {
                 paths.push(root.join(name));
             }
         }
-        _ => collect_files(root, &mut paths)?,
+        Ok(output) => {
+            return Err(format!(
+                "git ls-files failed: {}",
+                String::from_utf8_lossy(&output.stderr)
+            ));
+        }
+        Err(error) if std::env::var("HN_COMMIT").is_ok() => collect_files(root, &mut paths)?,
+        Err(error) => return Err(error),
     }
     let vendor = root.join("vendor");
     for path in paths {
@@ -220,7 +227,9 @@ pub fn check(root: &Path) -> Result<(), String> {
 }
 
 fn collect_files(directory: &Path, paths: &mut Vec<PathBuf>) -> Result<(), String> {
-    for entry in fs::read_dir(directory).map_err(|error| format!("{}: {error}", directory.display()))? {
+    for entry in
+        fs::read_dir(directory).map_err(|error| format!("{}: {error}", directory.display()))?
+    {
         let entry = entry.map_err(|error| error.to_string())?;
         let path = entry.path();
         let file_type = entry.file_type().map_err(|error| error.to_string())?;
