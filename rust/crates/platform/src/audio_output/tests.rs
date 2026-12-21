@@ -63,10 +63,16 @@ fn the_silent_selection_pulls_samples_on_the_clock_and_discards_them() {
 
 #[test]
 fn a_panicking_mixer_in_silent_mode_is_reported_when_the_output_stops() {
-    let fill: FillAudio = Box::new(|_| panic!("mixer"));
+    let (called, received) = mpsc::channel::<()>();
+    let fill: FillAudio = Box::new(move |_| {
+        let _ = called.send(());
+        panic!("mixer")
+    });
     let output = start(AudioMode::Silent, fill).expect("silent output");
-    std::thread::sleep(Duration::from_millis(50));
-    assert!(output.stop().is_err());
+    received
+        .recv_timeout(Duration::from_secs(2))
+        .expect("mixer was pulled");
+    assert_eq!(output.stop().unwrap_err(), "mixer output callback failed");
 }
 
 #[test]
