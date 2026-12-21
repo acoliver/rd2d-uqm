@@ -592,7 +592,7 @@ fn count_native_files(directory: &Path, count: &mut u64) -> Result<(), String> {
         let path = entry.path();
         let file_type = entry.file_type().map_err(|error| error.to_string())?;
         if file_type.is_dir() {
-            if path.file_name().is_some_and(|n| n == ".git") {
+            if path.file_name().is_some_and(|n| n == ".git" || n == "target") {
                 continue;
             }
             count_native_files(&path, count)?;

@@ -235,7 +235,7 @@ fn collect_files(directory: &Path, paths: &mut Vec<PathBuf>) -> Result<(), Strin
         let path = entry.path();
         let file_type = entry.file_type().map_err(|error| error.to_string())?;
         if file_type.is_dir() {
-            if path.file_name().is_some_and(|n| n == ".git") {
+            if path.file_name().is_some_and(|n| n == ".git" || n == "target") {
                 continue;
             }
             collect_files(&path, paths)?;
