@@ -171,17 +171,24 @@ pub fn check(root: &Path) -> Result<(), String> {
             forbidden_tables(&document(&path)?)?;
         }
     }
-    let output = crate::quality::tool::output(
+    // The hub extract is not a git checkout; fall back to a filesystem
+    // walk so the policy still runs there.
+    let mut paths: Vec<PathBuf> = Vec::new();
+    match crate::quality::tool::output(
         Command::new("git")
             .current_dir(root)
             .args(["ls-files", "-z"]),
-    )?;
-    if !output.status.success() {
-        return Err("git ls-files failed".into());
+    ) {
+        Ok(output) if output.status.success() => {
+            for name in output.stdout.split(|b| *b == 0).filter(|b| !b.is_empty()) {
+                let name = std::str::from_utf8(name).map_err(|e| e.to_string())?;
+                paths.push(root.join(name));
+            }
+        }
+        _ => collect_files(root, &mut paths)?,
     }
     let vendor = root.join("vendor");
-    for name in output.stdout.split(|b| *b == 0).filter(|b| !b.is_empty()) {
-        let path = root.join(std::str::from_utf8(name).map_err(|e| e.to_string())?);
+    for path in paths {
         if path.file_name().is_some_and(|n| n == "Cargo.toml") && !manifests.contains(&path) {
             // The pinned Real Disunity snapshot under vendor/ is a third-party
             // tree, not a workspace member; its manifests are read through the
@@ -209,6 +216,23 @@ pub fn check(root: &Path) -> Result<(), String> {
         metadata.packages.len(),
         NATIVE_REGISTRY.join(", ")
     );
+    Ok(())
+}
+
+fn collect_files(directory: &Path, paths: &mut Vec<PathBuf>) -> Result<(), String> {
+    for entry in fs::read_dir(directory).map_err(|error| format!("{}: {error}", directory.display()))? {
+        let entry = entry.map_err(|error| error.to_string())?;
+        let path = entry.path();
+        let file_type = entry.file_type().map_err(|error| error.to_string())?;
+        if file_type.is_dir() {
+            if path.file_name().is_some_and(|n| n == ".git") {
+                continue;
+            }
+            collect_files(&path, paths)?;
+        } else if file_type.is_file() {
+            paths.push(path);
+        }
+    }
     Ok(())
 }
 

@@ -311,8 +311,10 @@ pub fn run(
     }
     let receipt = Receipt {
         schema: RECEIPT_SCHEMA,
-        commit: git_output(request.root, &["rev-parse", "HEAD"])?,
-        tree_clean: git_output(request.root, &["status", "--porcelain"])?.is_empty(),
+        // The hub extract is not a git checkout; record an unknown commit
+        // and an unclean tree instead of failing the whole run.
+        commit: git_output(request.root, &["rev-parse", "HEAD"]).unwrap_or_else(|_| "unknown".into()),
+        tree_clean: git_output(request.root, &["status", "--porcelain"]).is_ok_and(|status| status.is_empty()),
         date: utc_date()?,
         pr: request.pr,
         passed: rows.iter().all(|row| row.passed),
