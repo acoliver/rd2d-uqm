@@ -185,6 +185,7 @@ pub fn check(root: &Path) -> Result<(), String> {
                 paths.push(root.join(name));
             }
         }
+        Ok(output) if std::env::var("HN_COMMIT").is_ok() => collect_files(root, &mut paths)?,
         Ok(output) => {
             return Err(format!(
                 "git ls-files failed: {}",

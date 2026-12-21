@@ -571,6 +571,7 @@ fn native_files(root: &Path) -> Result<u64, String> {
                 }
             }
         }
+        Ok(output) if std::env::var("HN_COMMIT").is_ok() => count_native_files(root, &mut count)?,
         Ok(output) => {
             return Err(format!(
                 "git ls-files failed: {}",
