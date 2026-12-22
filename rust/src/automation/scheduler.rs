@@ -390,13 +390,12 @@ pub fn scheduler_reduce(
         SchedulerEvent::ConditionReached => {
             reduce_condition_reached(state, config, current_action, sv)
         }
-        SchedulerEvent::MainMenuReady => {
-            if matches!(current_action, Action::WaitForMainMenuReady(_)) {
-                advance_to_next(state, config, sv, EffectPlan::none())
-            } else {
-                unchanged(state)
-            }
+        SchedulerEvent::MainMenuReady
+            if matches!(current_action, Action::WaitForMainMenuReady(_)) =>
+        {
+            advance_to_next(state, config, sv, EffectPlan::none())
         }
+        SchedulerEvent::MainMenuReady => unchanged(state),
         SchedulerEvent::MenuTransition { from, to } => {
             reduce_menu_transition(state, config, from, to, sv)
         }
