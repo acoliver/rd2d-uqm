@@ -285,9 +285,8 @@ pub(super) fn execute_drawing(
         restore_invocation,
         ..
     } = g;
-    let NormalizedCommand { command, bound } = normalize_command(command);
     execute_normalized(
-        NormalizedCommand { command, bound },
+        normalize_command(command),
         images,
         screens,
         bbox,
@@ -337,62 +336,44 @@ fn execute_normalized(
     match command {
         DrawCommand::SetMipmap { image, mipmap, hot } => {
             image::set_mipmap(images, &image, &mipmap, hot);
-            None
         }
         DrawCommand::Line {
             points,
             color,
             mode,
             dest,
-        } => {
-            execute_line(screens, bbox, points, color, mode, dest);
-            None
-        }
+        } => execute_line(screens, bbox, points, color, mode, dest),
         DrawCommand::Rect {
             rect,
             color,
             mode,
             dest,
-        } => {
-            execute_rect(screens, bbox, rect, color, mode, dest);
-            None
-        }
-        DrawCommand::ScissorEnable(rect) => {
-            execute_scissor(screens, bbox, Some(rect));
-            None
-        }
-        DrawCommand::ScissorDisable => {
-            execute_scissor(screens, bbox, None);
-            None
-        }
+        } => execute_rect(screens, bbox, rect, color, mode, dest),
+        DrawCommand::ScissorEnable(rect) => execute_scissor(screens, bbox, Some(rect)),
+        DrawCommand::ScissorDisable => execute_scissor(screens, bbox, None),
         DrawCommand::CopyToImage {
             image,
             rect,
             source,
         } => {
-            execute_copy_to_image(images, screens, image, rect, source);
-            None
+            image::copy_screen_into(images, &image, &screens[source.index()], rect);
         }
-        DrawCommand::Copy { rect, source, dest } => execute_copy(
-            screens,
-            bbox,
-            restore_invocation,
-            bound,
-            rect,
-            (source, dest),
-        ),
-        DrawCommand::ReleaseImage(image) => {
-            drop(image);
-            None
+        DrawCommand::Copy { rect, source, dest } => {
+            let screens_used = (source, dest);
+            return execute_copy(screens, bbox, restore_invocation, bound, rect, screens_used);
         }
+        DrawCommand::ReleaseImage(image) => drop(image),
         DrawCommand::Image { .. }
         | DrawCommand::FilledImage { .. }
-        | DrawCommand::FontChar { .. } => unreachable!("executed by execute_image"),
+        | DrawCommand::FontChar { .. } => {
+            unreachable!("executed by execute_image")
+        }
         DrawCommand::InvocationCopy(_) => unreachable!("normalized before execution"),
         DrawCommand::ReinitVideo(_) | DrawCommand::Callback(_) => {
             unreachable!("executed outside the graphics state")
         }
     }
+    None
 }
 
 fn execute_line(
@@ -422,16 +403,6 @@ fn execute_rect(
         bbox.register_rect(rect);
     }
     image::draw_rect(&mut screens[dest.index()], rect, color, mode);
-}
-
-fn execute_copy_to_image(
-    images: &mut Arena<Image>,
-    screens: &mut [Canvas],
-    image: ImageRef,
-    rect: Rect,
-    source: Screen,
-) {
-    image::copy_screen_into(images, &image, &screens[source.index()], rect);
 }
 
 fn execute_copy(
