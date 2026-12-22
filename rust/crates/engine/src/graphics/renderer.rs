@@ -356,11 +356,12 @@ impl Renderer {
         }
         self.with(|g| g.bbox.reset());
         let tail = crate::threading::loop_timing::measure("render.queue", || {
-            if self.with(|g| {
+            let sprite_batches = self.with(|g| {
                 g.display
                     .as_ref()
                     .is_some_and(|p| p.display.accepts_sprite_batches())
-            }) {
+            });
+            if sprite_batches {
                 self.drain_with_sprite_batches(skip_swap)
             } else {
                 self.drain_without_sprite_batches();
