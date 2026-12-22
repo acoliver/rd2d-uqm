@@ -6,7 +6,8 @@
 # The one difference from ci.yaml: the replay_smoke target is left out. Its
 # tests replay whole scenarios against a wall clock, so on a loaded Mac they
 # time out (4 of 8 at load 30-50, 64 minutes for the target) and would fail
-# or outlast the gate. GitHub CI still runs them on each publish of main.
+# or outlast the gate. GitHub CI does not cover them either: its rust job has
+# been failing at xtask quality, before its test step. Run them by hand.
 set -euo pipefail
 # Each runner step has its own timeout. With no arguments run both locally.
 if [[ $# -gt 1 || ( $# -eq 1 && $1 != checks && $1 != workspace ) ]]; then
