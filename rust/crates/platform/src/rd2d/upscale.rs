@@ -221,7 +221,7 @@ mod tests {
             upscaler.record(&mut encoder).unwrap();
             queue.submit([encoder.finish()]);
             let size = [w * factor, h * factor];
-            let shown = super::super::read_final_pass(
+            let shown = super::super::capture::read_final_pass(
                 &device,
                 &queue,
                 &authority,

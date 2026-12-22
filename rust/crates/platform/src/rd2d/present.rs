@@ -8,7 +8,8 @@ use uqm_engine::host::{PresentFrame, TailSpriteBatch};
 use uqm_engine::logging::diagnostic;
 
 use super::{
-    normalize_bottom_first_rgba, present_composed_on_cpu, require_submitted_capture, PresentOutcome,
+    capture::{normalize_bottom_first_rgba, require_submitted_capture},
+    present_composed_on_cpu, PresentOutcome,
 };
 use crate::compose::{compose_layers, LOGICAL};
 
