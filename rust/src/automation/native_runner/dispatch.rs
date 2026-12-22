@@ -107,6 +107,7 @@ fn observer_helper_capture(
     )
 }
 
+#[derive(Clone, Copy)]
 struct RunCommandArguments<'a> {
     executable: &'a str,
     content: &'a str,

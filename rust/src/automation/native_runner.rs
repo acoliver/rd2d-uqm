@@ -1,5 +1,6 @@
 mod directories;
 mod dispatch;
+mod observe;
 #[cfg(any(target_os = "linux", test))]
 mod x11;
 #[cfg(any(target_os = "linux", test))]
@@ -77,6 +78,7 @@ enum NativeObserverHelperResult {
 }
 
 /// The committed presentation the game is held on, and when that hold began.
+#[derive(Clone, Copy)]
 struct HeldPresentation {
     barrier_started: Instant,
     committed_presentation: u64,
@@ -734,193 +736,6 @@ impl NativeObservationSession {
         self.recorded_input_events = state.semantic.accepted_player_inputs;
         self.recorded_battle_frames = state.semantic.verified_battle_frames;
         self.acknowledge_publication(&state)
-    }
-
-    fn observe(
-        &mut self,
-        identity: &ProcessIdentity,
-        observer: &mut BoundedNativeObserver,
-    ) -> io::Result<()> {
-        // The game blocks on the acknowledgement from the moment it published,
-        // which is no later than this poll.
-        let barrier_started = Instant::now();
-        if let Err(error) = &self.backing_verification {
-            return Err(io::Error::other(error.clone()));
-        }
-        let Some(state) = self
-            .state_reader
-            .read_if_present(&self.nonce, identity.pid, self.requested_bounds)
-            .map_err(io::Error::other)?
-        else {
-            return Ok(());
-        };
-        if state.committed_presentation == self.last_presentation {
-            return Ok(());
-        }
-        if state.committed_presentation <= self.last_presentation {
-            return Err(io::Error::other(format!(
-                "native presentation regressed from {} to {}",
-                self.last_presentation, state.committed_presentation
-            )));
-        }
-        let checkpoints = self.pending_checkpoints(&state)?;
-        if self.first_visible_presentation.is_some()
-            && checkpoints.is_empty()
-            && self.linked_stage(&state)?.is_none()
-        {
-            return self.acknowledge_publication(&state);
-        }
-        let expected_id = super::native_window::expected_window_id(
-            self.proof.bound_window_id().or(self.provisional_window_id),
-            &state,
-        )
-        .map_err(io::Error::other)?;
-        let observed = match observer.observe(identity.pid, expected_id) {
-            Ok(observed) => observed,
-            Err(NativeWindowObserverError::NotFound { .. })
-                if self.first_visible_presentation.is_none() =>
-            {
-                return Ok(());
-            }
-            Err(error) => return Err(io::Error::other(error)),
-        };
-        self.write_os_observation_diagnostic(&state, &observed, observer.sequence)?;
-        super::native_window::verify_claimed_window(&state, &observed).map_err(io::Error::other)?;
-        if !observed.visible || observed.minimized {
-            if self.first_visible_presentation.is_some() {
-                return Err(io::Error::other(
-                    "native window lost visibility after the first visible presentation",
-                ));
-            }
-            return self.hold_unbound_publication(&state);
-        }
-        if self.first_visible_presentation.is_none()
-            && !bind_provisional_window(
-                &mut self.provisional_window_id,
-                &observed,
-                state.client_bounds,
-            )
-            .map_err(io::Error::other)?
-        {
-            return self.hold_unbound_publication(&state);
-        }
-        super::native_window::verify_client_crop(&state, &observed).map_err(io::Error::other)?;
-        let binding = NativeWindowBinding {
-            process: native_identity(identity, &self.nonce),
-            window_id: observed.window_id,
-            client_bounds: state.client_bounds,
-            os_bounds: observed.os_bounds,
-        };
-        self.check_and_record_semantic_counters(&state)?;
-        self.record_visible_observation(&state, &observed, &binding)?;
-        self.first_visible_presentation
-            .get_or_insert(state.committed_presentation);
-        self.capture_linked_stage_and_checkpoints(
-            observer,
-            &observed,
-            &binding,
-            barrier_started,
-            &state,
-            checkpoints,
-        )?;
-        let after = self
-            .state_reader
-            .read(&self.nonce, identity.pid, self.requested_bounds)
-            .map_err(io::Error::other)?;
-        if after != state {
-            return Err(io::Error::other(
-                "native publication changed during capture",
-            ));
-        }
-        self.acknowledge_publication(&state)
-    }
-
-    fn write_os_observation_diagnostic(
-        &self,
-        state: &NativeWindowChildState,
-        observed: &ObservedNativeWindow,
-        sequence: u64,
-    ) -> io::Result<()> {
-        let diagnostic = serde_json::to_vec_pretty(&serde_json::json!({
-            "schema": "uqm-native-observation-diagnostic-v1",
-            "state": state,
-            "observed": observed,
-            "client_contained": observed.os_bounds.contains(state.client_bounds),
-        }))
-        .map_err(io::Error::other)?;
-        write_bytes_atomic_noclobber(
-            &self.evidence_root.join(format!(
-                "os-observation-{}-{}.json",
-                state.committed_presentation, sequence
-            )),
-            &diagnostic,
-        )
-        .map_err(io::Error::other)
-    }
-
-    fn check_and_record_semantic_counters(
-        &mut self,
-        state: &NativeWindowChildState,
-    ) -> io::Result<()> {
-        if state.semantic.accepted_player_inputs < self.recorded_input_events
-            || state.semantic.verified_battle_frames < self.recorded_battle_frames
-        {
-            return Err(io::Error::other(
-                "native semantic snapshot counters regressed",
-            ));
-        }
-        self.recorded_input_events = state.semantic.accepted_player_inputs;
-        self.recorded_battle_frames = state.semantic.verified_battle_frames;
-        Ok(())
-    }
-
-    fn record_visible_observation(
-        &mut self,
-        state: &NativeWindowChildState,
-        observed: &ObservedNativeWindow,
-        binding: &NativeWindowBinding,
-    ) -> io::Result<()> {
-        self.proof
-            .observe_visible(NativeWindowObservation {
-                binding: binding.clone(),
-                committed_presentation: state.committed_presentation,
-                visible: observed.visible,
-                minimized: observed.minimized,
-                semantic: state.semantic,
-            })
-            .map_err(|error| {
-                io::Error::other(format!("record native-window observation: {error:?}"))
-            })
-    }
-
-    fn capture_linked_stage_and_checkpoints(
-        &mut self,
-        observer: &mut BoundedNativeObserver,
-        observed: &ObservedNativeWindow,
-        binding: &NativeWindowBinding,
-        barrier_started: Instant,
-        state: &NativeWindowChildState,
-        checkpoints: Vec<usize>,
-    ) -> io::Result<()> {
-        let held = || HeldPresentation {
-            barrier_started,
-            committed_presentation: state.committed_presentation,
-            semantic: state.semantic,
-        };
-        if let Some(stage) = self.linked_stage(state)? {
-            self.capture_stage(observer, observed, binding.clone(), held(), stage)?;
-        }
-        for action_index in checkpoints {
-            self.capture_stage(
-                observer,
-                observed,
-                binding.clone(),
-                held(),
-                NativeScreenshotStage::Checkpoint { action_index },
-            )?;
-            self.checkpoint_count += 1;
-        }
-        Ok(())
     }
 
     fn linked_stage(
