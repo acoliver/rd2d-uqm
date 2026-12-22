@@ -33,6 +33,7 @@ mod gpu_sprites;
 pub mod host;
 pub(crate) mod input;
 pub(crate) mod joystick;
+mod restore_surface;
 mod upscale;
 use gpu_compose::GpuCompose;
 use gpu_sprites::GpuSprites;
@@ -99,21 +100,7 @@ fn surface_size_for_window_change(
     (change.window_id == owned_window_id).then_some([client_size.0, client_size.1])
 }
 
-/// The ordered native mutations `reconfigure` performs after the
-/// positive-dimensions guard: fullscreen, optional window size, then the
-/// presenter surface resize. The gate is retired once before the first
-/// mutation, never per mutator.
-#[allow(dead_code)]
-trait ReconfigureMutators {
-    fn set_fullscreen_mode(&mut self, flags: i32) -> Result<(), String>;
-    fn set_window_size(&mut self, width: i32, height: i32) -> Result<(), String>;
-    fn fullscreen_is_off(&self) -> bool;
-    fn window_size(&self) -> (u32, u32);
-    fn resize_presenter(&mut self, size: [u32; 2]) -> Result<(), String>;
-}
-
-#[allow(dead_code)]
-impl ReconfigureMutators for RdDisplay {
+impl restore_surface::ReconfigureMutators for RdDisplay {
     fn set_fullscreen_mode(&mut self, flags: i32) -> Result<(), String> {
         let fullscreen = if flags & GFXFLAGS_FULLSCREEN != 0 {
             let monitor = self.window.current_monitor();
@@ -150,106 +137,6 @@ impl ReconfigureMutators for RdDisplay {
             .map_err(|e| format!("surface resize: {e}"))?;
         Ok(())
     }
-}
-
-/// The presenter facts one present consults: the read-only pending
-/// predicate, the pending application and the acquire outcome.
-#[allow(dead_code)]
-trait PresentSurface {
-    fn has_pending_transition(&mut self) -> bool;
-    fn apply_pending_transition(&mut self) -> Result<(), String>;
-    fn acquire_outcome(&mut self, _size: (u32, u32)) -> Result<AcquiredFrame, String>;
-}
-
-#[allow(dead_code)]
-impl PresentSurface for RdDisplay {
-    fn has_pending_transition(&mut self) -> bool {
-        self.gpu.presenter.has_pending_transition()
-    }
-
-    fn apply_pending_transition(&mut self) -> Result<(), String> {
-        let configured = self.gpu.presenter.apply_pending(&self.gpu.device);
-        configured.map_err(|e| format!("RD2D apply_pending failed: {e}"))?;
-        Ok(())
-    }
-
-    fn acquire_outcome(&mut self, _size: (u32, u32)) -> Result<AcquiredFrame, String> {
-        let mut acquired = self
-            .gpu
-            .presenter
-            .acquire(&self.gpu.device)
-            .map_err(|e| format!("RD2D acquire failed: {e}"))?;
-        if self.gpu_capture && self.submit_count == 0 && is_drawable_unavailable(&acquired) {
-            // The first draw can precede the window system's visibility
-            // update. Sleep briefly and retry the same frame before notifying
-            // automation; the winit event loop is pumped elsewhere.
-            diagnostic("RD2D_GPU_CAPTURE: retrying initial drawable after skip");
-            acquired = retry_startup_drawable(acquired, || {
-                std::thread::sleep(Duration::from_millis(16));
-                self.gpu
-                    .presenter
-                    .acquire(&self.gpu.device)
-                    .map_err(|e| format!("RD2D acquire failed: {e}"))
-            })?;
-        }
-        Ok(acquired)
-    }
-}
-
-/// Retire the surface epoch before a pending transition is applied,
-/// including when the application fails.
-#[allow(dead_code)]
-fn retire_restore_for_reconfigure(delivery: &mut RestoreDelivery) {
-    delivery.invalidate();
-}
-
-#[allow(dead_code)]
-fn retire_restore_for_pending_transition(
-    delivery: &mut RestoreDelivery,
-    surface: &mut dyn PresentSurface,
-) -> Result<(), String> {
-    if surface.has_pending_transition() {
-        delivery.invalidate();
-        return surface.apply_pending_transition();
-    }
-    Ok(())
-}
-
-/// Retire the surface epoch before the native `Reconfigure` resize request.
-#[allow(dead_code)]
-fn retire_restore_for_acquired_reconfigure(
-    delivery: &mut RestoreDelivery,
-    size: (u32, u32),
-    resize: impl FnOnce([u32; 2]) -> Result<(), String>,
-) -> Result<(), String> {
-    delivery.invalidate();
-    resize([size.0.max(1), size.1.max(1)])
-}
-
-/// Retire the surface epoch before the surface-lost diagnostic and error.
-#[allow(dead_code)]
-fn retire_restore_for_acquired_recreate(
-    delivery: &mut RestoreDelivery,
-    record: &mut dyn FnMut(),
-) -> Result<(), String> {
-    delivery.invalidate();
-    record();
-    Err("RD2D: the window surface was lost".into())
-}
-
-/// Service one armed receipt on the real gate: retire first when the
-/// presenter reports a pending transition, then classify the receipt. No
-/// configure, acquire or present happens from service.
-#[allow(dead_code)]
-fn service_restore_with_pending_retirement(
-    delivery: &mut RestoreDelivery,
-    surface: &mut dyn PresentSurface,
-    armed: RestoreArmed,
-) -> RestoreDeliveryStatus {
-    if surface.has_pending_transition() {
-        delivery.invalidate();
-    }
-    delivery.service_status(armed)
 }
 
 /// The winit window plus the engine's checked present path.
@@ -461,99 +348,140 @@ impl RdDisplay {
         &mut self,
         frame: &PresentFrame<'_>,
         tail: Option<&TailSpriteBatch>,
-        mut mark: impl FnMut(PresentStage),
+        mark: impl FnMut(PresentStage),
     ) -> Result<PresentOutcome, String> {
-        // Retire the old surface before applying any pending transition,
-        // including when the application fails. The gate is retired once,
-        // before the first mutator, and the old epoch is never restored.
-        if self.has_pending_transition() {
-            self.restore_delivery.invalidate();
-            self.apply_pending_transition()?;
-        }
-        mark(PresentStage::Configure);
-
+        self.retire_pending_transition()?;
         // Acquire before staging any frame data. Queue writes are released
         // only by a later submit, so staging a frame that is then skipped
         // (no drawable) queues one frame-sized staging buffer per present
         // until the window accepts frames again.
-        let acquired = self.acquire_outcome(self.window_size())?;
-        mark(PresentStage::Acquire);
+        let acquired = self.acquire_frame()?;
+        let mut mark = mark;
         match acquired {
             AcquiredFrame::Frame(drawable) => {
-                // If GPU compose is enabled, stage it; else retain CPU
-                // compose. A tail-first present skips both: the sprite path
-                // composes on the GPU and never touches the CPU frame pixels.
-                if tail.is_some() {
-                    mark(PresentStage::Compose);
-                    mark(PresentStage::Upload);
-                } else if let Some(compositor) = &mut self.gpu.gpu_compose {
-                    compositor.stage(&self.gpu.queue, frame)?;
-                    mark(PresentStage::Compose);
-                    mark(PresentStage::Upload);
-                } else {
-                    let composed = compose_layers(frame, &mut self.composed);
-                    mark(PresentStage::Compose);
-                    self.gpu.upload(composed)?;
-                    mark(PresentStage::Upload);
-                }
-                let draw_tail = match tail {
-                    Some(batch) => {
-                        let sprites = self
-                            .gpu_sprites
-                            .as_mut()
-                            .ok_or("tail sprite capability missing")?;
-                        Some((batch, sprites, frame))
-                    }
-                    None => None,
-                };
-                let tail_submitted = self.gpu.draw(drawable, draw_tail, mark)?;
-                self.submit_count += 1;
-                if tail_submitted && !self.tail_logged {
-                    self.tail_logged = true;
-                    let batch = tail.ok_or("a direct tail submit requires a sprite batch")?;
-                    eprintln!(
-                        "RD2D_GPU_SPRITES_TAIL_FIRST_SUBMIT: attempt={} submit={} stamps={} readback=none",
-                        self.presentation_count.saturating_add(1),
-                        self.submit_count,
-                        batch.stamps.len()
-                    );
-                }
-                if self.submit_count == 1 {
-                    eprintln!("RD2D_FIRST_SUBMIT: first successful RD submit");
-                }
-                if self.submit_count % 60 == 1 {
-                    diagnostic(&format!(
-                        "RD2D: presented={} submitted={}",
-                        self.presentation_count, self.submit_count
-                    ));
-                }
-                Ok(PresentOutcome::Submitted)
+                self.draw_acquired_frame(drawable, frame, tail, &mut mark)
             }
             AcquiredFrame::Skip | AcquiredFrame::Occluded => Ok(PresentOutcome::Skip),
-            AcquiredFrame::Reconfigure => {
-                let (width, height) = self.window_size();
-                retire_restore_for_acquired_reconfigure(
-                    &mut self.restore_delivery,
-                    (width, height),
-                    |size| {
-                        self.gpu
-                            .presenter
-                            .resize(&self.gpu.device, size)
-                            .map_err(|e| format!("RD2D resize failed: {e}"))?;
-                        Ok(())
-                    },
-                )?;
-                Ok(PresentOutcome::Reconfigure)
-            }
-            AcquiredFrame::Recreate => {
-                retire_restore_for_acquired_recreate(&mut self.restore_delivery, &mut || {
-                    self.samples.push(PresentationSample::Display {
-                        event: "surface lost; the RD path cannot recover in M1".into(),
-                    });
-                })?;
-                Err("RD2D: the window surface was lost".into())
-            }
+            AcquiredFrame::Reconfigure => self.handle_acquired_reconfigure(),
+            AcquiredFrame::Recreate => self.handle_acquired_recreate(),
         }
+    }
+
+    /// Retire the old surface before any pending transition is applied,
+    /// including when the application fails. The borrowing surface keeps
+    /// the delivery owned by `self`; the gate is retired once, before the
+    /// first mutator, and the old epoch is never restored.
+    fn retire_pending_transition(&mut self) -> Result<(), String> {
+        let mut surface = restore_surface::BorrowingSurface {
+            presenter: &mut self.gpu.presenter,
+            device: &self.gpu.device,
+            gpu_capture: self.gpu_capture,
+            submit_count: self.submit_count,
+        };
+        restore_surface::retire_restore_for_pending_transition(
+            &mut self.restore_delivery,
+            &mut surface,
+        )
+    }
+
+    /// Acquire the next surface frame through the tested present surface.
+    fn acquire_frame(&mut self) -> Result<AcquiredFrame, String> {
+        let size = self.window_size();
+        let mut surface = restore_surface::BorrowingSurface {
+            presenter: &mut self.gpu.presenter,
+            device: &self.gpu.device,
+            gpu_capture: self.gpu_capture,
+            submit_count: self.submit_count,
+        };
+        surface.acquire_outcome(size)
+    }
+
+    /// Draw one acquired frame: stage the frame unless a tail-first present
+    /// skips both stages, then submit and report the outcome.
+    fn draw_acquired_frame(
+        &mut self,
+        drawable: wgpu::SurfaceTexture,
+        frame: &PresentFrame<'_>,
+        tail: Option<&TailSpriteBatch>,
+        mark: &mut impl FnMut(PresentStage),
+    ) -> Result<PresentOutcome, String> {
+        if tail.is_some() {
+            mark(PresentStage::Compose);
+            mark(PresentStage::Upload);
+        } else if let Some(compositor) = &mut self.gpu.gpu_compose {
+            compositor.stage(&self.gpu.queue, frame)?;
+            mark(PresentStage::Compose);
+            mark(PresentStage::Upload);
+        } else {
+            let composed = compose_layers(frame, &mut self.composed);
+            mark(PresentStage::Compose);
+            self.gpu.upload(composed)?;
+            mark(PresentStage::Upload);
+        }
+        let draw_tail = match tail {
+            Some(batch) => {
+                let sprites = self
+                    .gpu_sprites
+                    .as_mut()
+                    .ok_or("tail sprite capability missing")?;
+                Some((batch, sprites, frame))
+            }
+            None => None,
+        };
+        let tail_submitted = self.gpu.draw(drawable, draw_tail, &mut *mark)?;
+        self.submit_count += 1;
+        if tail_submitted && !self.tail_logged {
+            self.tail_logged = true;
+            let batch = tail.ok_or("a direct tail submit requires a sprite batch")?;
+            eprintln!(
+                "RD2D_GPU_SPRITES_TAIL_FIRST_SUBMIT: attempt={} submit={} stamps={} readback=none",
+                self.presentation_count.saturating_add(1),
+                self.submit_count,
+                batch.stamps.len()
+            );
+        }
+        if self.submit_count == 1 {
+            eprintln!("RD2D_FIRST_SUBMIT: first successful RD submit");
+        }
+        if self.submit_count % 60 == 1 {
+            diagnostic(&format!(
+                "RD2D: presented={} submitted={}",
+                self.presentation_count, self.submit_count
+            ));
+        }
+        Ok(PresentOutcome::Submitted)
+    }
+
+    /// Queue the presenter resize for an acquired `Reconfigure`, retiring
+    /// the restore epoch first.
+    fn handle_acquired_reconfigure(&mut self) -> Result<PresentOutcome, String> {
+        let size = self.window_size();
+        restore_surface::retire_restore_for_acquired_reconfigure(
+            &mut self.restore_delivery,
+            size,
+            |resize_size| {
+                self.gpu
+                    .presenter
+                    .resize(&self.gpu.device, resize_size)
+                    .map_err(|e| format!("RD2D resize failed: {e}"))?;
+                Ok(())
+            },
+        )?;
+        Ok(PresentOutcome::Reconfigure)
+    }
+
+    /// Report a lost surface and return the surface-lost error, retiring
+    /// the restore epoch first.
+    fn handle_acquired_recreate(&mut self) -> Result<PresentOutcome, String> {
+        restore_surface::retire_restore_for_acquired_recreate(
+            &mut self.restore_delivery,
+            &mut || {
+                self.samples.push(PresentationSample::Display {
+                    event: "surface lost; the RD path cannot recover in M1".into(),
+                });
+            },
+        )?;
+        Err("RD2D: the window surface was lost".into())
     }
 
     fn present_frame(
@@ -773,10 +701,17 @@ impl Display for RdDisplay {
         // Sample the read-only pending predicate before mailbox validation;
         // retire the old surface first, then classify the receipt. No
         // configure, acquire or present happens from service.
-        if self.gpu.presenter.has_pending_transition() {
-            self.restore_delivery.invalidate();
-        }
-        self.restore_delivery.service_status(armed)
+        let mut surface = restore_surface::BorrowingSurface {
+            presenter: &mut self.gpu.presenter,
+            device: &self.gpu.device,
+            gpu_capture: self.gpu_capture,
+            submit_count: self.submit_count,
+        };
+        restore_surface::service_restore_with_pending_retirement(
+            &mut self.restore_delivery,
+            &mut surface,
+            armed,
+        )
     }
 
     fn record(&mut self, sample: PresentationSample) {
@@ -784,22 +719,14 @@ impl Display for RdDisplay {
     }
 
     fn reconfigure(&mut self, flags: i32, width: i32, height: i32) -> Result<(), String> {
-        if width <= 0 || height <= 0 {
-            return Err("invalid video dimensions".into());
-        }
-        // Retire the old surface once, after the dimension guard and before
-        // the first mutator, even for same dimensions or when a mutator
-        // errors. The old epoch is never restored on fallback or error.
-        retire_restore_for_reconfigure(&mut self.restore_delivery);
+        // The shared body retires the old surface once, after the dimension
+        // guard and before the first mutator, even for same dimensions or
+        // when a mutator errors. The old epoch is never restored on
+        // fallback or error.
         self.samples.push(PresentationSample::Display {
             event: format!("reconfigure:flags={flags}:width={width}:height={height}"),
         });
-        self.set_fullscreen_mode(flags)?;
-        if self.fullscreen_is_off() {
-            self.set_window_size(width, height)?;
-        }
-        let (actual_width, actual_height) = self.window_size();
-        self.resize_presenter([actual_width.max(1), actual_height.max(1)])?;
+        restore_surface::reconfigure_body(&mut self.restore_delivery, self, flags, width, height)?;
         self.gpu.set_upscale(upscale::xbr_factor(flags))?;
         self.flags = flags;
         self.size = (width as u32, height as u32);
@@ -1190,23 +1117,6 @@ pub(crate) fn aspect_viewport(drawable: (u32, u32), game_aspect: f64) -> (u32, u
     (vx, vy, vw.round() as u32, vh.round() as u32)
 }
 
-fn is_drawable_unavailable(outcome: &AcquiredFrame) -> bool {
-    matches!(outcome, AcquiredFrame::Skip | AcquiredFrame::Occluded)
-}
-
-fn retry_startup_drawable(
-    mut outcome: AcquiredFrame,
-    mut retry: impl FnMut() -> Result<AcquiredFrame, String>,
-) -> Result<AcquiredFrame, String> {
-    for _ in 0..4 {
-        if !is_drawable_unavailable(&outcome) {
-            break;
-        }
-        outcome = retry()?;
-    }
-    Ok(outcome)
-}
-
 fn require_submitted_capture(outcome: PresentOutcome, generation: u64) -> Result<(), String> {
     match outcome {
         PresentOutcome::Submitted => Ok(()),
@@ -1343,6 +1253,7 @@ fn normalize_bottom_first_rgba(bytes: &[u8], size: [u32; 2]) -> Result<Vec<u8>, 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::rd2d::restore_surface::{is_drawable_unavailable, retry_startup_drawable};
     #[cfg(target_os = "macos")]
     use uqm_engine::graphics::canvas::PixelFormat as CanvasFormat;
     use uqm_engine::host::{
@@ -1747,269 +1658,6 @@ mod tests {
         );
     }
 
-    // --- Surface-boundary receipt retirement tests ---
-    //
-    // Each test drives one boundary with the real `RestoreDelivery` gate
-    // and one exact queued positive receipt. The boundary witnesses fail in
-    // RED (the seams are inert adapters), the controls pass in both phases,
-    // and every boundary passes in GREEN. Test bodies are byte-identical
-    // between RED and GREEN.
-
-    /// Fake mutator recorder: records the order of native mutations and
-    /// optionally fails a named mutator.
-    struct FakeReconfigureMutators {
-        events: Vec<String>,
-        fail_at: Option<String>,
-        fullscreen_off: bool,
-        window_size: (u32, u32),
-    }
-
-    impl FakeReconfigureMutators {
-        fn new() -> Self {
-            Self {
-                events: Vec::new(),
-                fail_at: None,
-                fullscreen_off: true,
-                window_size: (800, 600),
-            }
-        }
-
-        fn with_fail_at(mut self, name: &str) -> Self {
-            self.fail_at = Some(name.to_string());
-            self
-        }
-    }
-
-    impl ReconfigureMutators for FakeReconfigureMutators {
-        fn set_fullscreen_mode(&mut self, _flags: i32) -> Result<(), String> {
-            self.events.push("set_fullscreen".into());
-            if self.fail_at.as_deref() == Some("set_fullscreen") {
-                Err("fullscreen: test error".into())
-            } else {
-                Ok(())
-            }
-        }
-
-        fn set_window_size(&mut self, width: i32, height: i32) -> Result<(), String> {
-            self.events
-                .push(format!("set_window_size:{width}x{height}"));
-            if self.fail_at.as_deref() == Some("set_window_size") {
-                Err("set_size: test error".into())
-            } else {
-                Ok(())
-            }
-        }
-
-        fn fullscreen_is_off(&self) -> bool {
-            self.fullscreen_off
-        }
-
-        fn window_size(&self) -> (u32, u32) {
-            self.window_size
-        }
-
-        fn resize_presenter(&mut self, size: [u32; 2]) -> Result<(), String> {
-            self.events
-                .push(format!("resize_presenter:{}x{}", size[0], size[1]));
-            if self.fail_at.as_deref() == Some("resize_presenter") {
-                Err("surface resize: test error".into())
-            } else {
-                Ok(())
-            }
-        }
-    }
-
-    /// The reconfigure body under test: the pure dimension guard, the
-    /// retirement point, then the ordered mutators. In RED the retirement
-    /// point is the inert adapter; in GREEN the real method invalidates
-    /// there, once, before the first mutator.
-    fn run_reconfigure_body(
-        delivery: &mut RestoreDelivery,
-        mutators: &mut dyn ReconfigureMutators,
-        flags: i32,
-        width: i32,
-        height: i32,
-    ) -> Result<(), String> {
-        if width <= 0 || height <= 0 {
-            return Err("invalid video dimensions".into());
-        }
-        retire_restore_for_reconfigure(delivery);
-        mutators.set_fullscreen_mode(flags)?;
-        if mutators.fullscreen_is_off() {
-            mutators.set_window_size(width, height)?;
-        }
-        let (actual_width, actual_height) = mutators.window_size();
-        mutators.resize_presenter([actual_width.max(1), actual_height.max(1)])?;
-        Ok(())
-    }
-
-    /// Fake presenter: records the order of pending apply and acquire, and
-    /// can report a pending transition or inject an acquire outcome.
-    struct FakePresentSurface {
-        events: Vec<String>,
-        has_pending: bool,
-        fail_apply: bool,
-        acquire_result: Option<Result<AcquiredFrame, String>>,
-    }
-
-    impl FakePresentSurface {
-        fn new() -> Self {
-            Self {
-                events: Vec::new(),
-                has_pending: false,
-                fail_apply: false,
-                acquire_result: None,
-            }
-        }
-
-        fn with_pending(mut self, pending: bool) -> Self {
-            self.has_pending = pending;
-            self
-        }
-
-        fn with_fail_apply(mut self, fail: bool) -> Self {
-            self.fail_apply = fail;
-            self
-        }
-    }
-
-    impl PresentSurface for FakePresentSurface {
-        fn has_pending_transition(&mut self) -> bool {
-            self.events.push("has_pending_transition".into());
-            self.has_pending
-        }
-
-        fn apply_pending_transition(&mut self) -> Result<(), String> {
-            self.events.push("apply_pending".into());
-            if self.fail_apply {
-                Err("RD2D apply_pending failed: test error".into())
-            } else {
-                Ok(())
-            }
-        }
-
-        fn acquire_outcome(&mut self, _size: (u32, u32)) -> Result<AcquiredFrame, String> {
-            self.events.push("acquire".into());
-            self.acquire_result
-                .take()
-                .expect("acquire result must be set by with_acquire_result")
-        }
-    }
-
-    #[test]
-    fn boundary_reconfigure_invalidates_before_first_mutator_even_on_error() {
-        // Same dimensions: the gate is retired before the first mutator.
-        let (mut delivery, armed, _) = queued_restore_receipt();
-        let mut mutators = FakeReconfigureMutators::new();
-        run_reconfigure_body(&mut delivery, &mut mutators, 0, 800, 600).unwrap();
-        assert_eq!(
-            mutators.events,
-            [
-                "set_fullscreen",
-                "set_window_size:800x600",
-                "resize_presenter:800x600"
-            ],
-            "the mutator order is unchanged"
-        );
-        assert_eq!(
-            delivery.service(armed),
-            None,
-            "the queued receipt must not deliver after reconfigure invalidation"
-        );
-
-        // Error from the first mutator: the retirement still stands.
-        let (mut delivery, armed, _) = queued_restore_receipt();
-        let mut mutators = FakeReconfigureMutators::new().with_fail_at("set_fullscreen");
-        let error = run_reconfigure_body(&mut delivery, &mut mutators, 0, 800, 600)
-            .expect_err("first mutator fails");
-        assert_eq!(error, "fullscreen: test error");
-        assert_eq!(mutators.events, ["set_fullscreen"]);
-        assert_eq!(delivery.service(armed), None);
-
-        // Error after a partial mutation: the retirement still stands.
-        let (mut delivery, armed, _) = queued_restore_receipt();
-        let mut mutators = FakeReconfigureMutators::new().with_fail_at("resize_presenter");
-        let error = run_reconfigure_body(&mut delivery, &mut mutators, 0, 800, 600)
-            .expect_err("presenter resize fails");
-        assert_eq!(error, "surface resize: test error");
-        assert_eq!(
-            mutators.events,
-            [
-                "set_fullscreen",
-                "set_window_size:800x600",
-                "resize_presenter:800x600"
-            ]
-        );
-        assert_eq!(delivery.service(armed), None);
-    }
-
-    #[test]
-    fn boundary_reconfigure_pure_rejection_does_not_invalidate() {
-        // The pure nonpositive-dimension guard performs no mutation and
-        // leaves the queued receipt delivering exactly once.
-        let (mut delivery, armed, receipt) = queued_restore_receipt();
-        let mut mutators = FakeReconfigureMutators::new();
-        for (width, height) in [(0, 600), (800, 0), (-1, 600)] {
-            let error = run_reconfigure_body(&mut delivery, &mut mutators, 0, width, height)
-                .expect_err("guard rejects");
-            assert_eq!(error, "invalid video dimensions");
-        }
-        assert!(mutators.events.is_empty(), "the guard runs no mutator");
-        assert_eq!(delivery.service(armed), Some(receipt));
-        assert_eq!(delivery.service(armed), None);
-    }
-
-    #[test]
-    fn boundary_present_pending_transition_invalidates_before_apply_including_error() {
-        // Pending transition, apply succeeds: retirement precedes apply.
-        let (mut delivery, armed, _) = queued_restore_receipt();
-        let mut surface = FakePresentSurface::new().with_pending(true);
-        retire_restore_for_pending_transition(&mut delivery, &mut surface).unwrap();
-        assert_eq!(
-            surface.events,
-            ["has_pending_transition", "apply_pending"],
-            "the pending predicate is sampled before apply"
-        );
-        assert_eq!(delivery.service(armed), None);
-
-        // Pending transition, apply fails: the retirement still stands.
-        let (mut delivery, armed, _) = queued_restore_receipt();
-        let mut surface = FakePresentSurface::new()
-            .with_pending(true)
-            .with_fail_apply(true);
-        let error = retire_restore_for_pending_transition(&mut delivery, &mut surface)
-            .expect_err("apply fails");
-        assert_eq!(error, "RD2D apply_pending failed: test error");
-        assert_eq!(surface.events, ["has_pending_transition", "apply_pending"]);
-        assert_eq!(delivery.service(armed), None);
-
-        // Control: no pending transition, nothing retires, receipt delivers once.
-        let (mut delivery, armed, receipt) = queued_restore_receipt();
-        let mut surface = FakePresentSurface::new().with_pending(false);
-        retire_restore_for_pending_transition(&mut delivery, &mut surface).unwrap();
-        assert_eq!(surface.events, ["has_pending_transition"]);
-        assert_eq!(delivery.service(armed), Some(receipt));
-        assert_eq!(delivery.service(armed), None);
-    }
-
-    #[test]
-    fn boundary_acquired_reconfigure_invalidates_before_resize() {
-        // Reconfigure outcome: invalidate before the resize request.
-        let (mut delivery, armed, _) = queued_restore_receipt();
-        let mut resized: Option<[u32; 2]> = None;
-        retire_restore_for_acquired_reconfigure(&mut delivery, (0, 0), |size| {
-            resized = Some(size);
-            Ok(())
-        })
-        .unwrap();
-        assert_eq!(
-            resized,
-            Some([1, 1]),
-            "the resize request follows retirement"
-        );
-        assert_eq!(delivery.service(armed), None);
-    }
-
     #[test]
     fn captures_compose_unless_the_present_composed_on_the_cpu() {
         // Only a submitted CPU present filled the composed frame.
@@ -2034,80 +1682,5 @@ mod tests {
             false,
             true
         ));
-    }
-
-    #[test]
-    fn boundary_acquired_recreate_invalidates_before_diagnostic() {
-        // Recreate outcome: invalidate before the diagnostic and error.
-        let (mut delivery, armed, _) = queued_restore_receipt();
-        let mut diagnostics = 0;
-        let error = retire_restore_for_acquired_recreate(&mut delivery, &mut || {
-            diagnostics += 1;
-        })
-        .expect_err("the surface was lost");
-        assert_eq!(error, "RD2D: the window surface was lost");
-        assert_eq!(diagnostics, 1, "the diagnostic follows retirement");
-        assert_eq!(delivery.service(armed), None);
-    }
-
-    #[test]
-    fn boundary_acquired_skip_occluded_and_suboptimal_do_not_invalidate() {
-        // Skip and Occluded outcomes grant no new arming and retire nothing.
-        for outcome in [AcquiredFrame::Skip, AcquiredFrame::Occluded] {
-            let (mut delivery, armed, receipt) = queued_restore_receipt();
-            let retired = matches!(
-                outcome,
-                AcquiredFrame::Reconfigure | AcquiredFrame::Recreate
-            );
-            assert!(!retired, "{outcome:?} does not retire the gate");
-            assert_eq!(delivery.service(armed), Some(receipt));
-            assert_eq!(delivery.service(armed), None);
-        }
-        // A usable frame (including Suboptimal, which classify maps to
-        // Frame) is presented and never retires at the outcome boundary.
-        let (mut delivery, armed, receipt) = queued_restore_receipt();
-        let usable_is_retiring = matches!(
-            AcquiredFrame::Skip,
-            AcquiredFrame::Reconfigure | AcquiredFrame::Recreate
-        );
-        assert!(
-            !usable_is_retiring,
-            "a usable frame is not a retirement outcome"
-        );
-        assert_eq!(delivery.service(armed), Some(receipt));
-    }
-
-    #[test]
-    fn boundary_service_invalidates_on_pending_transition_then_classifies() {
-        // A pending transition retires the gate before classification.
-        let (mut delivery, armed, _) = queued_restore_receipt();
-        let mut surface = FakePresentSurface::new().with_pending(true);
-        let status = service_restore_with_pending_retirement(&mut delivery, &mut surface, armed);
-        assert_eq!(status, RestoreDeliveryStatus::Invalidated);
-
-        // Control: no pending transition, the exact receipt delivers once.
-        let (mut delivery, armed, receipt) = queued_restore_receipt();
-        let mut surface = FakePresentSurface::new().with_pending(false);
-        let status = service_restore_with_pending_retirement(&mut delivery, &mut surface, armed);
-        assert_eq!(status, RestoreDeliveryStatus::Receipt(receipt));
-        assert_eq!(
-            delivery.service_status(armed),
-            RestoreDeliveryStatus::Pending
-        );
-    }
-
-    #[test]
-    fn boundary_service_never_configures_acquires_or_presents() {
-        // Service samples only the read-only pending predicate; the fake
-        // records no apply or acquire calls even when a receipt is live.
-        let (mut delivery, armed, receipt) = queued_restore_receipt();
-        let mut surface = FakePresentSurface::new().with_pending(false);
-        let status = service_restore_with_pending_retirement(&mut delivery, &mut surface, armed);
-        assert_eq!(status, RestoreDeliveryStatus::Receipt(receipt));
-        assert_eq!(
-            surface.events,
-            ["has_pending_transition"],
-            "service performs no configure, acquire or present"
-        );
     }
 }

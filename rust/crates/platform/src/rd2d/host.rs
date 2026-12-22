@@ -197,14 +197,7 @@ pub(crate) fn macos_window_number(window: &WinitWindow) -> Result<u32, String> {
     crate::macos::window_number::macos_window_number(window)
 }
 
-#[cfg(all(not(feature = "debug-process"), target_os = "macos"))]
-#[allow(dead_code)]
-pub(crate) fn macos_window_number(_window: &WinitWindow) -> Result<u32, String> {
-    Ok(0)
-}
-
-#[cfg(not(target_os = "macos"))]
-#[allow(dead_code)]
+#[cfg(all(feature = "debug-process", not(target_os = "macos")))]
 pub(crate) fn macos_window_number(_window: &WinitWindow) -> Result<u32, String> {
     Ok(0)
 }
