@@ -16,7 +16,9 @@ use crate::host::{
     Display, RestoreArmed, RestoreDeliveryStatus, RestoreReceipt, TailSpriteBatch,
     WindowSurfaceChange,
 };
-use crate::threading::loop_timing::{begin_presentation_source, measure, TailCheckpoint};
+use crate::threading::loop_timing::{
+    begin_presentation_source, measure, PresentationTail, TailCheckpoint,
+};
 #[cfg(test)]
 #[path = "present_tests.rs"]
 mod callback_tests;
@@ -144,7 +146,7 @@ impl Renderer {
             return;
         };
         let mut shown = measure("render.display", || {
-            self.show_prepared(
+            show_prepared(
                 &mut presentation,
                 committed,
                 &mut observer,
@@ -156,7 +158,7 @@ impl Renderer {
                 &mut tail,
             )
         });
-        let frame = std::mem::take(&mut shown.frame);
+        let frame = shown.frame.take();
         let published_armed = self.publish_shown(shown, presentation);
         if let Some(tail) = &mut tail {
             tail.mark(TailCheckpoint::DisplayRestored);
@@ -193,115 +195,105 @@ impl Renderer {
                 .and_then(|presentation| presentation.observer.take())
         })
     }
+}
 
-    /// Compose the view, apply the marker, pick the display call and show it,
-    /// marking the tail at CaptureDone and DisplayDone.
-    fn show_prepared(
-        &self,
-        presentation: &mut Presentation,
-        committed: CommittedFrame,
-        observer: &mut Option<Box<dyn PresentObserver>>,
-        inputs: ShowInputs<'_>,
-        tail: &mut Option<PresentationTail>,
-    ) -> Shown {
-        let ShowInputs {
-            pending_restore,
-            sprite_tail,
-            source,
-        } = inputs;
-        let mut view = committed.view();
-        let expected = presentation.marker.as_mut().map(|marker| {
-            let (attempt, layer) = marker.next();
-            view.layers.push(layer);
-            attempt
-        });
-        let sprite_tail = self.usable_sprite_tail(sprite_tail, observer, expected, &view);
-        let qualified = pending_restore.and_then(|(id, original)| {
-            (sprite_tail.is_none() && matches_restore_view(&view, &original)).then_some(id)
-        });
-        let mut capture = |count, samples: &[PresentationSample]| {
-            *tail = begin_presentation_source(count, source.label());
-            if let Some(expected) = expected {
-                assert_eq!(count, expected, "window marker and display count diverged");
-            }
-            let generation = measure("render.capture_observer", || {
-                observer
-                    .as_mut()
-                    .and_then(|observer| observer.capture(count, samples))
-            });
-            if let Some(tail) = tail.as_mut() {
-                tail.mark(TailCheckpoint::CaptureDone);
-            }
-            generation
-        };
-        let request = qualified.and_then(|id| id.ship_spin());
-        let (frame, armed) =
-            self.present_view(presentation, &view, sprite_tail, request, &mut capture);
-        if let Some(armed) = armed {
-            assert_eq!(Some(armed.invocation()), request, "armed the wrong restore");
+/// Compose the view, apply the marker, pick the display call and show it,
+/// marking the tail at `CaptureDone` and `DisplayDone`.
+fn show_prepared(
+    presentation: &mut Presentation,
+    committed: CommittedFrame,
+    observer: &mut Option<Box<dyn PresentObserver>>,
+    inputs: ShowInputs<'_>,
+    tail: &mut Option<PresentationTail>,
+) -> Shown {
+    let ShowInputs {
+        pending_restore,
+        sprite_tail,
+        source,
+    } = inputs;
+    let mut view = committed.view();
+    let expected = presentation.marker.as_mut().map(|marker| {
+        let (attempt, layer) = marker.next();
+        view.layers.push(layer);
+        attempt
+    });
+    let sprite_tail = sprite_tail
+        .filter(|_| observer.is_none() && expected.is_none() && is_plain_main_screen_view(&view));
+    let qualified = pending_restore.and_then(|(id, original)| {
+        (sprite_tail.is_none() && matches_restore_view(&view, &original)).then_some(id)
+    });
+    let mut capture = |count, samples: &[PresentationSample]| {
+        *tail = begin_presentation_source(count, source.label());
+        if let Some(expected) = expected {
+            assert_eq!(count, expected, "window marker and display count diverged");
         }
+        let generation = measure("render.capture_observer", || {
+            observer
+                .as_mut()
+                .and_then(|observer| observer.capture(count, samples))
+        });
         if let Some(tail) = tail.as_mut() {
-            tail.mark(TailCheckpoint::DisplayDone);
+            tail.mark(TailCheckpoint::CaptureDone);
         }
-        Shown {
-            frame,
-            qualified,
-            armed,
-            committed,
-        }
+        generation
+    };
+    let request = qualified.and_then(|id| id.ship_spin());
+    let (frame, armed) = present_view(
+        presentation.display.as_mut(),
+        &view,
+        sprite_tail,
+        request,
+        &mut capture,
+    );
+    if let Some(armed) = armed {
+        assert_eq!(Some(armed.invocation()), request, "armed the wrong restore");
     }
-
-    /// The display call for the view: tail batch, restore request, or plain.
-    fn present_view(
-        &self,
-        presentation: &mut Presentation,
-        view: &crate::host::PresentFrame<'_>,
-        sprite_tail: Option<&TailSpriteBatch>,
-        request: Option<crate::observe_port::ShipSpinInvocation>,
-        capture: &mut impl FnMut(u64, &[PresentationSample]) -> Option<u64>,
-    ) -> (Option<PresentedFrame>, Option<RestoreArmed>) {
-        match (sprite_tail, request) {
-            (Some(batch), _) => (
-                presentation
-                    .display
-                    .present_with_tail_sprite_batch(view, batch, capture),
-                None,
-            ),
-            (None, Some(request)) => {
-                presentation
-                    .display
-                    .present_with_restore_request(view, Some(request), capture)
-            }
-            (None, None) => (presentation.display.present(view, capture), None),
-        }
+    if let Some(tail) = tail.as_mut() {
+        tail.mark(TailCheckpoint::DisplayDone);
     }
-
-    /// The sprite tail is used only with no observer, no marker, fade and
-    /// transition 255 and exactly one plain Screen 0 layer.
-    fn usable_sprite_tail<'a>(
-        &self,
-        sprite_tail: Option<&'a TailSpriteBatch>,
-        observer: &Option<Box<dyn PresentObserver>>,
-        expected: Option<u64>,
-        view: &crate::host::PresentFrame<'_>,
-    ) -> Option<&'a TailSpriteBatch> {
-        sprite_tail.filter(|_| {
-            observer.is_none()
-                && expected.is_none()
-                && view.fade == 255
-                && view.transition == 255
-                && matches!(
-                    view.layers.as_slice(),
-                    [crate::host::Layer::Screen {
-                        screen: 0,
-                        alpha: 255,
-                        rect: None,
-                        ..
-                    }]
-                )
-        })
+    Shown {
+        frame,
+        qualified,
+        armed,
+        committed,
     }
+}
 
+/// The display call for the view: tail batch, restore request, or plain.
+fn present_view(
+    display: &mut dyn Display,
+    view: &crate::host::PresentFrame<'_>,
+    sprite_tail: Option<&TailSpriteBatch>,
+    request: Option<crate::observe_port::ShipSpinInvocation>,
+    capture: &mut impl FnMut(u64, &[PresentationSample]) -> Option<u64>,
+) -> (Option<PresentedFrame>, Option<RestoreArmed>) {
+    match (sprite_tail, request) {
+        (Some(batch), _) => (
+            display.present_with_tail_sprite_batch(view, batch, capture),
+            None,
+        ),
+        (None, Some(request)) => display.present_with_restore_request(view, Some(request), capture),
+        (None, None) => (display.present(view, capture), None),
+    }
+}
+
+/// Whether `view` is a plain main-screen view: fade and transition 255 and
+/// exactly one plain Screen 0 layer.
+fn is_plain_main_screen_view(view: &crate::host::PresentFrame<'_>) -> bool {
+    view.fade == 255
+        && view.transition == 255
+        && matches!(
+            view.layers.as_slice(),
+            [crate::host::Layer::Screen {
+                screen: 0,
+                alpha: 255,
+                rect: None,
+                ..
+            }]
+        )
+}
+
+impl Renderer {
     /// Put the presentation back, recording the restore candidate and armed
     /// marker only when the current invocation still owns the id.
     fn publish_shown(&self, shown: Shown, presentation: Presentation) -> Option<RestoreArmed> {
