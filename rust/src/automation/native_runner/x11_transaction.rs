@@ -4,12 +4,15 @@ use super::x11::{self, X11Capture};
 use super::x11_receipt::{self, CheckedObligation, VisualObligation, X11WindowObservation};
 use super::{
     opened_parent, sys, verify_checkpoints_from, CheckpointPolicy, NativeWindowChildState,
+    VerifiedCheckpoint,
 };
 use crate::automation::native_capture::validate_checkpoint_rgb;
-use crate::automation::native_checkpoint::{NativeCheckpoint, NativeCheckpointPlan};
+use crate::automation::native_checkpoint::{
+    CaptureReference, NativeCheckpoint, NativeCheckpointPlan,
+};
 use crate::automation::native_trace_cursor::TraceCursor;
 use crate::automation::native_window::{NativeWindowAckPublisher, NativeWindowStateReader};
-use crate::automation::script::Action;
+use crate::automation::script::{Action, CaptureStep};
 use crate::automation::trace::{RecordKind, TraceRecord};
 use std::fs::File;
 use std::io::{self, Read as _};
@@ -73,14 +76,12 @@ impl HeldTransaction<'_> {
         let prefix = &trace[..commitment.byte_length as usize];
         let records = cursor.loaded_records(state.semantic.trace_record_count as usize);
         check_latest_presentation(records, state)?;
-        let built = build_obligations(
-            checked,
-            &self.plan.checkpoints[handled..handled + checked.len()],
+        let mut pass = CapturePass {
             state,
-            self.automation,
-            self.png_limit,
-            &mut grab,
-        )?;
+            grab: &mut grab,
+            observations: None,
+        };
+        let built = self.build_obligations(checked, handled, &mut pass)?;
         let ack = x11_receipt::retain_verified_receipt(
             self.receipts,
             self.plan,
@@ -103,6 +104,102 @@ impl HeldTransaction<'_> {
         self.publisher
             .acknowledge(&ack.nonce, ack.committed_presentation)?;
         Ok(count)
+    }
+
+    fn build_obligations(
+        &self,
+        checked: Vec<VerifiedCheckpoint>,
+        handled: usize,
+        pass: &mut CapturePass<'_>,
+    ) -> Result<BuiltObligations, String> {
+        let count = checked.len();
+        let steps = &self.plan.checkpoints[handled..handled + count];
+        let mut obligations = Vec::with_capacity(count);
+        let mut references = Vec::new();
+        for (check, step) in checked.into_iter().zip(steps) {
+            let (obligation, reference) = self.build_obligation(&check, step, pass)?;
+            if let Some(reference) = reference {
+                references.push(reference);
+            }
+            obligations.push(obligation);
+        }
+        Ok(BuiltObligations {
+            observations: pass.observations.take(),
+            obligations,
+            references,
+        })
+    }
+
+    fn build_obligation(
+        &self,
+        check: &VerifiedCheckpoint,
+        step: &NativeCheckpoint,
+        pass: &mut CapturePass<'_>,
+    ) -> Result<(CheckedObligation, Option<(PathBuf, String)>), String> {
+        match (&step.action, &check.reference) {
+            (Action::Capture(capture), Some(reference)) => {
+                let visual = self.build_visual(capture, step, reference, pass)?;
+                let reference_digest = super::sha256_hex(&visual.reference_png);
+                let path = self.automation.join("captures").join(&reference.filename);
+                Ok((
+                    CheckedObligation::Visual(visual),
+                    Some((path, reference_digest)),
+                ))
+            }
+            (Action::Capture(_), None) | (_, Some(_)) => {
+                Err("verified capture reference differs from the checkpoint plan".into())
+            }
+            (_, None) => Ok((
+                CheckedObligation::Semantic {
+                    action_index: step.action_index,
+                    checkpoint_id: step.id.clone(),
+                    class: step.class,
+                },
+                None,
+            )),
+        }
+    }
+
+    fn build_visual(
+        &self,
+        capture: &CaptureStep,
+        step: &NativeCheckpoint,
+        reference: &CaptureReference,
+        pass: &mut CapturePass<'_>,
+    ) -> Result<VisualObligation, String> {
+        let path = self.automation.join("captures").join(&reference.filename);
+        let reference_png = read_and_sync(&path, self.png_limit)?;
+        let native = (*pass.grab)()?;
+        let observation = X11WindowObservation {
+            xid: u64::from(native.window.xid),
+            pid: native.window.pid,
+            client_bounds: native.window.bounds,
+        };
+        if pass
+            .observations
+            .as_ref()
+            .is_some_and(|prior| prior != &observation)
+        {
+            return Err("X11 window changed between captures of the held presentation".into());
+        }
+        pass.observations = Some(observation);
+        validate_checkpoint_rgb(
+            &reference_png,
+            &native.png,
+            pass.state.client_bounds.width,
+            pass.state.client_bounds.height,
+            self.png_limit,
+        )?;
+        Ok(VisualObligation {
+            action_index: step.action_index,
+            checkpoint_id: step.id.clone(),
+            capture_label: capture.label.clone(),
+            capture_trace_sequence: reference.trace_sequence,
+            presentation: reference.presentation.clone(),
+            reference_png,
+            native_png: native.png,
+            pixels_verified: true,
+        })
     }
 
     fn require_held(
@@ -156,123 +253,10 @@ struct BuiltObligations {
     references: Vec<(PathBuf, String)>,
 }
 
-fn build_obligations(
-    checked: Vec<super::VerifiedCheckpoint>,
-    steps: &[NativeCheckpoint],
-    state: &NativeWindowChildState,
-    automation: &Path,
-    png_limit: u64,
-    grab: &mut dyn FnMut() -> Result<X11Capture, String>,
-) -> Result<BuiltObligations, String> {
-    let mut observations = None;
-    let mut obligations = Vec::with_capacity(checked.len());
-    let mut references = Vec::new();
-    for (check, step) in checked.into_iter().zip(steps) {
-        let (obligation, reference) = build_obligation(
-            &check,
-            step,
-            state,
-            automation,
-            png_limit,
-            grab,
-            &mut observations,
-        )?;
-        if let Some(reference) = reference {
-            references.push(reference);
-        }
-        obligations.push(obligation);
-    }
-    Ok(BuiltObligations {
-        observations,
-        obligations,
-        references,
-    })
-}
-
-fn build_obligation(
-    check: &super::VerifiedCheckpoint,
-    step: &NativeCheckpoint,
-    state: &NativeWindowChildState,
-    automation: &Path,
-    png_limit: u64,
-    grab: &mut dyn FnMut() -> Result<X11Capture, String>,
-    observations: &mut Option<X11WindowObservation>,
-) -> Result<(CheckedObligation, Option<(PathBuf, String)>), String> {
-    match (&step.action, &check.reference) {
-        (Action::Capture(capture), Some(reference)) => {
-            let visual = build_visual(
-                capture,
-                reference,
-                step,
-                state,
-                automation,
-                png_limit,
-                grab,
-                observations,
-            )?;
-            let reference_digest = super::sha256_hex(&visual.reference_png);
-            let path = automation.join("captures").join(&reference.filename);
-            Ok((
-                CheckedObligation::Visual(visual),
-                Some((path, reference_digest)),
-            ))
-        }
-        (Action::Capture(_), None) | (_, Some(_)) => {
-            Err("verified capture reference differs from the checkpoint plan".into())
-        }
-        (_, None) => Ok((
-            CheckedObligation::Semantic {
-                action_index: step.action_index,
-                checkpoint_id: step.id.clone(),
-                class: step.class,
-            },
-            None,
-        )),
-    }
-}
-
-fn build_visual(
-    capture: &crate::automation::script::CaptureStep,
-    reference: &crate::automation::native_checkpoint::CaptureReference,
-    step: &NativeCheckpoint,
-    state: &NativeWindowChildState,
-    automation: &Path,
-    png_limit: u64,
-    grab: &mut dyn FnMut() -> Result<X11Capture, String>,
-    observations: &mut Option<X11WindowObservation>,
-) -> Result<VisualObligation, String> {
-    let path = automation.join("captures").join(&reference.filename);
-    let reference_png = read_and_sync(&path, png_limit)?;
-    let native = grab()?;
-    let observation = X11WindowObservation {
-        xid: u64::from(native.window.xid),
-        pid: native.window.pid,
-        client_bounds: native.window.bounds,
-    };
-    if observations
-        .as_ref()
-        .is_some_and(|prior| prior != &observation)
-    {
-        return Err("X11 window changed between captures of the held presentation".into());
-    }
-    *observations = Some(observation);
-    validate_checkpoint_rgb(
-        &reference_png,
-        &native.png,
-        state.client_bounds.width,
-        state.client_bounds.height,
-        png_limit,
-    )?;
-    Ok(VisualObligation {
-        action_index: step.action_index,
-        checkpoint_id: step.id.clone(),
-        capture_label: capture.label.clone(),
-        capture_trace_sequence: reference.trace_sequence,
-        presentation: reference.presentation.clone(),
-        reference_png,
-        native_png: native.png,
-        pixels_verified: true,
-    })
+struct CapturePass<'a> {
+    state: &'a NativeWindowChildState,
+    grab: &'a mut dyn FnMut() -> Result<X11Capture, String>,
+    observations: Option<X11WindowObservation>,
 }
 
 fn recheck_retained(
