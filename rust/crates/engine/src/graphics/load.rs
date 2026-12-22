@@ -6,7 +6,7 @@
 //! and its images. A font is a directory or package of glyph images named
 //! by their hexadecimal character code.
 use super::canvas::png::{self, Decoded};
-use super::drawable::{FrameId, FrameKind, LoadedDrawable, WANT_PIXMAP};
+use super::drawable::{DrawableId, FrameId, FrameKind, LoadedDrawable, WANT_PIXMAP};
 use super::font::{Font, LoadedFont};
 use super::geometry::HotSpot;
 use super::image::Image;
@@ -205,6 +205,78 @@ fn load_image(
         .map_err(|error| FileError::at(path.as_ref(), error))
 }
 
+/// Where one animation's lines start, how far they may run, and the
+/// directory prefix each image name is resolved against.
+struct CelBounds<'a> {
+    prefix: &'a [u8],
+    position: u64,
+    length: u32,
+}
+
+/// Read animation lines from `file` and decode each image they name,
+/// returning the decoded images and the last failure seen.
+fn cel_images(
+    files: &dyn Files,
+    file: &mut FileStream,
+    bounds: CelBounds<'_>,
+    path_name: &str,
+    mut timing: Option<&mut ImageTiming>,
+) -> Result<(Vec<(Decoded, AniData)>, Option<FileError>), FileError> {
+    let mut images = Vec::new();
+    let mut failure = None;
+    while let Some(line) = file
+        .line(1024)
+        .map_err(|error| FileError::at(path_name, error))?
+    {
+        let Some((name, ani)) = parse_ani(&line) else {
+            failure = Some(FileError::invalid(path_name, "invalid animation entry"));
+            log::warn!("get_cel_data: invalid animation entry");
+            break;
+        };
+        match load_image(
+            files,
+            &[bounds.prefix, &name].concat(),
+            timing.as_mut().map(|t| &mut *t),
+        ) {
+            Ok(image) => images.push((image, ani)),
+            Err(error) => {
+                log::warn!("get_cel_data: {error}");
+                failure = Some(error);
+            }
+        }
+        if (file.position() as i32).wrapping_sub(bounds.position as i32) >= bounds.length as i32 {
+            break;
+        }
+    }
+    Ok((images, failure))
+}
+
+/// Install `images` into a new drawable, timing the whole step.
+fn install_cel_images(
+    renderer: &Renderer,
+    images: Vec<(Decoded, AniData)>,
+    timing: Option<&mut Duration>,
+) -> DrawableId {
+    accumulate(timing, || {
+        renderer.with(|g| {
+            let drawable = g.alloc_drawable(images.len() as u16, WANT_PIXMAP);
+            for (index, (mut decoded, ani)) in images.into_iter().enumerate() {
+                decoded.apply_transparency(ani.transparent);
+                let mut image = Image::new(decoded.into_display_canvas());
+                image.colormap_index = ani.colormap;
+                let bounds = image.extent;
+                let image = g.images.insert(image);
+                let frame = g.frame_mut(FrameId::new(drawable, index as u16));
+                frame.kind = FrameKind::Rom;
+                frame.hot_spot = HotSpot::new(ani.hot_x as i16, ani.hot_y as i16);
+                frame.bounds = bounds;
+                frame.image = Some(image);
+            }
+            drawable
+        })
+    })
+}
+
 /// C: `get_cel_data`: load the animation `path`, whose stream is `stream`
 /// (the first `length` bytes from its position).
 pub(crate) fn load_cel(
@@ -242,59 +314,24 @@ pub(crate) fn load_cel(
         };
     file.seek(SeekFrom::Start(position))
         .map_err(|error| FileError::at(path_name.as_ref(), error))?;
-    let mut images = Vec::new();
-    let mut failure = None;
-    while let Some(line) = file
-        .line(1024)
-        .map_err(|error| FileError::at(path_name.as_ref(), error))?
-    {
-        let Some((name, ani)) = parse_ani(&line) else {
-            failure = Some(FileError::invalid(
-                path_name.as_ref(),
-                "invalid animation entry",
-            ));
-            log::warn!("get_cel_data: invalid animation entry");
-            break;
-        };
-        match load_image(
-            files.as_ref(),
-            &[prefix, &name].concat(),
-            timing.as_mut().map(|t| &mut t.image),
-        ) {
-            Ok(image) => images.push((image, ani)),
-            Err(error) => {
-                log::warn!("get_cel_data: {error}");
-                failure = Some(error);
-            }
-        }
-        if (file.position() as i32).wrapping_sub(position as i32) >= length as i32 {
-            break;
-        }
-    }
+    let (images, failure) = cel_images(
+        files.as_ref(),
+        file,
+        CelBounds {
+            prefix,
+            position,
+            length,
+        },
+        path_name.as_ref(),
+        timing.as_mut().map(|t| &mut t.image),
+    )?;
     if images.is_empty() {
         log::warn!("Couldn't get cel data");
         return Err(failure
             .unwrap_or_else(|| FileError::invalid(path_name.as_ref(), "animation has no images")));
     }
     let count = images.len();
-    let drawable = accumulate(timing.as_mut().map(|t| &mut t.install), || {
-        renderer.with(|g| {
-            let drawable = g.alloc_drawable(images.len() as u16, WANT_PIXMAP);
-            for (index, (mut decoded, ani)) in images.into_iter().enumerate() {
-                decoded.apply_transparency(ani.transparent);
-                let mut image = Image::new(decoded.into_display_canvas());
-                image.colormap_index = ani.colormap;
-                let bounds = image.extent;
-                let image = g.images.insert(image);
-                let frame = g.frame_mut(FrameId::new(drawable, index as u16));
-                frame.kind = FrameKind::Rom;
-                frame.hot_spot = HotSpot::new(ani.hot_x as i16, ani.hot_y as i16);
-                frame.bounds = bounds;
-                frame.image = Some(image);
-            }
-            drawable
-        })
-    });
+    let drawable = install_cel_images(renderer, images, timing.as_mut().map(|t| &mut t.install));
     if let Some(timing) = timing {
         timing.log(path_name.as_ref(), count);
     }
