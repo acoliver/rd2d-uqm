@@ -2440,7 +2440,7 @@ mod tests {
             let txt = start_team_document(path);
             let err = validate_script(parse_script(txt.as_bytes(), p()).unwrap(), p()).unwrap_err();
             assert!(
-                matches!(err, AutomationError::InvalidValue { ref field, .. } if *field == "start_team"),
+                matches!(err, AutomationError::InvalidValue { field, .. } if field == "start_team"),
                 "{path}: {err}"
             );
         }
