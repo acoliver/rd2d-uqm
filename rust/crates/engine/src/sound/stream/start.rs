@@ -7,21 +7,22 @@ use crate::sound::types::{
     get_decoder_time, AudioError, AudioResult, SoundSample, SoundSource, ONE_SECOND,
     PAD_SCOPE_BYTES,
 };
-use parking_lot::MutexGuard;
 
 use super::add_scope_data;
 use super::audio_format_to_mixer;
 use super::samples::decode_buffer;
 
-type SourceGuard = parking_lot::lock_api::ArcMutexGuard<parking_lot::RawMutex, SoundSource>;
+/// Decoder parameters read once before pre-fill, used for every buffer
+/// even if `on_end_chunk` installs a new decoder during the loop.
+struct DecoderParams {
+    freq: u32,
+    format: AudioFormat,
+}
 
-/// One decoded buffer awaiting queueing, with the decoder state it was
-/// decoded with.
+/// One decoded buffer awaiting queueing.
 struct DecodedData {
     bytes: Vec<u8>,
     len: usize,
-    freq: u32,
-    format: AudioFormat,
 }
 
 /// Result of one decoder read during pre-fill.
@@ -30,17 +31,12 @@ enum DecodedBuffer {
     EndOfFile,
 }
 
-fn num_buffers(sample: &SoundSample) -> AudioResult<usize> {
-    sample.decoder.as_ref().ok_or(AudioError::InvalidDecoder)?;
-    Ok(sample.num_buffers as usize)
-}
-
 /// Compute the playback offset, seeking to the start when `rewind` is set.
 ///
 /// With an offset override a missing decoder is not an error at this step;
 /// without one it is `InvalidDecoder`. Seek errors are ignored.
 pub(super) fn compute_start_offset(
-    sample: &mut MutexGuard<SoundSample>,
+    sample: &mut SoundSample,
     rewind: bool,
     offset_override: Option<i32>,
 ) -> AudioResult<i32> {
@@ -64,7 +60,7 @@ pub(super) fn compute_start_offset(
 
 /// Allocate the oscilloscope ring buffer when scope capture is requested.
 pub(super) fn setup_scope(
-    source: &mut SourceGuard,
+    source: &mut SoundSource,
     sample: &SoundSample,
     scope: bool,
 ) -> AudioResult<()> {
@@ -85,7 +81,7 @@ pub(super) fn setup_scope(
 ///
 /// Returns `None` when pre-fill should stop: a decode of 0 bytes or a
 /// decode error other than end of file.
-fn decode_next(sample: &mut MutexGuard<SoundSample>) -> AudioResult<Option<DecodedBuffer>> {
+fn decode_next(sample: &mut SoundSample) -> AudioResult<Option<DecodedBuffer>> {
     let looping = sample.looping;
     let decoder = sample.decoder.as_mut().ok_or(AudioError::InvalidDecoder)?;
     let mut buf = vec![0u8; decoder.buffer_size()];
@@ -94,8 +90,6 @@ fn decode_next(sample: &mut MutexGuard<SoundSample>) -> AudioResult<Option<Decod
         Ok(n) => Ok(Some(DecodedBuffer::Data(DecodedData {
             bytes: buf,
             len: n,
-            freq: decoder.frequency(),
-            format: decoder.format(),
         }))),
         Err(DecodeError::EndOfFile) => Ok(Some(DecodedBuffer::EndOfFile)),
         Err(_) => Ok(None),
@@ -105,10 +99,11 @@ fn decode_next(sample: &mut MutexGuard<SoundSample>) -> AudioResult<Option<Decod
 /// Queue one decoded buffer, record its size, notify callbacks, and add
 /// scope data when scope capture is on.
 fn queue_decoded_buffer(
-    source: &mut SourceGuard,
-    sample: &mut MutexGuard<SoundSample>,
+    source: &mut SoundSource,
+    sample: &mut SoundSample,
     buf_handle: usize,
     decoded: &DecodedData,
+    params: &DecoderParams,
     scope: bool,
 ) {
     let data = &decoded.bytes[..decoded.len];
@@ -116,9 +111,9 @@ fn queue_decoded_buffer(
     let mixer_fmt = mixer_mix::mixer_get_format();
     let _ = mixer_buffer::mixer_buffer_data(
         buf_handle,
-        audio_format_to_mixer(decoded.format),
+        audio_format_to_mixer(params.format),
         data,
-        decoded.freq,
+        params.freq,
         mixer_freq,
         mixer_fmt,
     );
@@ -126,7 +121,7 @@ fn queue_decoded_buffer(
     source.queued_buf_sizes.push_back(decoded.len);
     let mut cbs = sample.callbacks.take();
     if let Some(ref mut cb) = cbs {
-        cb.on_queue_buffer(&mut sample, buf_handle);
+        cb.on_queue_buffer(sample, buf_handle);
     }
     sample.callbacks = cbs;
     if scope {
@@ -136,10 +131,10 @@ fn queue_decoded_buffer(
 
 /// Invoke `on_end_chunk` at end of file, taking the callbacks out of the
 /// sample first. Returns whether a new decoder was installed.
-fn handle_end_of_file(sample: &mut MutexGuard<SoundSample>, buf_handle: usize) -> bool {
+fn handle_end_of_file(sample: &mut SoundSample, buf_handle: usize) -> bool {
     let mut cbs = sample.callbacks.take();
     let replaced = if let Some(ref mut cb) = cbs {
-        cb.on_end_chunk(&mut sample, buf_handle)
+        cb.on_end_chunk(sample, buf_handle)
     } else {
         false
     };
@@ -150,12 +145,21 @@ fn handle_end_of_file(sample: &mut MutexGuard<SoundSample>, buf_handle: usize) -
 /// Decode into the source's buffers until they are full or the decoder
 /// stops producing data.
 pub(super) fn prefill_buffers(
-    source: &mut SourceGuard,
-    sample: &mut MutexGuard<SoundSample>,
+    source: &mut SoundSource,
+    sample: &mut SoundSample,
     scope: bool,
 ) -> AudioResult<()> {
-    let buffer_count = num_buffers(sample)?;
-    let buf_handles: Vec<usize> = sample.buffers[..buffer_count.min(sample.buffers.len())].to_vec();
+    let (params, num_buffers) = {
+        let decoder = sample.decoder.as_ref().ok_or(AudioError::InvalidDecoder)?;
+        (
+            DecoderParams {
+                freq: decoder.frequency(),
+                format: decoder.format(),
+            },
+            sample.num_buffers as usize,
+        )
+    };
+    let buf_handles: Vec<usize> = sample.buffers[..num_buffers.min(sample.buffers.len())].to_vec();
     for &buf_handle in &buf_handles {
         match decode_next(sample)? {
             None => break,
@@ -165,7 +169,7 @@ pub(super) fn prefill_buffers(
                 }
             }
             Some(DecodedBuffer::Data(decoded)) => {
-                queue_decoded_buffer(source, sample, buf_handle, &decoded, scope);
+                queue_decoded_buffer(source, sample, buf_handle, &decoded, &params, scope);
             }
         }
     }
