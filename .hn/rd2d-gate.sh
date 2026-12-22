@@ -1,7 +1,7 @@
 #!/bin/bash
 # The rd2d-uqm hub gate (.hn/pipelines/gate.json), run on the build Mac by the
 # rd2d runner. It mirrors the rust job in .github/workflows/ci.yaml. It lives
-# outside .hn/, so it changes through ordinary proposals.
+# under .hn/, so changing it needs protected review.
 #
 # The one difference from ci.yaml: the replay_smoke target is left out. Its
 # tests replay whole scenarios against a wall clock, so on a loaded Mac they
@@ -29,6 +29,9 @@ if [[ -n ${HN_COMMIT:-} ]]; then
     export CARGO_HOME=/Users/acoliver/.cargo RUSTUP_HOME=/Users/acoliver/.rustup
 fi
 cd "$(dirname "$0")/../rust"
+# Clippy reads the clippy.toml nearest each crate, so one inside a crate would
+# replace the protected limits in rust/clippy.toml.
+export CLIPPY_CONF_DIR=$PWD
 FEATURES=audio_heart,debug-process,native
 step() { printf '== %s %s\n' "$(date -u +%H:%M:%SZ)" "$*"; "$@"; }
 if [[ $phase != workspace ]]; then
