@@ -11,14 +11,14 @@ use super::font::{Font, LoadedFont};
 use super::geometry::HotSpot;
 use super::image::Image;
 use super::renderer::Renderer;
-use crate::host::{FileReadTiming, FileStream, Files};
+use crate::host::{elapsed, FileReadTiming, FileStream, Files};
 use crate::io::{zip_reader::ZipReadTiming, Dir};
 use crate::resource::FileError;
 use crate::threading::loop_timing;
 use std::ffi::CStr;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::Path;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 /// One animation line: `file transparent colormap hotx hoty`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -143,19 +143,19 @@ struct ImageTiming {
     file: FileReadTiming,
 }
 
-fn accumulate<T>(elapsed: Option<&mut Duration>, work: impl FnOnce() -> T) -> T {
-    let Some(elapsed) = elapsed else {
+fn accumulate<T>(target: Option<&mut Duration>, work: impl FnOnce() -> T) -> T {
+    let Some(target) = target else {
         return work();
     };
-    let start = Instant::now();
+    let start = elapsed();
     let result = work();
-    *elapsed += start.elapsed();
+    *target += elapsed().saturating_sub(start);
     result
 }
 
 struct CelTiming {
-    origin: Instant,
-    start: Instant,
+    origin: Duration,
+    start: Duration,
     image: ImageTiming,
     install: Duration,
 }
@@ -164,17 +164,17 @@ impl CelTiming {
     fn start() -> Option<Self> {
         Some(Self {
             origin: loop_timing::origin()?,
-            start: Instant::now(),
+            start: elapsed(),
             image: ImageTiming::default(),
             install: Duration::ZERO,
         })
     }
 
     fn log(self, path: &str, images: usize) {
-        let total = self.start.elapsed();
+        let total = elapsed().saturating_sub(self.start);
         if total >= loop_timing::SLOW {
             eprintln!("UQM_CEL_TIMING: start_us={} duration_us={} image_read_us={} png_decode_us={} install_us={} images={images} zip_entries={} zip_open_index_us={} zip_inflate_validate_us={} file_open_us={} host_open_us={} file_drain_us={} path={path:?}",
-                self.start.duration_since(self.origin).as_micros(), total.as_micros(),
+                self.start.saturating_sub(self.origin).as_micros(), total.as_micros(),
                 self.image.read.as_micros(), self.image.decode.as_micros(), self.install.as_micros(),
                 self.image.zip.entries, self.image.zip.open_index.as_micros(),
                 self.image.zip.inflate_validate.as_micros(), self.image.file.open.as_micros(),

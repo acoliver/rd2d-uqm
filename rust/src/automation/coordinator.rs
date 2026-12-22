@@ -200,6 +200,34 @@ fn orbit_exit_menu_keys(phase: u64) -> (bool, bool, bool) {
     }
 }
 
+/// The opt-in loop-timing trace flags, read once at observer startup.
+struct LoopTimingTrace {
+    enabled: bool,
+    present_source: bool,
+}
+
+impl LoopTimingTrace {
+    fn from_environment() -> Self {
+        Self {
+            enabled: std::env::var("UQM_LOOP_TIMING").as_deref() == Ok("1"),
+            present_source: std::env::var("UQM_PRESENT_SOURCE").as_deref() == Ok("1"),
+        }
+    }
+
+    /// Sample the host clock only when the opt-in is set, so platform-less
+    /// observers never touch it.
+    fn origin(&self) -> Option<Duration> {
+        self.enabled.then(uqm_engine::host::elapsed)
+    }
+
+    /// Arm the engine probe with the sample taken at startup.
+    fn start_trace(&self, origin: Option<Duration>) {
+        if let Some(origin) = origin {
+            uqm_engine::threading::loop_timing::start_trace(origin, self.present_source);
+        }
+    }
+}
+
 fn next_orbit_exit_keys(phase: &AtomicU64, leave_orbit: bool) -> (bool, bool, bool) {
     if leave_orbit {
         orbit_exit_menu_keys(phase.fetch_add(1, Ordering::AcqRel))
@@ -446,14 +474,16 @@ impl AutomationObserver {
             && !uqm_engine::host::is_replay())
         .then(uqm_platform::macos::uptime_raw_ns)
         .flatten();
+        let trace = LoopTimingTrace::from_environment();
         let now = Instant::now();
+        let trace_origin = trace.origin();
         #[cfg(target_os = "macos")]
         if let Some(before) = host_before {
             if let Some(after) = uqm_platform::macos::uptime_raw_ns() {
                 eprintln!("UQM_WINDOW_STREAM_CLOCK: before_ns={before} after_ns={after}");
             }
         }
-        uqm_engine::threading::loop_timing::start_trace(now);
+        trace.start_trace(trace_origin);
 
         let parity = Self::create_parity(&output_root);
         let parity_failed = Self::trace_initialization_failed(&parity, "parity");
