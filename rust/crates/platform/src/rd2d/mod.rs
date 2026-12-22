@@ -3,8 +3,8 @@
 //! `vendor/real-disunity-57e96002` (base 57e96002 plus a local patch).
 //!
 //! The winit window stays on the game thread; `rd2d::host` pumps its events
-//! through the `InputAdapter`. The wgpu surface is created from the window's
-//! raw handle. Each present composes the ordered layers into one logical
+//! through the `InputAdapter`. The wgpu surface is created from the winit
+//! window directly. Each present composes the ordered layers into one logical
 //! `{SCREEN_WIDTH}x{SCREEN_HEIGHT}` RGBA buffer on the CPU (the same order as
 //! the stock display, but no filters and no scanlines), uploads it as a
 //! persistent bottom-first RGBA8 texture and uses the engine's checked
@@ -24,7 +24,6 @@ use uqm_engine::host::{
     TailSpriteBatch, WindowSurfaceChange, WindowToken,
 };
 use uqm_engine::logging::diagnostic;
-use wgpu::rwh::{HasDisplayHandle, HasWindowHandle};
 use worldrunner_render_gpu::submission::SubmissionAuthority;
 use worldrunner_render_gpu::surface::{AcquiredFrame, Presenter, SurfacePolicy};
 use worldrunner_render_post::{AttachmentView, CopyOutput, CopySource, ResourceRef};
@@ -38,79 +37,6 @@ mod upscale;
 use gpu_compose::GpuCompose;
 use gpu_sprites::GpuSprites;
 use upscale::Upscaler;
-
-/// The owned window plus its display handle, for the GPU surface. winit
-/// windows are `!Send`, but the surface is created on the owning thread and
-/// `WasmNotSendSync` holds on native targets, so wgpu accepts the window
-/// directly as a surface target.
-struct SurfaceWindow {
-    window: std::sync::Arc<WinitWindow>,
-    display: wgpu::rwh::RawDisplayHandle,
-}
-
-impl SurfaceWindow {
-    /// Capture the window's raw display handle, reusing the shared Arc.
-    fn capture(window: &std::sync::Arc<WinitWindow>) -> Result<Self, String> {
-        let display = window
-            .display_handle()
-            .map_err(|e| format!("window display handle error: {e}"))?;
-        Ok(Self {
-            window: window.clone(),
-            display: display.as_raw(),
-        })
-    }
-}
-
-impl wgpu::rwh::HasDisplayHandle for SurfaceWindow {
-    fn display_handle(&self) -> Result<wgpu::rwh::DisplayHandle<'_>, wgpu::rwh::HandleError> {
-        // SAFETY: the raw display handle value is owned and lives as long as
-        // the GPU instance and surface created from it.
-        Ok(unsafe { wgpu::rwh::DisplayHandle::borrow_raw(self.display) })
-    }
-}
-
-impl SurfaceWindow {
-    /// The window's raw window handle value.
-    fn window_handle_raw(&self) -> Result<wgpu::rwh::RawWindowHandle, String> {
-        self.window
-            .window_handle()
-            .map(|h| h.as_raw())
-            .map_err(|e| format!("window handle error: {e}"))
-    }
-}
-
-impl wgpu::rwh::HasWindowHandle for SurfaceWindow {
-    fn window_handle(&self) -> Result<wgpu::rwh::WindowHandle<'_>, wgpu::rwh::HandleError> {
-        let raw = self
-            .window_handle_raw()
-            .map_err(|_| wgpu::rwh::HandleError::Unavailable)?;
-        // SAFETY: the raw window handle value is owned and lives as long as
-        // the surface created from it.
-        Ok(unsafe { wgpu::rwh::WindowHandle::borrow_raw(raw) })
-    }
-}
-
-/// A `Send + Sync + Debug` display-handle source for the wgpu instance
-/// descriptor. The raw display handle borrows nothing and is only consulted
-/// while the owning thread creates the instance and surface; marking it
-/// `Send + Sync` satisfies `WgpuHasDisplayHandle` without moving the window.
-#[derive(Debug)]
-struct OwnedDisplaySource(wgpu::rwh::RawDisplayHandle);
-
-impl wgpu::rwh::HasDisplayHandle for OwnedDisplaySource {
-    fn display_handle(&self) -> Result<wgpu::rwh::DisplayHandle<'_>, wgpu::rwh::HandleError> {
-        // SAFETY: the raw display handle value is owned and lives as long as
-        // the instance created from it.
-        Ok(unsafe { wgpu::rwh::DisplayHandle::borrow_raw(self.0) })
-    }
-}
-
-// SAFETY: the stored raw display handle is a plain value borrowed only during
-// instance and surface creation on the owning thread; it is never dereferenced
-// across threads.
-unsafe impl Send for OwnedDisplaySource {}
-// SAFETY: as above; the handle is never shared across threads.
-unsafe impl Sync for OwnedDisplaySource {}
 
 /// The platform-owned winit window type used by the RD presenter.
 pub use winit::window::Window as WinitWindow;
@@ -418,8 +344,8 @@ struct Gpu<'window> {
 impl RdDisplay {
     /// Open the winit window and build the RD present path. The event loop
     /// must already exist on the main thread (see `crate::rd2d::host`); this
-    /// creates the window on that loop, captures its raw handles and builds
-    /// the GPU state.
+    /// creates the window on that loop and builds the GPU state from the
+    /// event loop's owned display handle and the window.
     pub fn open(
         event_loop: &winit::event_loop::EventLoop<()>,
         flags: i32,
@@ -456,10 +382,13 @@ impl RdDisplay {
                 .map_err(|e| format!("window creation failed: {e}"))?,
         );
         crate::rd2d::host::set_current_window(window.clone());
-        let surface_window = SurfaceWindow::capture(&window)?;
         let gpu_capture = std::env::var("UQM_RD2D_GPU_CAPTURE").as_deref() == Ok("1");
         let gpu_sprites_enabled = std::env::var("UQM_RD2D_GPU_SPRITES").as_deref() == Ok("1");
-        let gpu = Gpu::open(surface_window, gpu_capture)?;
+        let gpu = Gpu::open(
+            event_loop.owned_display_handle(),
+            window.clone(),
+            gpu_capture,
+        )?;
         let gpu_sprites = gpu_sprites_enabled.then(|| GpuSprites::new(&gpu.device));
         #[cfg(feature = "debug-process")]
         let os_window_number = crate::rd2d::host::macos_window_number(&window)?;
@@ -884,33 +813,23 @@ impl Display for RdDisplay {
 impl Gpu<'static> {
     /// Create the instance, the platform's native surface, the device, the
     /// presenter and the checked copy binding of a persistent frame texture,
-    /// from the winit-owned window and its captured raw handles.
+    /// from the event loop's owned display handle and the winit window.
     fn open(
-        surface_window: SurfaceWindow,
+        display_handle: winit::event_loop::OwnedDisplayHandle,
+        window: std::sync::Arc<WinitWindow>,
         gpu_capture_enabled: bool,
     ) -> Result<Gpu<'static>, String> {
-        let display_handle = surface_window
-            .display_handle()
-            .map_err(|e| format!("display handle: {e}"))?;
-        let mut descriptor = wgpu::InstanceDescriptor::new_with_display_handle(Box::new(
-            OwnedDisplaySource(display_handle.as_raw()),
-        ));
+        let mut descriptor =
+            wgpu::InstanceDescriptor::new_with_display_handle(Box::new(display_handle));
         descriptor.backends = wgpu::Backends::PRIMARY;
         let instance = wgpu::Instance::new(descriptor);
         let size = {
-            let s = surface_window.window.inner_size();
+            let s = window.inner_size();
             [s.width.max(1), s.height.max(1)]
         };
-        // SAFETY: the raw window and display handles name the live winit
-        // window, which is Arc-owned and outlives the surface. Reusing the
-        // captured raw handles gives a `'static` surface target.
-        let surface = unsafe {
-            instance.create_surface_unsafe(wgpu::SurfaceTargetUnsafe::RawHandle {
-                raw_display_handle: Some(surface_window.display),
-                raw_window_handle: surface_window.window_handle_raw()?,
-            })
-        }
-        .map_err(|e| format!("surface creation failed: {e}"))?;
+        let surface = instance
+            .create_surface(window)
+            .map_err(|e| format!("surface creation failed: {e}"))?;
         Self::open_with_surface(instance, surface, size, gpu_capture_enabled)
     }
 
