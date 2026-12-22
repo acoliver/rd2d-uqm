@@ -13,7 +13,7 @@ use super::context::{ContextId, Contexts};
 use super::dcq::{DrawCommand, Queue, Screen};
 use super::drawable::{Drawables, FrameKind};
 use super::font::{Fonts, Glyph};
-use super::geometry::{DrawMode, Point, Rect};
+use super::geometry::{Color, DrawMode, Point, Rect};
 use super::image::{self, Image, ImageRef};
 use super::present::Presentation;
 use super::restore_frame::{
@@ -286,119 +286,13 @@ pub(super) fn execute_drawing(
         ..
     } = g;
     let NormalizedCommand { command, bound } = normalize_command(command);
-    match command {
-        DrawCommand::Line { .. }
-        | DrawCommand::Rect { .. }
-        | DrawCommand::ScissorEnable(_)
-        | DrawCommand::ScissorDisable
-        | DrawCommand::CopyToImage { .. }
-        | DrawCommand::Copy { .. } => {
-            execute_screen_draw(images, screens, bbox, restore_invocation, bound, command)
-        }
-        command => execute_remaining_command(images, command),
-    }
-}
-
-/// Screen draws and copies, after normalization.
-fn execute_screen_draw(
-    images: &mut Arena<Image>,
-    screens: &mut [Canvas],
-    bbox: &mut BoundingBox,
-    restore_invocation: &mut Option<InvocationState>,
-    bound: Option<(RestoreInvocation, CopyDirection)>,
-    command: DrawCommand,
-) -> Option<(Screen, Screen, PixelRect)> {
-    match command {
-        DrawCommand::Line { .. } | DrawCommand::Rect { .. } => {
-            execute_shape(screens, bbox, command);
-            None
-        }
-        DrawCommand::ScissorEnable(rect) => {
-            execute_scissor_enable(screens, bbox, rect);
-            None
-        }
-        DrawCommand::ScissorDisable => {
-            execute_scissor_disable(screens, bbox);
-            None
-        }
-        DrawCommand::CopyToImage {
-            image,
-            rect,
-            source,
-        } => {
-            execute_copy_to_image(images, screens, image, rect, source);
-            None
-        }
-        DrawCommand::Copy { rect, source, dest } => execute_copy(
-            screens,
-            bbox,
-            restore_invocation,
-            bound,
-            ScreenCopy { rect, source, dest },
-        ),
-        _ => unreachable!("screen draw command"),
-    }
-}
-
-/// A line or rectangle draw, with the bbox registration for the main screen.
-fn execute_shape(screens: &mut [Canvas], bbox: &mut BoundingBox, command: DrawCommand) {
-    match command {
-        DrawCommand::Line {
-            points,
-            color,
-            mode,
-            dest,
-        } => execute_line(
-            screens,
-            bbox,
-            LineDraw {
-                points,
-                color,
-                mode,
-                dest,
-            },
-        ),
-        DrawCommand::Rect {
-            rect,
-            color,
-            mode,
-            dest,
-        } => execute_rect(
-            screens,
-            bbox,
-            RectDraw {
-                rect,
-                color,
-                mode,
-                dest,
-            },
-        ),
-        _ => unreachable!("screen draw command"),
-    }
-}
-
-/// Commands that are not screen draws or copies.
-fn execute_remaining_command(
-    images: &mut Arena<Image>,
-    command: DrawCommand,
-) -> Option<(Screen, Screen, PixelRect)> {
-    match command {
-        DrawCommand::SetMipmap { image, mipmap, hot } => {
-            image::set_mipmap(images, &image, &mipmap, hot);
-        }
-        DrawCommand::ReleaseImage(image) => drop(image),
-        DrawCommand::Image { .. }
-        | DrawCommand::FilledImage { .. }
-        | DrawCommand::FontChar { .. } => {
-            unreachable!("executed by execute_image")
-        }
-        DrawCommand::InvocationCopy(_) => unreachable!("normalized before execution"),
-        DrawCommand::ReinitVideo(_) | DrawCommand::Callback(_) => {
-            unreachable!("executed outside the graphics state")
-        }
-        _ => unreachable!("screen draw command"),
-    }
-    None
+    execute_normalized(
+        NormalizedCommand { command, bound },
+        images,
+        screens,
+        bbox,
+        restore_invocation,
+    )
 }
 
 /// A draw command with an invocation-bound copy turned into its plain `Copy`,
@@ -431,21 +325,84 @@ fn normalize_command(command: DrawCommand) -> NormalizedCommand {
     }
 }
 
-/// A `Line` draw command, without the queue tag.
-struct LineDraw {
+/// Execute a normalized command, returning its copy evidence.
+fn execute_normalized(
+    normalized: NormalizedCommand,
+    images: &mut Arena<Image>,
+    screens: &mut [Canvas],
+    bbox: &mut BoundingBox,
+    restore_invocation: &mut Option<InvocationState>,
+) -> Option<(Screen, Screen, PixelRect)> {
+    let NormalizedCommand { command, bound } = normalized;
+    match command {
+        DrawCommand::SetMipmap { image, mipmap, hot } => {
+            image::set_mipmap(images, &image, &mipmap, hot);
+            None
+        }
+        DrawCommand::Line {
+            points,
+            color,
+            mode,
+            dest,
+        } => {
+            execute_line(screens, bbox, points, color, mode, dest);
+            None
+        }
+        DrawCommand::Rect {
+            rect,
+            color,
+            mode,
+            dest,
+        } => {
+            execute_rect(screens, bbox, rect, color, mode, dest);
+            None
+        }
+        DrawCommand::ScissorEnable(rect) => {
+            execute_scissor(screens, bbox, Some(rect));
+            None
+        }
+        DrawCommand::ScissorDisable => {
+            execute_scissor(screens, bbox, None);
+            None
+        }
+        DrawCommand::CopyToImage {
+            image,
+            rect,
+            source,
+        } => {
+            execute_copy_to_image(images, screens, image, rect, source);
+            None
+        }
+        DrawCommand::Copy { rect, source, dest } => execute_copy(
+            screens,
+            bbox,
+            restore_invocation,
+            bound,
+            rect,
+            (source, dest),
+        ),
+        DrawCommand::ReleaseImage(image) => {
+            drop(image);
+            None
+        }
+        DrawCommand::Image { .. }
+        | DrawCommand::FilledImage { .. }
+        | DrawCommand::FontChar { .. } => unreachable!("executed by execute_image"),
+        DrawCommand::InvocationCopy(_) => unreachable!("normalized before execution"),
+        DrawCommand::ReinitVideo(_) | DrawCommand::Callback(_) => {
+            unreachable!("executed outside the graphics state")
+        }
+    }
+}
+
+fn execute_line(
+    screens: &mut [Canvas],
+    bbox: &mut BoundingBox,
     points: [i32; 4],
     color: Color,
     mode: DrawMode,
     dest: Screen,
-}
-
-fn execute_line(screens: &mut [Canvas], bbox: &mut BoundingBox, line: LineDraw) {
-    let LineDraw {
-        points,
-        color,
-        mode,
-        dest,
-    } = line;
+) {
     if dest == Screen::Main {
         bbox.register_point(points[0], points[1]);
         bbox.register_point(points[2], points[3]);
@@ -453,21 +410,14 @@ fn execute_line(screens: &mut [Canvas], bbox: &mut BoundingBox, line: LineDraw) 
     image::draw_line(&mut screens[dest.index()], points, color, mode);
 }
 
-/// A `Rect` draw command, without the queue tag.
-struct RectDraw {
+fn execute_rect(
+    screens: &mut [Canvas],
+    bbox: &mut BoundingBox,
     rect: Rect,
     color: Color,
     mode: DrawMode,
     dest: Screen,
-}
-
-fn execute_rect(screens: &mut [Canvas], bbox: &mut BoundingBox, rect: RectDraw) {
-    let RectDraw {
-        rect,
-        color,
-        mode,
-        dest,
-    } = rect;
+) {
     if dest == Screen::Main {
         bbox.register_rect(rect);
     }
@@ -484,21 +434,14 @@ fn execute_copy_to_image(
     image::copy_screen_into(images, &image, &screens[source.index()], rect);
 }
 
-/// A plain screen copy: the rect and its source and destination screens.
-struct ScreenCopy {
-    rect: Rect,
-    source: Screen,
-    dest: Screen,
-}
-
 fn execute_copy(
     screens: &mut [Canvas],
     bbox: &mut BoundingBox,
     restore_invocation: &mut Option<InvocationState>,
     bound: Option<(RestoreInvocation, CopyDirection)>,
-    copy: ScreenCopy,
+    rect: Rect,
+    (source, dest): (Screen, Screen),
 ) -> Option<(Screen, Screen, PixelRect)> {
-    let ScreenCopy { rect, source, dest } = copy;
     if dest == Screen::Main {
         bbox.register_rect(rect);
     }
@@ -510,14 +453,9 @@ fn execute_copy(
     Some((source, dest, coverage))
 }
 
-fn execute_scissor_enable(screens: &mut [Canvas], bbox: &mut BoundingBox, rect: Rect) {
-    screens[Screen::Main.index()].set_clip_rect(Some(pixel_rect(rect)));
-    bbox.set_clip(Some(rect));
-}
-
-fn execute_scissor_disable(screens: &mut [Canvas], bbox: &mut BoundingBox) {
-    screens[Screen::Main.index()].set_clip_rect(None);
-    bbox.set_clip(None);
+fn execute_scissor(screens: &mut [Canvas], bbox: &mut BoundingBox, rect: Option<Rect>) {
+    screens[Screen::Main.index()].set_clip_rect(rect.map(pixel_rect));
+    bbox.set_clip(rect);
 }
 
 /// A queued glyph, marking its box on the main screen.
