@@ -384,11 +384,8 @@ impl RdDisplay {
         crate::rd2d::host::set_current_window(window.clone());
         let gpu_capture = std::env::var("UQM_RD2D_GPU_CAPTURE").as_deref() == Ok("1");
         let gpu_sprites_enabled = std::env::var("UQM_RD2D_GPU_SPRITES").as_deref() == Ok("1");
-        let gpu = Gpu::open(
-            event_loop.owned_display_handle(),
-            window.clone(),
-            gpu_capture,
-        )?;
+        let display_handle = event_loop.owned_display_handle();
+        let gpu = Gpu::open(display_handle, window.clone(), gpu_capture)?;
         let gpu_sprites = gpu_sprites_enabled.then(|| GpuSprites::new(&gpu.device));
         #[cfg(feature = "debug-process")]
         let os_window_number = crate::rd2d::host::macos_window_number(&window)?;
