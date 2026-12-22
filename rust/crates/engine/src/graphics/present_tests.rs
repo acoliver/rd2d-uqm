@@ -1,6 +1,8 @@
 use super::*;
 use crate::graphics::{dcq::Screen, geometry::Color};
-use crate::host::{Layer, PresentFrame, WindowToken};
+#[cfg(feature = "debug-process")]
+use crate::host::WindowToken;
+use crate::host::{Layer, PresentFrame};
 use std::{cell::RefCell, rc::Rc};
 
 type Events = Rc<RefCell<Vec<&'static str>>>;
