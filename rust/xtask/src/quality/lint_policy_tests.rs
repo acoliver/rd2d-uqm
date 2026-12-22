@@ -36,13 +36,25 @@ edition = "2021"
 workspace = true
 "#;
 
-const ALLOWLIST: &str = r#"allowed_lints = [
-    "dead_code",
-    "deprecated",
-    "non_upper_case_globals",
-    "clippy::type_complexity",
+const ALLOWLIST: &str = r#"sites = [
+    { path = "rust/crates/example/src/lib.rs", lint = "dead_code", count = 1 },
 ]
 "#;
+
+fn sites_for(entries: &[(&str, &str, u64)]) -> String {
+    let mut out = String::from("sites = [\n");
+    for (path, lint, count) in entries {
+        out.push_str(&format!(
+            "    {{ path = \"{path}\", lint = \"{lint}\", count = {count} }},\n"
+        ));
+    }
+    out.push_str("]\n");
+    out
+}
+
+fn baseline_with(sites: &str) -> String {
+    format!("layers = true\n\n[lint_policy]\n{sites}")
+}
 
 fn tree() -> tempfile::TempDir {
     let directory = tempfile::tempdir().unwrap();
@@ -53,9 +65,13 @@ fn tree() -> tempfile::TempDir {
     write(
         root,
         "rust/xtask/quality-baseline.toml",
-        &format!("layers = true\n\n[lint_policy]\n{ALLOWLIST}"),
+        &baseline_with(ALLOWLIST),
     );
-    write(root, "rust/crates/example/src/lib.rs", "#[allow(dead_code)]\nfn f() {}\n");
+    write(
+        root,
+        "rust/crates/example/src/lib.rs",
+        "#[allow(dead_code)]\nfn f() {}\n",
+    );
     directory
 }
 
@@ -137,6 +153,24 @@ fn lint_policy_accepts_listed_lints_in_every_form() {
     let directory = tree();
     write(
         directory.path(),
+        "rust/xtask/quality-baseline.toml",
+        &baseline_with(&sites_for(&[
+            ("rust/crates/example/src/lib.rs", "dead_code", 1),
+            ("rust/crates/example/src/lib.rs", "deprecated", 1),
+            (
+                "rust/crates/example/src/lib.rs",
+                "clippy::type_complexity",
+                1,
+            ),
+            (
+                "rust/crates/example/src/lib.rs",
+                "non_upper_case_globals",
+                1,
+            ),
+        ])),
+    );
+    write(
+        directory.path(),
         "rust/crates/example/src/lib.rs",
         "#![allow(\n    dead_code,\n    reason = \"fixture\"\n)]\n#[cfg_attr(test, allow(deprecated))]\n#[allow(clippy::type_complexity, non_upper_case_globals)]\nfn f() {}\n",
     );
@@ -148,6 +182,11 @@ fn lint_policy_ignores_attributes_in_comments_and_strings() {
     let directory = tree();
     write(
         directory.path(),
+        "rust/xtask/quality-baseline.toml",
+        &baseline_with(&sites_for(&[])),
+    );
+    write(
+        directory.path(),
         "rust/crates/example/src/lib.rs",
         "// #[allow(clippy::unwrap_used)]\nconst S: &str = \"#[allow(clippy::unwrap_used)]\";\nfn f() {}\n",
     );
@@ -157,9 +196,94 @@ fn lint_policy_ignores_attributes_in_comments_and_strings() {
 #[test]
 fn lint_policy_rejects_a_missing_allowlist() {
     let directory = tree();
-    write(directory.path(), "rust/xtask/quality-baseline.toml", "layers = true\n");
+    write(
+        directory.path(),
+        "rust/xtask/quality-baseline.toml",
+        "layers = true\n",
+    );
     let error = lint_policy::check(directory.path()).unwrap_err();
     assert!(error.contains("quality-baseline.toml"), "{error}");
+}
+
+#[test]
+fn lint_policy_rejects_a_new_site_of_a_listed_lint_in_an_unlisted_file() {
+    let directory = tree();
+    write(
+        directory.path(),
+        "rust/crates/example/src/other.rs",
+        "#[allow(dead_code)]\nfn g() {}\n",
+    );
+    let error = lint_policy::check(directory.path()).unwrap_err();
+    assert!(error.contains("other.rs"), "{error}");
+    assert!(error.contains("dead_code"), "{error}");
+}
+
+#[test]
+fn lint_policy_rejects_an_extra_occurrence_in_a_listed_file() {
+    let directory = tree();
+    write(
+        directory.path(),
+        "rust/crates/example/src/lib.rs",
+        "#[allow(dead_code)]\nfn f() {}\n#[allow(dead_code)]\nfn g() {}\n",
+    );
+    let error = lint_policy::check(directory.path()).unwrap_err();
+    assert!(error.contains("lib.rs"), "{error}");
+    assert!(error.contains("dead_code"), "{error}");
+}
+
+#[test]
+fn lint_policy_rejects_a_stale_higher_count() {
+    let directory = tree();
+    write(
+        directory.path(),
+        "rust/xtask/quality-baseline.toml",
+        &baseline_with(&sites_for(&[(
+            "rust/crates/example/src/lib.rs",
+            "dead_code",
+            2,
+        )])),
+    );
+    let error = lint_policy::check(directory.path()).unwrap_err();
+    assert!(
+        error.contains("stale") || error.contains("count"),
+        "{error}"
+    );
+}
+
+#[test]
+fn lint_policy_counts_allow_and_cfg_attr_as_separate_occurrences() {
+    let directory = tree();
+    write(
+        directory.path(),
+        "rust/crates/example/src/lib.rs",
+        "#[allow(dead_code)]\n#[cfg_attr(test, allow(dead_code))]\nfn f() {}\n",
+    );
+    assert!(lint_policy::check(directory.path()).is_err());
+}
+
+#[test]
+fn lint_policy_rejects_duplicate_and_zero_count_site_entries() {
+    let directory = tree();
+    write(
+        directory.path(),
+        "rust/xtask/quality-baseline.toml",
+        &baseline_with(&sites_for(&[
+            ("rust/crates/example/src/lib.rs", "dead_code", 1),
+            ("rust/crates/example/src/lib.rs", "dead_code", 1),
+        ])),
+    );
+    assert!(lint_policy::check(directory.path()).is_err());
+    let directory = tree();
+    write(
+        directory.path(),
+        "rust/xtask/quality-baseline.toml",
+        &baseline_with(&sites_for(&[(
+            "rust/crates/example/src/lib.rs",
+            "dead_code",
+            0,
+        )])),
+    );
+    assert!(lint_policy::check(directory.path()).is_err());
 }
 
 #[test]
