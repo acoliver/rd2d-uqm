@@ -88,7 +88,7 @@ fn wait_set_tap_assert_finish_reports_each_callback() {
 
 #[test]
 fn zero_wait_and_minimal_tap_advance_in_four_callbacks() {
-    let actions = vec![
+    let actions = [
         Action::WaitInputTicks(WaitInputTicksStep { count: 0 }),
         Action::TapMenuKey(TapMenuKeyStep {
             key: MenuKey::Down,
