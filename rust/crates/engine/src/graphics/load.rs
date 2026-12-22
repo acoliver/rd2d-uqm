@@ -218,7 +218,7 @@ struct CelBounds<'a> {
 fn cel_images(
     files: &dyn Files,
     file: &mut FileStream,
-    bounds: CelBounds<'_>,
+    bounds: &CelBounds<'_>,
     path_name: &str,
     mut timing: Option<&mut ImageTiming>,
 ) -> Result<(Vec<(Decoded, AniData)>, Option<FileError>), FileError> {
@@ -236,7 +236,7 @@ fn cel_images(
         match load_image(
             files,
             &[bounds.prefix, &name].concat(),
-            timing.as_mut().map(|t| &mut *t),
+            timing.as_deref_mut(),
         ) {
             Ok(image) => images.push((image, ani)),
             Err(error) => {
@@ -317,7 +317,7 @@ pub(crate) fn load_cel(
     let (images, failure) = cel_images(
         files.as_ref(),
         file,
-        CelBounds {
+        &CelBounds {
             prefix,
             position,
             length,
