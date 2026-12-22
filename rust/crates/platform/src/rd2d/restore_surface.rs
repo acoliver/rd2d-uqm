@@ -73,7 +73,7 @@ pub(crate) fn retry_startup_drawable(
     Ok(outcome)
 }
 
-impl<'a, 'window> ReconfigureMutators for BorrowingReconfigureMutators<'a, 'window> {
+impl ReconfigureMutators for BorrowingReconfigureMutators<'_, '_> {
     fn set_fullscreen_mode(&mut self, flags: i32) -> Result<(), String> {
         let fullscreen = if flags & GFXFLAGS_FULLSCREEN != 0 {
             let monitor = self.window.current_monitor();
@@ -361,7 +361,7 @@ mod tests {
         let mut mutators = FakeReconfigureMutators::new();
         let mut records = 0;
         reconfigure_body(&mut delivery, &mut mutators, 0, 800, 600, &mut || {
-            records += 1
+            records += 1;
         })
         .unwrap();
         assert_eq!(
@@ -416,7 +416,7 @@ mod tests {
         for (width, height) in [(0, 600), (800, 0), (-1, 600)] {
             let error =
                 reconfigure_body(&mut delivery, &mut mutators, 0, width, height, &mut || {
-                    records += 1
+                    records += 1;
                 })
                 .expect_err("guard rejects");
             assert_eq!(error, "invalid video dimensions");
