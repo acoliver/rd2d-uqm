@@ -7,6 +7,9 @@ mod budgets;
 mod cfg;
 mod deps;
 mod layers;
+pub(crate) mod lint_policy;
+#[cfg(test)]
+mod lint_policy_tests;
 mod macros;
 pub(crate) mod metrics;
 mod recorded;

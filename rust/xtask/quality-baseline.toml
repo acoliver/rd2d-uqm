@@ -2,6 +2,18 @@
 layers = true
 coverage_capture = ["uqm::comm::races"]
 
+# Lint suppressions that may appear in Rust sources. `cargo xtask clippy`
+# rejects any #[allow(...)] / #[expect(...)] naming a clippy or rust lint
+# outside this list, and rejects package manifests that do not carry exactly
+# `[lints] workspace = true`. This file is protected with rust/xtask/.
+[lint_policy]
+allowed_lints = [
+    "dead_code",
+    "deprecated",
+    "non_upper_case_globals",
+    "clippy::type_complexity",
+]
+
 [entry]
 "complexity|cognitive|uqm-content::comm::races::arilou::<Dialogue<'_,A>>::arilou_home" = 80
 "complexity|cognitive|uqm-content::comm::races::arilou::<Dialogue<'_,A>>::friendly_space_arilou" = 33
