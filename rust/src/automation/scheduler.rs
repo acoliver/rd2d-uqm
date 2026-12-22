@@ -8,6 +8,8 @@
 
 mod assertions;
 mod battle_waits;
+#[cfg(test)]
+mod script_run_tests;
 mod state;
 use assertions::reduce_capture_and_assertion;
 
@@ -3750,123 +3752,6 @@ mod budgeted_wait_tests {
                 "{:?} cannot run in {wrong:?}",
                 script[0]
             );
-        }
-    }
-}
-
-#[cfg(test)]
-mod property_tests {
-    use super::*;
-    use crate::automation::script::{
-        ActivityAssertion, SetMenuKeyStep, TapMenuKeyStep, WaitInputTicksStep,
-    };
-    use proptest::prelude::*;
-
-    fn small_actions() -> impl Strategy<Value = Vec<Action>> {
-        prop::collection::vec(
-            prop_oneof![
-                (0u64..5).prop_map(|c| Action::WaitInputTicks(WaitInputTicksStep { count: c })),
-                (0u64..6u64).prop_map(|i| {
-                    Action::SetMenuKey(SetMenuKeyStep {
-                        key: MenuKey::from_index(5 + i as u8).unwrap_or(MenuKey::Down),
-                        value: 1,
-                    })
-                }),
-                (0u64..4, 0u64..3).prop_map(|(h, s)| {
-                    Action::TapMenuKey(TapMenuKeyStep {
-                        key: MenuKey::Down,
-                        value: 1,
-                        hold: h.max(1),
-                        settle: s,
-                    })
-                }),
-                Just(Action::AssertActivity(ActivityAssertion {
-                    mask: 0,
-                    equals: 0
-                })),
-            ],
-            1..5,
-        )
-        .prop_map(|mut actions| {
-            actions.push(Action::Finish);
-            actions
-        })
-    }
-
-    proptest! {
-        /// No counter wrap: state_version and capture_generation use checked
-        /// arithmetic (REQ-SCHED-003); overflow is a typed terminal failure.
-        #[test]
-        fn state_never_panics(actions in small_actions()) {
-            let config = SchedulerConfig { actions: &actions, transitions: &[] };
-            let mut state = SchedulerState::initial();
-            for _ in 0..100 {
-                let t = scheduler_reduce(&state, &config, SchedulerEvent::AdmittedInput);
-                state = t.new_state;
-                if state.is_terminal() {
-                    break;
-                }
-            }
-        }
-
-        /// Terminal state is absorbing: once terminal, all events return the same state.
-        #[test]
-        fn terminal_absorbing(actions in small_actions()) {
-            let config = SchedulerConfig { actions: &actions, transitions: &[] };
-            let mut state = SchedulerState::initial();
-            // Run until terminal
-            for _ in 0..200 {
-                let t = scheduler_reduce(&state, &config, SchedulerEvent::AdmittedInput);
-                state = t.new_state;
-                if state.is_terminal() {
-                    break;
-                }
-            }
-            if state.is_terminal() {
-                let t1 = scheduler_reduce(&state, &config, SchedulerEvent::AdmittedInput);
-                let t2 = scheduler_reduce(
-                    &state,
-                    &config,
-                    SchedulerEvent::CommittedPresent { generation: CaptureGeneration(0) },
-                );
-                prop_assert_eq!(t1.new_state, state);
-                prop_assert_eq!(t2.new_state, state);
-                prop_assert!(t1.effects.is_empty());
-                prop_assert!(t2.effects.is_empty());
-            }
-        }
-
-        /// Deterministic replay: the same event sequence produces the same state sequence.
-        #[test]
-        fn deterministic_replay(actions in small_actions()) {
-            let config = SchedulerConfig { actions: &actions, transitions: &[] };
-
-            let run1: Vec<SchedulerState> = {
-                let mut s = SchedulerState::initial();
-                let mut results = vec![s];
-                for _ in 0..50 {
-                    let t = scheduler_reduce(&s, &config, SchedulerEvent::AdmittedInput);
-                    s = t.new_state;
-                    results.push(s);
-                    if s.is_terminal() { break; }
-                }
-                results
-            };
-
-            let run2: Vec<SchedulerState> = {
-                let mut s = SchedulerState::initial();
-                let mut results = vec![s];
-                for _ in 0..50 {
-                    let t = scheduler_reduce(&s, &config, SchedulerEvent::AdmittedInput);
-                    s = t.new_state;
-                    results.push(s);
-                    if s.is_terminal() { break; }
-                }
-                results
-            };
-
-            prop_assert_eq!(run1, run2);
-
         }
     }
 }
