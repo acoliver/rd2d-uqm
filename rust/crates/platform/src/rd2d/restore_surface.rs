@@ -476,6 +476,15 @@ mod tests {
             "the resize request follows retirement"
         );
         assert_eq!(delivery.service(armed), None);
+
+        // Resize fails: the retirement still stands.
+        let (mut delivery, armed, _) = queued_restore_receipt();
+        let error = retire_restore_for_acquired_reconfigure(&mut delivery, (800, 600), |_| {
+            Err("RD2D resize failed: test error".into())
+        })
+        .expect_err("resize fails");
+        assert_eq!(error, "RD2D resize failed: test error");
+        assert_eq!(delivery.service(armed), None);
     }
 
     #[test]
