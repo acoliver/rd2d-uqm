@@ -784,21 +784,7 @@ impl NativeObservationSession {
             }
             Err(error) => return Err(io::Error::other(error)),
         };
-        let diagnostic = serde_json::to_vec_pretty(&serde_json::json!({
-            "schema": "uqm-native-observation-diagnostic-v1",
-            "state": state,
-            "observed": observed,
-            "client_contained": observed.os_bounds.contains(state.client_bounds),
-        }))
-        .map_err(io::Error::other)?;
-        write_bytes_atomic_noclobber(
-            &self.evidence_root.join(format!(
-                "os-observation-{}-{}.json",
-                state.committed_presentation, observer.sequence
-            )),
-            &diagnostic,
-        )
-        .map_err(io::Error::other)?;
+        self.write_os_observation_diagnostic(&state, &observed, observer.sequence)?;
         super::native_window::verify_claimed_window(&state, &observed).map_err(io::Error::other)?;
         if !observed.visible || observed.minimized {
             if self.first_visible_presentation.is_some() {
@@ -825,56 +811,18 @@ impl NativeObservationSession {
             client_bounds: state.client_bounds,
             os_bounds: observed.os_bounds,
         };
-        if state.semantic.accepted_player_inputs < self.recorded_input_events
-            || state.semantic.verified_battle_frames < self.recorded_battle_frames
-        {
-            return Err(io::Error::other(
-                "native semantic snapshot counters regressed",
-            ));
-        }
-        self.recorded_input_events = state.semantic.accepted_player_inputs;
-        self.recorded_battle_frames = state.semantic.verified_battle_frames;
-        self.proof
-            .observe_visible(NativeWindowObservation {
-                binding: binding.clone(),
-                committed_presentation: state.committed_presentation,
-                visible: observed.visible,
-                minimized: observed.minimized,
-                semantic: state.semantic,
-            })
-            .map_err(|error| {
-                io::Error::other(format!("record native-window observation: {error:?}"))
-            })?;
+        self.check_and_record_semantic_counters(&state)?;
+        self.record_visible_observation(&state, &observed, &binding)?;
         self.first_visible_presentation
             .get_or_insert(state.committed_presentation);
-        let stage = self.linked_stage(&state)?;
-        if let Some(stage) = stage {
-            self.capture_stage(
-                observer,
-                &observed,
-                binding.clone(),
-                HeldPresentation {
-                    barrier_started,
-                    committed_presentation: state.committed_presentation,
-                    semantic: state.semantic,
-                },
-                stage,
-            )?;
-        }
-        for action_index in checkpoints {
-            self.capture_stage(
-                observer,
-                &observed,
-                binding.clone(),
-                HeldPresentation {
-                    barrier_started,
-                    committed_presentation: state.committed_presentation,
-                    semantic: state.semantic,
-                },
-                NativeScreenshotStage::Checkpoint { action_index },
-            )?;
-            self.checkpoint_count += 1;
-        }
+        self.capture_linked_stage_and_checkpoints(
+            observer,
+            &observed,
+            &binding,
+            barrier_started,
+            &state,
+            checkpoints,
+        )?;
         let after = self
             .state_reader
             .read(&self.nonce, identity.pid, self.requested_bounds)
@@ -885,6 +833,94 @@ impl NativeObservationSession {
             ));
         }
         self.acknowledge_publication(&state)
+    }
+
+    fn write_os_observation_diagnostic(
+        &self,
+        state: &NativeWindowChildState,
+        observed: &ObservedNativeWindow,
+        sequence: u64,
+    ) -> io::Result<()> {
+        let diagnostic = serde_json::to_vec_pretty(&serde_json::json!({
+            "schema": "uqm-native-observation-diagnostic-v1",
+            "state": state,
+            "observed": observed,
+            "client_contained": observed.os_bounds.contains(state.client_bounds),
+        }))
+        .map_err(io::Error::other)?;
+        write_bytes_atomic_noclobber(
+            &self.evidence_root.join(format!(
+                "os-observation-{}-{}.json",
+                state.committed_presentation, sequence
+            )),
+            &diagnostic,
+        )
+        .map_err(io::Error::other)
+    }
+
+    fn check_and_record_semantic_counters(
+        &mut self,
+        state: &NativeWindowChildState,
+    ) -> io::Result<()> {
+        if state.semantic.accepted_player_inputs < self.recorded_input_events
+            || state.semantic.verified_battle_frames < self.recorded_battle_frames
+        {
+            return Err(io::Error::other(
+                "native semantic snapshot counters regressed",
+            ));
+        }
+        self.recorded_input_events = state.semantic.accepted_player_inputs;
+        self.recorded_battle_frames = state.semantic.verified_battle_frames;
+        Ok(())
+    }
+
+    fn record_visible_observation(
+        &mut self,
+        state: &NativeWindowChildState,
+        observed: &ObservedNativeWindow,
+        binding: &NativeWindowBinding,
+    ) -> io::Result<()> {
+        self.proof
+            .observe_visible(NativeWindowObservation {
+                binding: binding.clone(),
+                committed_presentation: state.committed_presentation,
+                visible: observed.visible,
+                minimized: observed.minimized,
+                semantic: state.semantic,
+            })
+            .map_err(|error| {
+                io::Error::other(format!("record native-window observation: {error:?}"))
+            })
+    }
+
+    fn capture_linked_stage_and_checkpoints(
+        &mut self,
+        observer: &mut BoundedNativeObserver,
+        observed: &ObservedNativeWindow,
+        binding: &NativeWindowBinding,
+        barrier_started: Instant,
+        state: &NativeWindowChildState,
+        checkpoints: Vec<usize>,
+    ) -> io::Result<()> {
+        let held = || HeldPresentation {
+            barrier_started,
+            committed_presentation: state.committed_presentation,
+            semantic: state.semantic,
+        };
+        if let Some(stage) = self.linked_stage(state)? {
+            self.capture_stage(observer, observed, binding.clone(), held(), stage)?;
+        }
+        for action_index in checkpoints {
+            self.capture_stage(
+                observer,
+                observed,
+                binding.clone(),
+                held(),
+                NativeScreenshotStage::Checkpoint { action_index },
+            )?;
+            self.checkpoint_count += 1;
+        }
+        Ok(())
     }
 
     fn linked_stage(
