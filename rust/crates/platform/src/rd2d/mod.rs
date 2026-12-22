@@ -36,6 +36,7 @@ mod open;
 mod present;
 mod restore_surface;
 mod upscale;
+mod window;
 use gpu_compose::GpuCompose;
 use gpu_sprites::GpuSprites;
 use restore_surface::{PresentSurface, ReconfigureMutators};
@@ -220,31 +221,8 @@ impl RdDisplay {
         eprintln!(
             "RD2D_INIT: flags=0x{flags:x} ({flags}) width={width} height={height} pin={ENGINE_PIN}"
         );
-        let mut attributes = winit::window::Window::default_attributes()
-            .with_title(WINDOW_TITLE)
-            .with_inner_size(winit::dpi::PhysicalSize::new(
-                width.max(1) as u32,
-                height.max(1) as u32,
-            ));
-        if let Some((x, y)) = native_position {
-            // A decorated client can exceed the work area once the menu bar
-            // and Dock are included, and Cocoa then moves it on activation.
-            // Proof placement is borderless and explicit.
-            attributes = attributes
-                .with_decorations(false)
-                .with_position(winit::dpi::PhysicalPosition::new(x, y));
-        }
-        attributes = attributes.with_fullscreen(startup_fullscreen(flags));
-        // The event loop's `create_window` is deprecated in favour of
-        // `ActiveEventLoop::create_window`, which needs a running loop; the
-        // presenter creates its window before the loop runs, so use the
-        // `EventLoop` entry point and allow the deprecation locally.
-        #[allow(deprecated)]
-        let window = std::sync::Arc::new(
-            event_loop
-                .create_window(attributes)
-                .map_err(|e| format!("window creation failed: {e}"))?,
-        );
+        let attributes = window::window_attributes(flags, native_position, width, height);
+        let window = window::create_window(event_loop, attributes)?;
         crate::rd2d::host::set_current_window(window.clone());
         let gpu_capture = std::env::var("UQM_RD2D_GPU_CAPTURE").as_deref() == Ok("1");
         let gpu_sprites_enabled = std::env::var("UQM_RD2D_GPU_SPRITES").as_deref() == Ok("1");
