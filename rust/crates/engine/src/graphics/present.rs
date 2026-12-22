@@ -654,6 +654,67 @@ mod tests {
     }
 
     #[test]
+    fn image_draws_present_a_frame_only_when_they_land_on_the_main_screen() {
+        use crate::graphics::{dcq::Screen, geometry::DrawMode, image::Image};
+
+        let own = Color::rgb(31, 67, 99);
+        let fill = Color::rgb(113, 151, 193);
+        for (filled, dest, expected) in [
+            (false, Screen::Main, vec![own]),
+            (true, Screen::Main, vec![fill]),
+            (false, Screen::Extra, vec![]),
+            (true, Screen::Extra, vec![]),
+        ] {
+            let shown = Rc::new(RefCell::new(Shown::default()));
+            let renderer = Renderer::new();
+            renderer.init(
+                VideoMode::default(),
+                Some(Presentation {
+                    display: Box::new(Recorder(shown.clone())),
+                    observer: None,
+                    marker: None,
+                }),
+            );
+            renderer.with(|g| {
+                let image = g.images.insert(Image::true_color(1, 1, false));
+                let (x, y, mode) = (3, 4, DrawMode::REPLACE);
+                let (scale, scale_mode) = (0, 0);
+                g.images
+                    .get_mut(&image)
+                    .canvas_mut()
+                    .set_pixel(0, 0, 0x1f43_6300);
+                g.enqueue(if filled {
+                    DrawCommand::FilledImage {
+                        image,
+                        x,
+                        y,
+                        color: fill,
+                        mode,
+                        scale,
+                        scale_mode,
+                        dest,
+                    }
+                } else {
+                    DrawCommand::Image {
+                        image,
+                        x,
+                        y,
+                        colormap: None,
+                        mode,
+                        scale,
+                        scale_mode,
+                        dest,
+                    }
+                });
+            });
+            renderer.flush_ex(true);
+            renderer.swap_buffers(Redraw::No);
+            assert_eq!(shown.borrow().pixels, expected, "{filled} {dest:?}");
+            drop(renderer.uninit());
+        }
+    }
+
+    #[test]
     fn reconfigure_is_an_ordered_barrier_and_callback_appends_drain_without_a_final_swap() {
         use crate::graphics::{context::LoadedContext, drawable::LoadedDrawable, geometry::Point};
 
