@@ -1,7 +1,4 @@
-//! Window creation for `RdDisplay::open`, split out of `mod.rs`:
-//! attribute construction, then the deprecated `EventLoop::create_window`
-//! entry point. The attribute order, minimum size, borderless placement
-//! and fullscreen-last rule are unchanged.
+//! The window `RdDisplay::open` presents to: its attributes and its creation.
 
 use super::{startup_fullscreen, WINDOW_TITLE};
 
