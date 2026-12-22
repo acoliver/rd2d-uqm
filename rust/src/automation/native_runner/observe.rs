@@ -7,8 +7,8 @@ use super::{
     HeldPresentation, NativeObservationSession,
 };
 use crate::automation::{
-    NativeScreenshotStage, NativeWindowBinding, NativeWindowChildState, NativeWindowObservation,
-    NativeWindowObserverError, ObservedNativeWindow, ProcessIdentity,
+    native_window, NativeScreenshotStage, NativeWindowBinding, NativeWindowChildState,
+    NativeWindowObservation, NativeWindowObserverError, ObservedNativeWindow, ProcessIdentity,
 };
 use std::io;
 use std::time::Instant;
@@ -36,12 +36,12 @@ impl NativeObservationSession {
             return Ok(());
         };
         self.write_os_observation_diagnostic(&state, &observed, observer.sequence)?;
-        super::native_window::verify_claimed_window(&state, &observed).map_err(io::Error::other)?;
+        native_window::verify_claimed_window(&state, &observed).map_err(io::Error::other)?;
         if !self.window_is_bound(&observed, &state)? {
             return self.hold_unbound_publication(&state);
         }
-        super::native_window::verify_client_crop(&state, &observed).map_err(io::Error::other)?;
-        self.record_visible_and_capture(&mut VisibleCapture {
+        native_window::verify_client_crop(&state, &observed).map_err(io::Error::other)?;
+        self.record_visible_and_capture(VisibleCapture {
             identity,
             observer,
             observed: &observed,
@@ -49,7 +49,8 @@ impl NativeObservationSession {
             state: &state,
             checkpoints,
         })?;
-        self.verify_state_unchanged(identity, &state)
+        self.verify_state_unchanged(identity, &state)?;
+        self.acknowledge_publication(&state)
     }
 
     /// Read the first publication for this poll. `None` means there is no
@@ -84,12 +85,12 @@ impl NativeObservationSession {
     /// found before the first visible presentation, so `observe` returns
     /// `Ok(())`.
     fn observe_window(
-        &mut self,
+        &self,
         identity: &ProcessIdentity,
         observer: &mut BoundedNativeObserver,
         state: &NativeWindowChildState,
     ) -> io::Result<Option<ObservedNativeWindow>> {
-        let expected_id = super::native_window::expected_window_id(
+        let expected_id = native_window::expected_window_id(
             self.proof.bound_window_id().or(self.provisional_window_id),
             state,
         )
@@ -135,7 +136,7 @@ impl NativeObservationSession {
 
     /// Read the state again and confirm the captures did not change it.
     fn verify_state_unchanged(
-        &mut self,
+        &self,
         identity: &ProcessIdentity,
         state: &NativeWindowChildState,
     ) -> io::Result<()> {
@@ -148,12 +149,12 @@ impl NativeObservationSession {
                 "native publication changed during capture",
             ));
         }
-        self.acknowledge_publication(state)
+        Ok(())
     }
 
     /// Record the visible observation and capture the linked stage and
     /// checkpoints, then leave `first_visible_presentation` set.
-    fn record_visible_and_capture(&mut self, capture: &mut VisibleCapture<'_>) -> io::Result<()> {
+    fn record_visible_and_capture(&mut self, capture: VisibleCapture<'_>) -> io::Result<()> {
         let binding = NativeWindowBinding {
             process: native_identity(capture.identity, &self.nonce),
             window_id: capture.observed.window_id,
@@ -164,14 +165,7 @@ impl NativeObservationSession {
         self.record_visible_observation(capture.state, capture.observed, &binding)?;
         self.first_visible_presentation
             .get_or_insert(capture.state.committed_presentation);
-        self.capture_linked_stage_and_checkpoints(&CaptureLinkedInputs {
-            observer: &mut *capture.observer,
-            observed: capture.observed,
-            binding,
-            barrier_started: capture.barrier_started,
-            state: capture.state,
-            checkpoints: &capture.checkpoints,
-        })
+        self.capture_linked_stage_and_checkpoints(capture, &binding)
     }
 
     fn write_os_observation_diagnostic(
@@ -234,44 +228,31 @@ impl NativeObservationSession {
 
     fn capture_linked_stage_and_checkpoints(
         &mut self,
-        inputs: &CaptureLinkedInputs<'_>,
+        capture: VisibleCapture<'_>,
+        binding: &NativeWindowBinding,
     ) -> io::Result<()> {
-        let CaptureLinkedInputs {
+        let VisibleCapture {
             observer,
             observed,
-            binding,
             barrier_started,
             state,
             checkpoints,
-        } = inputs;
-        let held = || HeldPresentation {
-            barrier_started: *barrier_started,
+            ..
+        } = capture;
+        let held = HeldPresentation {
+            barrier_started,
             committed_presentation: state.committed_presentation,
             semantic: state.semantic,
         };
         if let Some(stage) = self.linked_stage(state)? {
-            self.capture_stage(observer, observed, binding.clone(), held(), stage)?;
+            self.capture_stage(observer, observed, binding.clone(), held, stage)?;
         }
-        self.capture_checkpoints(&mut CheckpointCapture {
-            observer,
-            observed,
-            binding,
-            held: HeldPresentation {
-                barrier_started: *barrier_started,
-                committed_presentation: state.committed_presentation,
-                semantic: state.semantic,
-            },
-            checkpoints,
-        })
-    }
-
-    fn capture_checkpoints(&mut self, capture: &mut CheckpointCapture<'_>) -> io::Result<()> {
-        for action_index in capture.checkpoints.iter().copied() {
+        for action_index in checkpoints {
             self.capture_stage(
-                capture.observer,
-                capture.observed,
-                capture.binding.clone(),
-                capture.held.clone(),
+                observer,
+                observed,
+                binding.clone(),
+                held,
                 NativeScreenshotStage::Checkpoint { action_index },
             )?;
             self.checkpoint_count += 1;
@@ -289,25 +270,4 @@ struct VisibleCapture<'a> {
     barrier_started: Instant,
     state: &'a NativeWindowChildState,
     checkpoints: Vec<usize>,
-}
-
-/// The values `capture_checkpoints` needs. Bundled so the helper takes one
-/// argument instead of one per value.
-struct CheckpointCapture<'a> {
-    observer: &'a mut BoundedNativeObserver,
-    observed: &'a ObservedNativeWindow,
-    binding: &'a NativeWindowBinding,
-    held: HeldPresentation,
-    checkpoints: &'a [usize],
-}
-
-/// Values the linked-stage and checkpoint capture needs. Bundled so the
-/// capture helper takes one argument instead of one per value.
-struct CaptureLinkedInputs<'a> {
-    observer: &'a mut BoundedNativeObserver,
-    observed: &'a ObservedNativeWindow,
-    binding: NativeWindowBinding,
-    barrier_started: Instant,
-    state: &'a NativeWindowChildState,
-    checkpoints: &'a [usize],
 }
