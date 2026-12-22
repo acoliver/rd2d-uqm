@@ -44,7 +44,7 @@ fn allowed_sites(root: &Path) -> Result<BTreeMap<(String, String), u64>, String>
         let mut lint_s: Option<String> = None;
         let mut count: Option<u64> = None;
         for (key, item) in table {
-            let key_str: &str = &key;
+            let key_str: &str = key;
             match key_str {
                 "path" => {
                     if path_s.is_some() {
