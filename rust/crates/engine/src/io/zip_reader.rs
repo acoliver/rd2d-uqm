@@ -52,10 +52,11 @@ impl ZipReadTiming {
     }
 
     fn record(start: Duration, indexed: Duration) {
+        let now = elapsed();
         let mut totals = Self::snapshot();
         totals.entries += 1;
         totals.open_index += indexed.saturating_sub(start);
-        totals.inflate_validate += elapsed().saturating_sub(indexed);
+        totals.inflate_validate += now.saturating_sub(indexed);
         ZIP_READS.set(totals);
     }
 }
