@@ -62,6 +62,7 @@ mod parity;
 #[cfg(feature = "native")]
 mod process;
 pub mod quality;
+mod replay_nightly;
 
 /// What the game is built with: Rust audio and the normal Cargo game target.
 #[cfg(feature = "native")]

@@ -93,6 +93,7 @@ fn run_arguments(arguments: impl IntoIterator<Item = String>) -> Result<(), Stri
         "coverage" => coverage::run(&root, &extra),
         "deny" => deny::run(&root, &extra),
         "parity" => parity::run(&root, &extra),
+        "replay-nightly" => replay_nightly::run(&root, &extra),
         "native-battle-diff" => native_battle_diff::run(&extra),
         #[cfg(feature = "native")]
         "native" => native_cli::run(&root, &extra),
@@ -111,7 +112,7 @@ fn run_arguments(arguments: impl IntoIterator<Item = String>) -> Result<(), Stri
 }
 
 fn usage() -> String {
-    "usage: cargo xtask <quality|clippy|coverage|deny|parity|native-battle-diff> or cargo xtask-native <debug|release|test|native>".into()
+    "usage: cargo xtask <quality|clippy|coverage|deny|parity|native-battle-diff|replay-nightly> or cargo xtask-native <debug|release|test|native>".into()
 }
 
 /// Find the requested checkout at run time before checking that this binary
