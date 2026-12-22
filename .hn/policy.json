@@ -29,7 +29,13 @@
     "paths": [
       ".hn/",
       ".github/",
-      "AGENTS.md"
+      "AGENTS.md",
+      ".clippy.toml",
+      ".rustfmt.toml",
+      "rust/xtask/",
+      "rust/clippy.toml",
+      "rust/.cargo/",
+      "rust/deny.toml"
     ],
     "trustedReviewers": [
       "478149c3b4829558ffddddfbcca1b5f989d92bffcb3ab2697d2fedb4890ac232"
