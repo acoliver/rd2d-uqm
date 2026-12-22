@@ -275,24 +275,11 @@ fn modifier_key(code: KeyCode) -> Option<i32> {
 }
 
 fn named_key(named: NamedKey) -> Option<i32> {
+    function_key(named).or_else(|| other_named_key(named))
+}
+
+fn function_key(named: NamedKey) -> Option<i32> {
     Some(match named {
-        NamedKey::Backspace => sdl::SDLK_BACKSPACE,
-        NamedKey::Tab => sdl::SDLK_TAB,
-        NamedKey::Clear => sdl::SDLK_CLEAR,
-        NamedKey::Enter => sdl::SDLK_RETURN,
-        NamedKey::Pause => sdl::SDLK_PAUSE,
-        NamedKey::Escape => sdl::SDLK_ESCAPE,
-        NamedKey::Space => sdl::SDLK_SPACE,
-        NamedKey::Delete => sdl::SDLK_DELETE,
-        NamedKey::ArrowUp => sdl::SDLK_UP,
-        NamedKey::ArrowDown => sdl::SDLK_DOWN,
-        NamedKey::ArrowLeft => sdl::SDLK_LEFT,
-        NamedKey::ArrowRight => sdl::SDLK_RIGHT,
-        NamedKey::Insert => sdl::SDLK_INSERT,
-        NamedKey::Home => sdl::SDLK_HOME,
-        NamedKey::End => sdl::SDLK_END,
-        NamedKey::PageUp => sdl::SDLK_PAGEUP,
-        NamedKey::PageDown => sdl::SDLK_PAGEDOWN,
         NamedKey::F1 => sdl::SDLK_F1,
         NamedKey::F2 => sdl::SDLK_F2,
         NamedKey::F3 => sdl::SDLK_F3,
@@ -312,11 +299,76 @@ fn named_key(named: NamedKey) -> Option<i32> {
     })
 }
 
+fn other_named_key(named: NamedKey) -> Option<i32> {
+    Some(match named {
+        NamedKey::Backspace => sdl::SDLK_BACKSPACE,
+        NamedKey::Tab => sdl::SDLK_TAB,
+        NamedKey::Clear => sdl::SDLK_CLEAR,
+        NamedKey::Enter => sdl::SDLK_RETURN,
+        NamedKey::Pause => sdl::SDLK_PAUSE,
+        NamedKey::Escape => sdl::SDLK_ESCAPE,
+        NamedKey::Space => sdl::SDLK_SPACE,
+        NamedKey::Delete => sdl::SDLK_DELETE,
+        NamedKey::ArrowUp => sdl::SDLK_UP,
+        NamedKey::ArrowDown => sdl::SDLK_DOWN,
+        NamedKey::ArrowLeft => sdl::SDLK_LEFT,
+        NamedKey::ArrowRight => sdl::SDLK_RIGHT,
+        NamedKey::Insert => sdl::SDLK_INSERT,
+        NamedKey::Home => sdl::SDLK_HOME,
+        NamedKey::End => sdl::SDLK_END,
+        NamedKey::PageUp => sdl::SDLK_PAGEUP,
+        NamedKey::PageDown => sdl::SDLK_PAGEDOWN,
+        _ => return None,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use uqm_engine::input_port::key_name;
     use winit::event::DeviceId;
+
+    #[test]
+    fn named_keys_map_to_their_sdl_constants() {
+        let cases = [
+            (NamedKey::Backspace, sdl::SDLK_BACKSPACE),
+            (NamedKey::Tab, sdl::SDLK_TAB),
+            (NamedKey::Clear, sdl::SDLK_CLEAR),
+            (NamedKey::Enter, sdl::SDLK_RETURN),
+            (NamedKey::Pause, sdl::SDLK_PAUSE),
+            (NamedKey::Escape, sdl::SDLK_ESCAPE),
+            (NamedKey::Space, sdl::SDLK_SPACE),
+            (NamedKey::Delete, sdl::SDLK_DELETE),
+            (NamedKey::ArrowUp, sdl::SDLK_UP),
+            (NamedKey::ArrowDown, sdl::SDLK_DOWN),
+            (NamedKey::ArrowLeft, sdl::SDLK_LEFT),
+            (NamedKey::ArrowRight, sdl::SDLK_RIGHT),
+            (NamedKey::Insert, sdl::SDLK_INSERT),
+            (NamedKey::Home, sdl::SDLK_HOME),
+            (NamedKey::End, sdl::SDLK_END),
+            (NamedKey::PageUp, sdl::SDLK_PAGEUP),
+            (NamedKey::PageDown, sdl::SDLK_PAGEDOWN),
+            (NamedKey::F1, sdl::SDLK_F1),
+            (NamedKey::F2, sdl::SDLK_F2),
+            (NamedKey::F3, sdl::SDLK_F3),
+            (NamedKey::F4, sdl::SDLK_F4),
+            (NamedKey::F5, sdl::SDLK_F5),
+            (NamedKey::F6, sdl::SDLK_F6),
+            (NamedKey::F7, sdl::SDLK_F7),
+            (NamedKey::F8, sdl::SDLK_F8),
+            (NamedKey::F9, sdl::SDLK_F9),
+            (NamedKey::F10, sdl::SDLK_F10),
+            (NamedKey::F11, sdl::SDLK_F11),
+            (NamedKey::F12, sdl::SDLK_F12),
+            (NamedKey::F13, sdl::SDLK_F13),
+            (NamedKey::F14, sdl::SDLK_F14),
+            (NamedKey::F15, sdl::SDLK_F15),
+        ];
+        for (key, expected) in cases {
+            assert_eq!(named_key(key), Some(expected), "{key:?}");
+        }
+        assert_eq!(named_key(NamedKey::MediaPlayPause), None);
+    }
 
     fn key(
         logical: Key,
