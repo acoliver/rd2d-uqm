@@ -25,14 +25,15 @@ use uqm_engine::host::{
 };
 use uqm_engine::logging::diagnostic;
 use worldrunner_render_gpu::submission::SubmissionAuthority;
-use worldrunner_render_gpu::surface::{AcquiredFrame, Presenter, SurfacePolicy};
-use worldrunner_render_post::{AttachmentView, CopyOutput, CopySource, ResourceRef};
-use worldrunner_render_post::{FrameConfig, Readback};
+use worldrunner_render_gpu::surface::{AcquiredFrame, Presenter};
+use worldrunner_render_post::{CopyOutput, CopySource, FrameConfig, Readback};
 mod gpu_compose;
 mod gpu_sprites;
 pub mod host;
 pub(crate) mod input;
 pub(crate) mod joystick;
+mod open;
+mod present;
 mod restore_surface;
 mod upscale;
 use gpu_compose::GpuCompose;
@@ -488,52 +489,11 @@ impl RdDisplay {
             self.last_output = generation.filter(|_| outcome == PresentOutcome::Submitted);
         }
         let presented = match (self.gpu_capture, generation) {
-            (true, Some(generation)) => {
-                require_submitted_capture(outcome, generation)
-                    .unwrap_or_else(|error| panic!("RD2D GPU capture refused: {error}"));
-                let bytes = self
-                    .gpu
-                    .read_capture()
-                    .unwrap_or_else(|error| panic!("RD2D GPU capture failed: {error}"));
-                let rgba = normalize_bottom_first_rgba(&bytes, LOGICAL).unwrap_or_else(|error| {
-                    panic!("RD2D GPU capture normalization failed: {error}")
-                });
-                let report_capture = if generation == 0 {
-                    !std::mem::replace(&mut self.gpu_capture_logged_zero, true)
-                } else if generation > self.gpu_capture_last_logged_generation {
-                    self.gpu_capture_last_logged_generation = generation;
-                    true
-                } else {
-                    false
-                };
-                if report_capture {
-                    diagnostic(&format!(
-                        "RD2D_GPU_CAPTURE: provenance=logical-texture generation={generation} presented={} submit={}",
-                        self.presentation_count, self.submit_count
-                    ));
-                }
-                Some(PresentedFrame {
-                    count: self.presentation_count,
-                    generation,
-                    width: LOGICAL[0],
-                    height: LOGICAL[1],
-                    rgba,
-                })
-            }
+            (true, Some(generation)) => Some(self.gpu_capture(outcome, generation)),
             (true, None) => None,
-            (false, generation) => generation.map(|generation| {
-                if !present_composed_on_cpu(outcome, tail.is_some(), self.gpu.gpu_compose.is_some())
-                {
-                    compose_layers(frame, &mut self.composed);
-                }
-                PresentedFrame {
-                    count: self.presentation_count,
-                    generation,
-                    width: LOGICAL[0],
-                    height: LOGICAL[1],
-                    rgba: self.composed.clone(),
-                }
-            }),
+            (false, generation) => {
+                generation.map(|generation| self.cpu_composed(frame, outcome, tail, generation))
+            }
         };
         self.samples.clear();
         presented
@@ -757,113 +717,19 @@ impl Gpu<'static> {
         size: [u32; 2],
         gpu_capture_enabled: bool,
     ) -> Result<Gpu<'static>, String> {
-        let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
-            power_preference: wgpu::PowerPreference::HighPerformance,
-            force_fallback_adapter: false,
-            compatible_surface: Some(&surface),
-            apply_limit_buckets: false,
-        }))
-        .map_err(|e| format!("no wgpu adapter compatible with the window: {e}"))?;
-        let info = adapter.get_info();
-        // Report the real adapter selected for RD2D at startup.
-        eprintln!(
-            "RD2D_ADAPTER: {} backend={:?} driver={:?}",
-            info.name, info.backend, info.driver
-        );
-        let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
-            label: Some("uqm rd2d"),
-            required_features: wgpu::Features::empty(),
-            required_limits: presenter_limits(adapter.limits()),
-            ..Default::default()
-        }))
-        .map_err(|e| format!("device request failed: {e}"))?;
-        let (width, height) = (size[0], size[1]);
-        let format = surface
-            .get_capabilities(&adapter)
-            .formats
-            .into_iter()
-            .find(|format| *format == wgpu::TextureFormat::Bgra8Unorm)
-            .ok_or_else(|| "surface has no Bgra8Unorm format".to_string())?;
-        let presenter = Presenter::new(
-            surface,
-            &adapter,
-            &device,
-            SurfacePolicy {
-                format,
-                usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
-                size: [width.max(1), height.max(1)],
-                present_mode: wgpu::PresentMode::AutoVsync,
-                desired_maximum_frame_latency: 2,
-                alpha_mode: wgpu::CompositeAlphaMode::Opaque,
-            },
-        )
-        .map_err(|e| format!("surface configuration failed: {e}"))?;
-        diagnostic(&format!(
-            "RD2D_INIT: adapter={} backend={:?} driver={:?} surface_format={format:?}",
-            info.name, info.backend, info.driver
-        ));
-
+        let (adapter, device, queue) = open::request_adapter_and_device(&instance, &surface)?;
+        let (presenter, format) = open::create_presenter(surface, &adapter, &device, size)?;
+        open::report_init(&adapter, format);
         // Exact opt-in check, resolved once before the frame texture exists.
-        let gpu_compose_enabled = std::env::var("UQM_RD2D_GPU_COMPOSE").as_deref() == Ok("1");
-        // The persistent logical frame texture: written by the game thread,
-        // sampled by the checked copy draw. Rows are stored bottom-first so
-        // the engine's `CopyOutput::bottom_first` maps them upright. When GPU
-        // compose is enabled the shader also writes it, so the descriptor
-        // declares STORAGE_BINDING up front.
-        let mut usage = wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST;
-        if gpu_compose_enabled {
-            usage |= wgpu::TextureUsages::STORAGE_BINDING;
-        }
-        if gpu_capture_enabled {
-            usage |= wgpu::TextureUsages::COPY_SRC;
-        }
-        let texture = device.create_texture(&wgpu::TextureDescriptor {
-            label: Some("uqm rd2d frame"),
-            size: wgpu::Extent3d {
-                width: LOGICAL[0],
-                height: LOGICAL[1],
-                depth_or_array_layers: 1,
-            },
-            mip_level_count: 1,
-            sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
-            format: SOURCE_FORMAT,
-            usage,
-            view_formats: &[],
-        });
-        // The frame texture's contents are written by every present, so the
-        // copy declares a prepared (in-frame written) source through a plain
-        // attachment view.
-        let attachment = AttachmentView::new(ResourceRef::new("uqm rd2d frame"), &texture)
-            .map_err(|e| format!("frame attachment view failed: {e}"))?;
-        let copy = CopyOutput::bottom_first(&device, format);
-        let source = copy
-            .source(&device, &attachment)
-            .map_err(|e| format!("frame copy binding failed: {e}"))?;
-        // Build the optional GPU compose pipeline once the texture exists.
-        let gpu_compose = if gpu_compose_enabled {
-            let compose = GpuCompose::new(&device, &texture)?;
-            eprintln!("RD2D_GPU_COMPOSE: enabled");
-            Some(compose)
-        } else {
-            None
-        };
-        let (capture_readback, capture_authority) = if gpu_capture_enabled {
-            eprintln!("RD2D_GPU_CAPTURE: enabled provenance=logical-texture format=Rgba8Unorm");
-            (
-                Some(
-                    Readback::new(
-                        &device,
-                        FrameConfig::new(LOGICAL, SOURCE_FORMAT, 1),
-                        u64::from(LOGICAL[0]) * u64::from(LOGICAL[1]) * 4,
-                    )
-                    .map_err(|error| format!("GPU capture readback setup failed: {error}"))?,
-                ),
-                Some(SubmissionAuthority::new(queue.clone())),
-            )
-        } else {
-            (None, None)
-        };
+        let gpu_compose_enabled = open::gpu_compose_enabled();
+        let (copy, source, texture) = open::create_frame_texture(
+            &device,
+            format,
+            open::frame_texture_usage(gpu_compose_enabled, gpu_capture_enabled),
+        )?;
+        let gpu_compose = open::build_compositor(&device, &texture, gpu_compose_enabled)?;
+        let (capture_readback, capture_authority) =
+            open::build_capture(&device, &queue, gpu_capture_enabled)?;
         Ok(Self {
             _instance: instance,
             device,
@@ -1251,6 +1117,7 @@ mod tests {
         WindowSurfaceChangeReason, WindowToken,
     };
     use uqm_engine::observe_port::ShipSpinInvocation;
+    use worldrunner_render_post::{AttachmentView, ResourceRef};
 
     const OWNED_WINDOW_ID: WindowToken = WindowToken(17);
     const FOREIGN_WINDOW_ID: WindowToken = WindowToken(23);
