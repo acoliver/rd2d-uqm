@@ -26,7 +26,9 @@ use uqm_engine::host::{
 use uqm_engine::logging::diagnostic;
 use worldrunner_render_gpu::submission::SubmissionAuthority;
 use worldrunner_render_gpu::surface::{AcquiredFrame, Presenter};
-use worldrunner_render_post::{CopyOutput, CopySource, FrameConfig, Readback};
+#[cfg(any(feature = "debug-process", test))]
+use worldrunner_render_post::FrameConfig;
+use worldrunner_render_post::{CopyOutput, CopySource, Readback};
 mod gpu_compose;
 mod gpu_sprites;
 pub mod host;
