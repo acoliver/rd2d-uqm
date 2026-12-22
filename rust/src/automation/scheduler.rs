@@ -348,54 +348,30 @@ pub fn scheduler_reduce(
 ) -> SchedulerTransition {
     // Terminal state is absorbing.
     if state.is_terminal() {
-        return SchedulerTransition {
-            new_state: *state,
-            effects: EffectPlan::none(),
-        };
+        return unchanged(state);
     }
 
     // REQ-SCHED-003: state_version uses checked arithmetic; overflow is
-    // a typed terminal failure.
-    let sv = match state.state_version.checked_add(1) {
-        Some(v) => v,
-        None => {
-            return SchedulerTransition {
-                new_state: SchedulerState {
-                    terminal: Some(TerminalOutcome::StateVersionOverflow),
-                    ..*state
-                },
-                effects: EffectPlan::none(),
-            };
-        }
+    // a typed terminal failure, keeping the old state_version because
+    // there is no next value.
+    let Some(sv) = state.state_version.checked_add(1) else {
+        return terminated(
+            state,
+            state.state_version,
+            TerminalOutcome::StateVersionOverflow,
+        );
     };
 
     let Some(current_action) = config.actions.get(state.step_index) else {
-        return SchedulerTransition {
-            new_state: SchedulerState {
-                terminal: Some(TerminalOutcome::InvalidState),
-                state_version: sv,
-                ..*state
-            },
-            effects: EffectPlan::none(),
-        };
+        return terminated(state, sv, TerminalOutcome::InvalidState);
     };
     if !valid_action_phase(current_action, state.phase) {
-        return SchedulerTransition {
-            new_state: SchedulerState {
-                terminal: Some(TerminalOutcome::InvalidState),
-                state_version: sv,
-                ..*state
-            },
-            effects: EffectPlan::none(),
-        };
+        return terminated(state, sv, TerminalOutcome::InvalidState);
     }
 
     match event {
         SchedulerEvent::AdmittedInput if matches!(current_action, Action::Capture(step) if step.when.is_some()) => {
-            SchedulerTransition {
-                new_state: *state,
-                effects: EffectPlan::none(),
-            }
+            unchanged(state)
         }
         SchedulerEvent::AdmittedInput => reduce_admitted_input(state, config, current_action, sv),
         SchedulerEvent::CaptureCheckpoint(when)
@@ -404,98 +380,108 @@ pub fn scheduler_reduce(
         {
             reduce_admitted_input(state, config, current_action, sv)
         }
-        SchedulerEvent::CaptureCheckpoint(_) => SchedulerTransition {
-            new_state: *state,
-            effects: EffectPlan::none(),
-        },
+        SchedulerEvent::CaptureCheckpoint(_) => unchanged(state),
         SchedulerEvent::CommittedPresent { generation } => {
             reduce_committed_present(state, config, generation, current_action, sv)
         }
         SchedulerEvent::NavigationReached => {
-            if matches!(
-                current_action,
-                Action::NavigateToPlanet(_)
-                    | Action::NavigateToContact(_)
-                    | Action::NavigateToMoon(_)
-                    | Action::NavigateToOrbit(_)
-                    | Action::UseDevice(_)
-                    | Action::CollectEnergyNode(_)
-                    | Action::FlyToStar(_)
-                    | Action::NavigateToHyperspace(_)
-                    | Action::TurnFlagship(_)
-                    | Action::CollectPlanetMinerals(_)
-                    | Action::FightBattle(_)
-                    | Action::FightSamatra(_)
-                    | Action::FightEncounter(_)
-                    | Action::RetreatEncounter(_)
-            ) {
-                match state.phase {
-                    ActionPhase::WaitingForInput | ActionPhase::Navigating { remaining: 1.. } => {
-                        advance_to_next(state, config, sv, EffectPlan::none())
-                    }
-                    ActionPhase::Navigating { remaining: 0 } => SchedulerTransition {
-                        new_state: SchedulerState {
-                            terminal: Some(TerminalOutcome::SemanticMismatch),
-                            state_version: sv,
-                            ..*state
-                        },
-                        effects: EffectPlan::none(),
-                    },
-                    _ => SchedulerTransition {
-                        new_state: *state,
-                        effects: EffectPlan::none(),
-                    },
-                }
-            } else {
-                SchedulerTransition {
-                    new_state: *state,
-                    effects: EffectPlan::none(),
-                }
-            }
+            reduce_navigation_reached(state, config, current_action, sv)
         }
         SchedulerEvent::ConditionReached => {
-            if valid_action_phase(
-                current_action,
-                ActionPhase::WaitingCondition { remaining: 0 },
-            ) {
-                match state.phase {
-                    ActionPhase::WaitingForInput
-                    | ActionPhase::WaitingCondition { remaining: 1.. } => {
-                        advance_to_next(state, config, sv, EffectPlan::none())
-                    }
-                    ActionPhase::WaitingCondition { remaining: 0 } => SchedulerTransition {
-                        new_state: SchedulerState {
-                            terminal: Some(TerminalOutcome::SemanticMismatch),
-                            state_version: sv,
-                            ..*state
-                        },
-                        effects: EffectPlan::none(),
-                    },
-                    _ => SchedulerTransition {
-                        new_state: *state,
-                        effects: EffectPlan::none(),
-                    },
-                }
-            } else {
-                SchedulerTransition {
-                    new_state: *state,
-                    effects: EffectPlan::none(),
-                }
-            }
+            reduce_condition_reached(state, config, current_action, sv)
         }
         SchedulerEvent::MainMenuReady => {
             if matches!(current_action, Action::WaitForMainMenuReady(_)) {
                 advance_to_next(state, config, sv, EffectPlan::none())
             } else {
-                SchedulerTransition {
-                    new_state: *state,
-                    effects: EffectPlan::none(),
-                }
+                unchanged(state)
             }
         }
         SchedulerEvent::MenuTransition { from, to } => {
             reduce_menu_transition(state, config, from, to, sv)
         }
+    }
+}
+
+/// The same state again, with no effects and the old state_version.
+fn unchanged(state: &SchedulerState) -> SchedulerTransition {
+    SchedulerTransition {
+        new_state: *state,
+        effects: EffectPlan::none(),
+    }
+}
+
+/// The same state as a terminal outcome, with no effects.
+fn terminated(
+    state: &SchedulerState,
+    state_version: u64,
+    outcome: TerminalOutcome,
+) -> SchedulerTransition {
+    SchedulerTransition {
+        new_state: SchedulerState {
+            terminal: Some(outcome),
+            state_version,
+            ..*state
+        },
+        effects: EffectPlan::none(),
+    }
+}
+
+/// Process a navigation-reached event.
+fn reduce_navigation_reached(
+    state: &SchedulerState,
+    config: &SchedulerConfig<'_>,
+    action: &Action,
+    sv: u64,
+) -> SchedulerTransition {
+    if !matches!(
+        action,
+        Action::NavigateToPlanet(_)
+            | Action::NavigateToContact(_)
+            | Action::NavigateToMoon(_)
+            | Action::NavigateToOrbit(_)
+            | Action::UseDevice(_)
+            | Action::CollectEnergyNode(_)
+            | Action::FlyToStar(_)
+            | Action::NavigateToHyperspace(_)
+            | Action::TurnFlagship(_)
+            | Action::CollectPlanetMinerals(_)
+            | Action::FightBattle(_)
+            | Action::FightSamatra(_)
+            | Action::FightEncounter(_)
+            | Action::RetreatEncounter(_)
+    ) {
+        return unchanged(state);
+    }
+    match state.phase {
+        ActionPhase::WaitingForInput | ActionPhase::Navigating { remaining: 1.. } => {
+            advance_to_next(state, config, sv, EffectPlan::none())
+        }
+        ActionPhase::Navigating { remaining: 0 } => {
+            terminated(state, sv, TerminalOutcome::SemanticMismatch)
+        }
+        _ => unchanged(state),
+    }
+}
+
+/// Process a condition-reached event.
+fn reduce_condition_reached(
+    state: &SchedulerState,
+    config: &SchedulerConfig<'_>,
+    action: &Action,
+    sv: u64,
+) -> SchedulerTransition {
+    if !valid_action_phase(action, ActionPhase::WaitingCondition { remaining: 0 }) {
+        return unchanged(state);
+    }
+    match state.phase {
+        ActionPhase::WaitingForInput | ActionPhase::WaitingCondition { remaining: 1.. } => {
+            advance_to_next(state, config, sv, EffectPlan::none())
+        }
+        ActionPhase::WaitingCondition { remaining: 0 } => {
+            terminated(state, sv, TerminalOutcome::SemanticMismatch)
+        }
+        _ => unchanged(state),
     }
 }
 
