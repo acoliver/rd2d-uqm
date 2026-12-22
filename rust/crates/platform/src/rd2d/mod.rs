@@ -37,6 +37,7 @@ mod restore_surface;
 mod upscale;
 use gpu_compose::GpuCompose;
 use gpu_sprites::GpuSprites;
+use restore_surface::{PresentSurface, ReconfigureMutators};
 use upscale::Upscaler;
 
 /// The platform-owned winit window type used by the RD presenter.
@@ -98,45 +99,6 @@ fn surface_size_for_window_change(
     client_size: (u32, u32),
 ) -> Option<[u32; 2]> {
     (change.window_id == owned_window_id).then_some([client_size.0, client_size.1])
-}
-
-impl restore_surface::ReconfigureMutators for RdDisplay {
-    fn set_fullscreen_mode(&mut self, flags: i32) -> Result<(), String> {
-        let fullscreen = if flags & GFXFLAGS_FULLSCREEN != 0 {
-            let monitor = self.window.current_monitor();
-            Some(winit::window::Fullscreen::Borderless(monitor))
-        } else {
-            None
-        };
-        self.window.set_fullscreen(fullscreen);
-        Ok(())
-    }
-
-    fn set_window_size(&mut self, width: i32, height: i32) -> Result<(), String> {
-        let width = u32::try_from(width).map_err(|_| "invalid window width".to_string())?;
-        let height = u32::try_from(height).map_err(|_| "invalid window height".to_string())?;
-        let _ = self.window.request_inner_size(winit::dpi::Size::Physical(
-            winit::dpi::PhysicalSize::new(width, height),
-        ));
-        Ok(())
-    }
-
-    fn fullscreen_is_off(&self) -> bool {
-        self.window.fullscreen().is_none()
-    }
-
-    fn window_size(&self) -> (u32, u32) {
-        let size = self.window.inner_size();
-        (size.width, size.height)
-    }
-
-    fn resize_presenter(&mut self, size: [u32; 2]) -> Result<(), String> {
-        self.gpu
-            .presenter
-            .resize(&self.gpu.device, size)
-            .map_err(|e| format!("surface resize: {e}"))?;
-        Ok(())
-    }
 }
 
 /// The winit window plus the engine's checked present path.
@@ -229,6 +191,20 @@ struct Gpu<'window> {
 }
 
 impl RdDisplay {
+    fn window_size(&self) -> (u32, u32) {
+        let size = self.window.inner_size();
+        (size.width, size.height)
+    }
+
+    fn resize_presenter(&mut self, size: [u32; 2]) -> Result<(), String> {
+        let mut mutators = restore_surface::BorrowingReconfigureMutators {
+            window: &self.window,
+            presenter: &mut self.gpu.presenter,
+            device: &self.gpu.device,
+        };
+        mutators.resize_presenter(size)
+    }
+
     /// Open the winit window and build the RD present path. The event loop
     /// must already exist on the main thread (see `crate::rd2d::host`); this
     /// creates the window on that loop and builds the GPU state from the
@@ -348,15 +324,16 @@ impl RdDisplay {
         &mut self,
         frame: &PresentFrame<'_>,
         tail: Option<&TailSpriteBatch>,
-        mark: impl FnMut(PresentStage),
+        mut mark: impl FnMut(PresentStage),
     ) -> Result<PresentOutcome, String> {
         self.retire_pending_transition()?;
+        mark(PresentStage::Configure);
         // Acquire before staging any frame data. Queue writes are released
         // only by a later submit, so staging a frame that is then skipped
         // (no drawable) queues one frame-sized staging buffer per present
         // until the window accepts frames again.
         let acquired = self.acquire_frame()?;
-        let mut mark = mark;
+        mark(PresentStage::Acquire);
         match acquired {
             AcquiredFrame::Frame(drawable) => {
                 self.draw_acquired_frame(drawable, frame, tail, &mut mark)
@@ -723,10 +700,23 @@ impl Display for RdDisplay {
         // guard and before the first mutator, even for same dimensions or
         // when a mutator errors. The old epoch is never restored on
         // fallback or error.
-        self.samples.push(PresentationSample::Display {
-            event: format!("reconfigure:flags={flags}:width={width}:height={height}"),
-        });
-        restore_surface::reconfigure_body(&mut self.restore_delivery, self, flags, width, height)?;
+        let mut mutators = restore_surface::BorrowingReconfigureMutators {
+            window: &self.window,
+            presenter: &mut self.gpu.presenter,
+            device: &self.gpu.device,
+        };
+        restore_surface::reconfigure_body(
+            &mut self.restore_delivery,
+            &mut mutators,
+            flags,
+            width,
+            height,
+            &mut || {
+                self.samples.push(PresentationSample::Display {
+                    event: format!("reconfigure:flags={flags}:width={width}:height={height}"),
+                });
+            },
+        )?;
         self.gpu.set_upscale(upscale::xbr_factor(flags))?;
         self.flags = flags;
         self.size = (width as u32, height as u32);

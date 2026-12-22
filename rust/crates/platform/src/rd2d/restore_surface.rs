@@ -4,9 +4,12 @@
 
 use std::time::Duration;
 
+use uqm_engine::graphics::state::GFXFLAGS_FULLSCREEN;
 use uqm_engine::host::{RestoreArmed, RestoreDelivery, RestoreDeliveryStatus};
 use uqm_engine::logging::diagnostic;
 use worldrunner_render_gpu::surface::{AcquiredFrame, Presenter};
+
+use super::WinitWindow;
 
 /// The ordered native mutations `reconfigure` performs after the
 /// positive-dimensions guard: fullscreen, optional window size, then the
@@ -33,11 +36,21 @@ pub(crate) trait PresentSurface {
 /// surface at the same time. No `PresentSurface` method needs the window:
 /// the caller passes the window size in. The delivery stays owned by
 /// `RdDisplay`; an early return from a retire function cannot lose it.
-pub(crate) struct BorrowingSurface<'a> {
-    pub presenter: &'a mut Presenter<'a>,
+pub(crate) struct BorrowingSurface<'a, 'window> {
+    pub presenter: &'a mut Presenter<'window>,
     pub device: &'a wgpu::Device,
     pub gpu_capture: bool,
     pub submit_count: u64,
+}
+
+/// The window, presenter and device fields of the display, borrowed
+/// together so `reconfigure_body` can take the restore delivery and a
+/// mutator adapter at the same time. The delivery and the presentation
+/// samples stay owned by `RdDisplay`; an early return cannot lose them.
+pub(crate) struct BorrowingReconfigureMutators<'a, 'window> {
+    pub window: &'a WinitWindow,
+    pub presenter: &'a mut Presenter<'window>,
+    pub device: &'a wgpu::Device,
 }
 
 /// Whether a startup-retry candidate needs another acquire attempt.
@@ -60,7 +73,45 @@ pub(crate) fn retry_startup_drawable(
     Ok(outcome)
 }
 
-impl PresentSurface for BorrowingSurface<'_> {
+impl<'a, 'window> ReconfigureMutators for BorrowingReconfigureMutators<'a, 'window> {
+    fn set_fullscreen_mode(&mut self, flags: i32) -> Result<(), String> {
+        let fullscreen = if flags & GFXFLAGS_FULLSCREEN != 0 {
+            let monitor = self.window.current_monitor();
+            Some(winit::window::Fullscreen::Borderless(monitor))
+        } else {
+            None
+        };
+        self.window.set_fullscreen(fullscreen);
+        Ok(())
+    }
+
+    fn set_window_size(&mut self, width: i32, height: i32) -> Result<(), String> {
+        let width = u32::try_from(width).map_err(|_| "invalid window width".to_string())?;
+        let height = u32::try_from(height).map_err(|_| "invalid window height".to_string())?;
+        let _ = self.window.request_inner_size(winit::dpi::Size::Physical(
+            winit::dpi::PhysicalSize::new(width, height),
+        ));
+        Ok(())
+    }
+
+    fn fullscreen_is_off(&self) -> bool {
+        self.window.fullscreen().is_none()
+    }
+
+    fn window_size(&self) -> (u32, u32) {
+        let size = self.window.inner_size();
+        (size.width, size.height)
+    }
+
+    fn resize_presenter(&mut self, size: [u32; 2]) -> Result<(), String> {
+        self.presenter
+            .resize(self.device, size)
+            .map_err(|e| format!("surface resize: {e}"))?;
+        Ok(())
+    }
+}
+
+impl PresentSurface for BorrowingSurface<'_, '_> {
     fn has_pending_transition(&mut self) -> bool {
         self.presenter.has_pending_transition()
     }
@@ -141,19 +192,23 @@ pub(crate) fn service_restore_with_pending_retirement(
 
 /// The reconfigure sequence shared by `RdDisplay::reconfigure` and the
 /// boundary tests: the dimension guard, one retirement, then the ordered
-/// native mutations. The caller applies the upscale and records the new
-/// flags and size after this returns.
+/// native mutations. `record` runs once, after the retirement and before
+/// the first mutator, so a rejected size records nothing. The caller
+/// applies the upscale and records the new flags and size after this
+/// returns.
 pub(crate) fn reconfigure_body(
     delivery: &mut RestoreDelivery,
     mutators: &mut dyn ReconfigureMutators,
     flags: i32,
     width: i32,
     height: i32,
+    record: &mut dyn FnMut(),
 ) -> Result<(), String> {
     if width <= 0 || height <= 0 {
         return Err("invalid video dimensions".into());
     }
     delivery.invalidate();
+    record();
     mutators.set_fullscreen_mode(flags)?;
     if mutators.fullscreen_is_off() {
         mutators.set_window_size(width, height)?;
@@ -304,7 +359,11 @@ mod tests {
         // Same dimensions: the gate is retired before the first mutator.
         let (mut delivery, armed, _) = queued_restore_receipt();
         let mut mutators = FakeReconfigureMutators::new();
-        reconfigure_body(&mut delivery, &mut mutators, 0, 800, 600).unwrap();
+        let mut records = 0;
+        reconfigure_body(&mut delivery, &mut mutators, 0, 800, 600, &mut || {
+            records += 1
+        })
+        .unwrap();
         assert_eq!(
             mutators.events,
             [
@@ -314,6 +373,7 @@ mod tests {
             ],
             "the mutator order is unchanged"
         );
+        assert_eq!(records, 1, "an accepted size records exactly once");
         assert_eq!(
             delivery.service(armed),
             None,
@@ -323,7 +383,7 @@ mod tests {
         // Error from the first mutator: the retirement still stands.
         let (mut delivery, armed, _) = queued_restore_receipt();
         let mut mutators = FakeReconfigureMutators::new().with_fail_at("set_fullscreen");
-        let error = reconfigure_body(&mut delivery, &mut mutators, 0, 800, 600)
+        let error = reconfigure_body(&mut delivery, &mut mutators, 0, 800, 600, &mut || {})
             .expect_err("first mutator fails");
         assert_eq!(error, "fullscreen: test error");
         assert_eq!(mutators.events, ["set_fullscreen"]);
@@ -332,7 +392,7 @@ mod tests {
         // Error after a partial mutation: the retirement still stands.
         let (mut delivery, armed, _) = queued_restore_receipt();
         let mut mutators = FakeReconfigureMutators::new().with_fail_at("resize_presenter");
-        let error = reconfigure_body(&mut delivery, &mut mutators, 0, 800, 600)
+        let error = reconfigure_body(&mut delivery, &mut mutators, 0, 800, 600, &mut || {})
             .expect_err("presenter resize fails");
         assert_eq!(error, "surface resize: test error");
         assert_eq!(
@@ -352,12 +412,17 @@ mod tests {
         // leaves the queued receipt delivering exactly once.
         let (mut delivery, armed, receipt) = queued_restore_receipt();
         let mut mutators = FakeReconfigureMutators::new();
+        let mut records = 0;
         for (width, height) in [(0, 600), (800, 0), (-1, 600)] {
-            let error = reconfigure_body(&mut delivery, &mut mutators, 0, width, height)
+            let error =
+                reconfigure_body(&mut delivery, &mut mutators, 0, width, height, &mut || {
+                    records += 1
+                })
                 .expect_err("guard rejects");
             assert_eq!(error, "invalid video dimensions");
         }
         assert!(mutators.events.is_empty(), "the guard runs no mutator");
+        assert_eq!(records, 0, "a rejected size records nothing");
         assert_eq!(delivery.service(armed), Some(receipt));
         assert_eq!(delivery.service(armed), None);
     }
