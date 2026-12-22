@@ -158,12 +158,12 @@ impl AutomationObserver {
     /// Read the trace flags, bracket the two uptime samples with the
     /// startup clock, and arm the trace. Returns the shared startup instant.
     fn clock_start() -> Instant {
+        let trace = LoopTimingTrace::from_environment();
         #[cfg(target_os = "macos")]
         let host_before = (std::env::var("UQM_WINDOW_STREAM_CLOCK").as_deref() == Ok("1")
             && !uqm_engine::host::is_replay())
         .then(uqm_platform::macos::uptime_raw_ns)
         .flatten();
-        let trace = LoopTimingTrace::from_environment();
         let now = Instant::now();
         let trace_origin = trace.origin();
         #[cfg(target_os = "macos")]
