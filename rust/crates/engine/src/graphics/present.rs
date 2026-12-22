@@ -400,7 +400,7 @@ impl Renderer {
             Some(Presentation {
                 display,
                 observer: options.observer,
-                marker: WindowFrameMarker::enabled(),
+                marker: WindowFrameMarker::when(options.window_frame_marker),
             }),
         );
         Ok(())
@@ -458,6 +458,8 @@ pub struct GraphicsOptions {
     /// A borderless window at this desktop position (automation).
     pub native_position: Option<(i32, i32)>,
     pub observer: Option<Box<dyn PresentObserver>>,
+    /// Draw the presentation-attempt marker for external window sampling.
+    pub window_frame_marker: bool,
 }
 
 /// C: `TFB_SetGamma`: the renderer has no gamma control.

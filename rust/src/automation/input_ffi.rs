@@ -450,6 +450,7 @@ pub(crate) fn graphics_options(
             Box::new(PresentHooks(observer))
                 as Box<dyn uqm_engine::graphics::present::PresentObserver>
         }),
+        window_frame_marker: std::env::var("UQM_WINDOW_FRAME_MARKER").as_deref() == Ok("1"),
     }
 }
 // ===========================================================================

@@ -16,8 +16,8 @@ pub(crate) struct WindowFrameMarker {
 }
 
 impl WindowFrameMarker {
-    pub(super) fn enabled() -> Option<Self> {
-        (std::env::var("UQM_WINDOW_FRAME_MARKER").as_deref() == Ok("1")).then(|| {
+    pub(super) fn when(enabled: bool) -> Option<Self> {
+        enabled.then(|| {
             eprintln!("UQM_WINDOW_FRAME_MARKER: protocol=1 x=8 y=8 cell=8 columns=8 rows=6");
             Self::new()
         })
