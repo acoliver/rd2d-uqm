@@ -1,6 +1,8 @@
 //! Initial scheduler state for an app-owned automation observer.
 
+use super::super::{native_checkpoint::NativeCheckpointPlan, native_trace::NativeTraceJournal};
 use super::*;
+use std::path::Path;
 
 impl CoordInner {
     pub(super) fn new(
@@ -80,6 +82,47 @@ impl LoopTimingTrace {
     }
 }
 
+/// The journals and plans opened before the first record is written.
+struct StartupRecords {
+    native_trace: std::io::Result<Option<Mutex<NativeTraceJournal>>>,
+    checkpoint_plan: Option<NativeCheckpointPlan>,
+    parity: Option<Mutex<super::super::parity::Journal>>,
+    failed: bool,
+}
+
+impl StartupRecords {
+    fn open(output_root: &Path, native_limit: Option<u64>, script: &ValidatedScript) -> Self {
+        let native_trace = native_limit
+            .map(|limit| NativeTraceJournal::create(output_root, limit).map(Mutex::new))
+            .transpose();
+        let checkpoint_plan = native_limit
+            .is_some()
+            .then(|| NativeCheckpointPlan::derive(&[], script))
+            .transpose();
+        // Missing input identity must stop automation before any step executes.
+        let resolved =
+            crate::automation::lifecycle::write_resolved_scenario(output_root, &script.resolved());
+        if let Err(error) = &resolved {
+            eprintln!("automation: cannot record the resolved scenario: {error}");
+        }
+        Self {
+            native_trace,
+            failed: resolved.is_err() || checkpoint_plan.is_err(),
+            checkpoint_plan: checkpoint_plan.ok().flatten(),
+            parity: None,
+        }
+    }
+
+    /// Open the parity journal, then report either journal that failed.
+    fn open_parity(&mut self, output_root: &Path) {
+        let parity = AutomationObserver::create_parity(output_root);
+        self.failed |= AutomationObserver::trace_initialization_failed(&parity, "parity");
+        self.failed |=
+            AutomationObserver::trace_initialization_failed(&self.native_trace, "native");
+        self.parity = parity.ok().flatten();
+    }
+}
+
 impl AutomationObserver {
     pub(super) fn init_with_native_checkpoints(
         script: ValidatedScript,
@@ -89,18 +132,7 @@ impl AutomationObserver {
         input: uqm_engine::input::InputControls,
         configuration: uqm_engine::configuration::Configuration,
     ) -> Arc<Self> {
-        let native_trace = native_limit
-            .map(|limit| {
-                super::native_trace::NativeTraceJournal::create(&output_root, limit).map(Mutex::new)
-            })
-            .transpose();
-        let checkpoint_plan = Self::derive_checkpoint_plan(native_limit.is_some(), &script);
-        let native_checkpoint_plan = checkpoint_plan
-            .as_ref()
-            .ok()
-            .and_then(|plan| plan.as_ref())
-            .cloned();
-        let resolved_failed = Self::write_resolved_scenario(&output_root, &script);
+        let mut records = StartupRecords::open(&output_root, native_limit, &script);
 
         let budgets = script.budgets();
         let start_scene = script.start_scene();
@@ -110,9 +142,7 @@ impl AutomationObserver {
         let watchdog_limits = Self::watchdog_limits(&budgets);
         let now = Self::clock_start();
 
-        let parity = Self::create_parity(&output_root);
-        let parity_failed = Self::trace_initialization_failed(&parity, "parity");
-        let native_trace_failed = Self::trace_initialization_failed(&native_trace, "native");
+        records.open_parity(&output_root);
         let battle_trace_enabled = std::env::var("UQM_MELEE_BATTLE_TRACE").as_deref() == Ok("1");
         let inner = CoordInner::new(now, PendingStartScene::new(start_scene), actions.first());
         let coord = AutomationObserver {
@@ -134,9 +164,9 @@ impl AutomationObserver {
             _configuration: configuration,
             seed: script.seed(),
             actions,
-            native_checkpoint_plan,
-            native_trace: native_trace.ok().flatten(),
-            parity: parity.ok().flatten(),
+            native_checkpoint_plan: records.checkpoint_plan,
+            native_trace: records.native_trace.ok().flatten(),
+            parity: records.parity,
             transitions,
             watchdog_limits,
             started_at: now,
@@ -148,9 +178,7 @@ impl AutomationObserver {
             inner: Mutex::new(inner),
         };
 
-        coord.record_start(
-            resolved_failed || checkpoint_plan.is_err() || native_trace_failed || parity_failed,
-        );
+        coord.record_start(records.failed);
 
         Arc::new(coord)
     }
@@ -174,28 +202,5 @@ impl AutomationObserver {
         }
         trace.start_trace(trace_origin);
         now
-    }
-
-    /// Write the resolved scenario and print its failure. Returns whether
-    /// writing the scenario failed.
-    fn write_resolved_scenario(output_root: &PathBuf, script: &ValidatedScript) -> bool {
-        // Missing input identity must stop automation before any step executes.
-        let resolved_result =
-            crate::automation::lifecycle::write_resolved_scenario(output_root, &script.resolved())
-                .map_err(|error| error.to_string());
-        if let Err(error) = &resolved_result {
-            eprintln!("automation: cannot record the resolved scenario: {error}");
-        }
-        resolved_result.is_err()
-    }
-
-    /// Derive the native checkpoint plan when a native limit applies.
-    fn derive_checkpoint_plan(
-        enabled: bool,
-        script: &ValidatedScript,
-    ) -> Result<Option<super::native_checkpoint::NativeCheckpointPlan>, String> {
-        enabled
-            .then(|| super::native_checkpoint::NativeCheckpointPlan::derive(&[], script))
-            .transpose()
     }
 }

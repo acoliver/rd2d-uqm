@@ -71,7 +71,7 @@ use std::{
         atomic::{AtomicU64, Ordering},
         Arc,
     },
-    time::Instant,
+    time::{Duration, Instant},
 };
 use uqm_engine::battle::observation::samatra::{
     Events as SamatraEvents, Snapshot as SamatraSnapshot,
