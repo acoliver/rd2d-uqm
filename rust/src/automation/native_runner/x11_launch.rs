@@ -47,9 +47,14 @@ pub(super) struct PreparedLaunch {
 
 impl PreparedLaunch {
     pub(super) fn admit(inputs: RunInputs<'_>) -> Result<Self, String> {
-        let receipts = check_inputs(&inputs)?;
+        check_input_paths(&inputs)?;
+        let receipts = super::x11_receipt::receipt_directory(inputs.root);
+        check_receipts_empty(&receipts)?;
         let (executable_length, executable_sha256) =
-            check_executable(inputs.executable, inputs.expected_sha256)?;
+            relative_regular_file_identity(inputs.executable)?;
+        if executable_length == 0 || executable_sha256 != inputs.expected_sha256 {
+            return Err("X11 candidate does not match its pinned executable hash".into());
+        }
         let config_file = inputs.root.join(CONFIG_FILE);
         let config = read_staged_config(&config_file)?;
         let route = inputs.root.join(ROUTE_FILE);
@@ -156,7 +161,7 @@ impl PreparedLaunch {
     }
 }
 
-fn check_inputs(inputs: &RunInputs<'_>) -> Result<PathBuf, String> {
+fn check_input_paths(inputs: &RunInputs<'_>) -> Result<(), String> {
     for path in [
         inputs.executable,
         inputs.content,
@@ -178,23 +183,18 @@ fn check_inputs(inputs: &RunInputs<'_>) -> Result<PathBuf, String> {
             ));
         }
     }
-    let receipts = super::x11_receipt::receipt_directory(inputs.root);
-    if fs::read_dir(&receipts)
+    Ok(())
+}
+
+fn check_receipts_empty(receipts: &Path) -> Result<(), String> {
+    if fs::read_dir(receipts)
         .map_err(|e| format!("open X11 receipt directory: {e}"))?
         .next()
         .is_some()
     {
         return Err("X11 receipt directory is not empty".into());
     }
-    Ok(receipts)
-}
-
-fn check_executable(executable: &Path, expected_sha256: &str) -> Result<(u64, String), String> {
-    let (executable_length, executable_sha256) = relative_regular_file_identity(executable)?;
-    if executable_length == 0 || executable_sha256 != expected_sha256 {
-        return Err("X11 candidate does not match its pinned executable hash".into());
-    }
-    Ok((executable_length, executable_sha256))
+    Ok(())
 }
 
 fn read_staged_config(config_file: &Path) -> Result<NativeWindowConfigFile, String> {
