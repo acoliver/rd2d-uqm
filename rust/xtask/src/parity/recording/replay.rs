@@ -60,6 +60,7 @@ pub(super) fn replay(
     let config = context.work.path().join(scenario).join("config");
     fs::create_dir_all(&config).map_err(|error| error.to_string())?;
     stage_save(context.root, &script, &config)?;
+    stage_team(context.root, &script, &config)?;
     let summary_path = logs.join("summary.json");
     let mut command = crate::quality::tool::command(&context.executable);
     command
@@ -140,5 +141,21 @@ fn stage_save(root: &Path, script: &serde_json::Value, config: &Path) -> Result<
         saves.join(format!("uqmsave.{slot:02}")),
     )
     .map_err(|error| format!("stage {save}: {error}"))?;
+    Ok(())
+}
+
+pub(super) fn stage_team(root: &Path, script: &serde_json::Value, config: &Path) -> Result<()> {
+    let Some(start) = script.get("start_team") else {
+        return Ok(());
+    };
+    let team = start["path"].as_str().ok_or("start_team lacks path")?;
+    let name = team
+        .rsplit_once('/')
+        .map_or(team, |(_, name)| name)
+        .to_string();
+    let teams = config.join("teams");
+    fs::create_dir_all(&teams).map_err(|error| error.to_string())?;
+    fs::copy(root.join("rust/scripts").join(team), teams.join(name))
+        .map_err(|error| format!("stage {team}: {error}"))?;
     Ok(())
 }

@@ -7,6 +7,9 @@
     "max_wallclock_seconds": 210
   },
   "seed": 1437213463,
+  "start_team": {
+    "path": "teams/Balanced Team 2.mle"
+  },
   "steps": [
     {
       "action": "wait_for_main_menu_ready"
