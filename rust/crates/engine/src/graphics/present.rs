@@ -8,12 +8,12 @@ use super::presented_frame::PresentedFrame;
 use super::renderer::Renderer;
 use super::restore_frame::{matches_restore_view, InvocationState, RestoreFrameCandidate};
 use super::state::{VideoMode, GFXFLAGS_FULLSCREEN};
+#[cfg(feature = "debug-process")]
+use crate::host::OutputReadback;
 use crate::host::{
     Display, RestoreArmed, RestoreDeliveryStatus, RestoreReceipt, TailSpriteBatch,
     WindowSurfaceChange,
 };
-#[cfg(feature = "debug-process")]
-use crate::host::{OutputReadback, WindowToken};
 use crate::threading::loop_timing::{begin_presentation_source, measure, TailCheckpoint};
 #[cfg(test)]
 #[path = "present_tests.rs"]
@@ -353,8 +353,7 @@ impl Renderer {
     /// The display window's SDL id and client bounds; `None` without a
     /// display.
     #[cfg(feature = "debug-process")]
-    #[allow(clippy::type_complexity)]
-    pub fn native_window(&self, show: bool) -> Option<(WindowToken, u32, (i32, i32, u32, u32))> {
+    pub fn native_window(&self, show: bool) -> Option<crate::host::NativeWindowInfo> {
         self.with(|g| match g.display.as_mut() {
             Some(presentation) => Some(presentation.display.native_window(show)),
             None => None,
@@ -477,6 +476,8 @@ pub fn supports_hardware_scaling() -> bool {
 mod tests {
     use super::*;
     use crate::graphics::geometry::Color;
+    #[cfg(feature = "debug-process")]
+    use crate::host::WindowToken;
     use crate::host::{Layer, PresentFrame};
     use std::cell::RefCell;
     use std::rc::Rc;

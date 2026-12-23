@@ -61,9 +61,8 @@ pub struct RestoreDelivery {
 impl Default for RestoreDelivery {
     fn default() -> Self {
         static NEXT_DISPLAY: AtomicU64 = AtomicU64::new(1);
-        #[allow(deprecated)] // fetch_update also supports the older toolchains.
         let display = NEXT_DISPLAY
-            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |id| id.checked_add(1))
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |id| id.checked_add(1))
             .unwrap_or_else(|_| panic!("restore display IDs exhausted"));
         let (sender, receiver) = mpsc::channel();
         Self {

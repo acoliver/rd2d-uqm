@@ -40,6 +40,8 @@ mod platform;
 mod restore_delivery;
 mod system;
 pub use clock::Clock;
+#[cfg(feature = "debug-process")]
+pub use display::NativeWindowInfo;
 pub use display::{Display, Layer, PresentFrame, SpriteStamp, TailSpriteBatch};
 pub use event::{HostEvent, WindowSurfaceChange, WindowSurfaceChangeReason, WindowToken};
 pub use output_readback::OutputReadback;

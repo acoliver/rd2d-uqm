@@ -9,9 +9,6 @@ coverage_capture = ["uqm::comm::races"]
 # suppressions need a protected change to this file.
 [lint_policy]
 sites = [
-    { path = "rust/crates/engine/src/graphics/present.rs", lint = "clippy::type_complexity", count = 1 },
-    { path = "rust/crates/engine/src/graphics/restore_frame.rs", lint = "deprecated", count = 1 },
-    { path = "rust/crates/engine/src/host/restore_delivery.rs", lint = "deprecated", count = 1 },
     { path = "rust/crates/modes/src/comm/dispatch.rs", lint = "dead_code", count = 2 },
     { path = "rust/crates/platform/src/rd2d/host.rs", lint = "dead_code", count = 2 },
     { path = "rust/crates/platform/src/rd2d/mod.rs", lint = "dead_code", count = 9 },
