@@ -1,4 +1,5 @@
 use super::lint_policy;
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::Path;
 
@@ -284,6 +285,126 @@ fn lint_policy_rejects_duplicate_and_zero_count_site_entries() {
         )])),
     );
     assert!(lint_policy::check(directory.path()).is_err());
+}
+
+fn baseline_error(baseline: &str) -> String {
+    let directory = tree();
+    let rel = "rust/xtask/quality-baseline.toml";
+    write(directory.path(), rel, baseline);
+    let error = lint_policy::check(directory.path()).unwrap_err();
+    let prefix = format!("{}: ", directory.path().join(rel).display());
+    error.strip_prefix(&prefix).expect(&error).to_string()
+}
+
+#[test]
+fn lint_policy_reports_each_malformed_inventory() {
+    for (sites, expected) in [
+        ("", "[lint_policy] sites is missing or not an array"),
+        (
+            "sites = 1",
+            "[lint_policy] sites is missing or not an array",
+        ),
+        (
+            "sites = [1]",
+            "[lint_policy] sites entries must be inline tables",
+        ),
+        ("sites = [{ path = 1 }]", "site path must be a string"),
+        ("sites = [{ lint = 1 }]", "site lint must be a string"),
+        (
+            "sites = [{ count = \"1\" }]",
+            "site count must be an integer",
+        ),
+        (
+            "sites = [{ count = -1 }]",
+            "site count must be non-negative",
+        ),
+        ("sites = [{ count = 0 }]", "site count must be at least 1"),
+        (
+            "sites = [{ extra = 1 }]",
+            "unknown key extra in [lint_policy] site",
+        ),
+        (
+            "sites = [{ lint = \"b\", count = 1 }]",
+            "[lint_policy] site is missing path, lint or count",
+        ),
+        (
+            "sites = [{ path = \"a\", count = 1 }]",
+            "[lint_policy] site is missing path, lint or count",
+        ),
+        (
+            "sites = [{ path = \"a\", lint = \"b\" }]",
+            "[lint_policy] site is missing path, lint or count",
+        ),
+        (
+            "sites = [{ path = \"\", lint = \"b\", count = 1 }]",
+            "[lint_policy] site path and lint must not be empty",
+        ),
+        (
+            "sites = [{ path = \"a\", lint = \"\", count = 1 }]",
+            "[lint_policy] site path and lint must not be empty",
+        ),
+        (
+            "sites = [{ path = \"a\", lint = \"b\", count = 1 }, { path = \"a\", lint = \"b\", count = 2 }]",
+            "duplicate [lint_policy] site for a b",
+        ),
+    ] {
+        let error = baseline_error(&baseline_with(sites));
+        assert_eq!(error, expected, "{sites}");
+    }
+    assert_eq!(
+        baseline_error("layers = true\n"),
+        "missing [lint_policy] sites"
+    );
+}
+
+#[test]
+fn lint_policy_rejects_a_duplicate_site_key() {
+    let error = baseline_error(&baseline_with("sites = [{ path = \"a\", path = \"b\" }]"));
+    assert!(error.contains("duplicate key"), "{error}");
+}
+
+#[test]
+fn lint_policy_strips_nested_block_comments() {
+    assert_eq!(
+        lint_policy::strip_non_code("a /* x /* y */ z */ b / c"),
+        "a  b / c"
+    );
+}
+
+#[test]
+fn lint_policy_strips_a_string_with_an_escaped_quote() {
+    assert_eq!(
+        lint_policy::strip_non_code("a = \"x \\\" y\"; b"),
+        "a = ; b"
+    );
+}
+
+#[test]
+fn lint_policy_keeps_newlines_of_stripped_text() {
+    for (source, expected) in [
+        ("a // c\nb /* d\ne */ f \"g\nh\" i\n", "a \nb \n f \n i\n"),
+        ("a // unterminated", "a "),
+        ("a /* unterminated\n", "a \n"),
+        ("a \"unterminated\n", "a \n"),
+        ("a \"escaped\\\nnewline\" b", "a  b"),
+    ] {
+        assert_eq!(lint_policy::strip_non_code(source), expected, "{source:?}");
+    }
+}
+
+#[test]
+fn lint_policy_counts_every_attribute_form() {
+    let source = "#![allow(a)]\n#[allow(b, reason = \"r\")]\n#![expect(clippy::c)]\n\
+        #[expect(d)]\n#![cfg_attr(test, allow(e))]\n\
+        #[cfg_attr(all(test, unix), expect(rust::f, a))]\n\
+        #[cfg_attr(test, derive(Debug))]\n#[derive(Clone)]\n# [allow(g)]\n\
+        #[allow(unterminated\n";
+    let expected: BTreeMap<String, u64> = [("a", 2), ("b", 1), ("clippy::c", 1), ("d", 1)]
+        .into_iter()
+        .chain([("e", 1), ("rust::f", 1)])
+        .map(|(lint, count)| (lint.to_string(), count))
+        .collect();
+    assert_eq!(lint_policy::count_attribute_lints(source), expected);
 }
 
 #[test]
