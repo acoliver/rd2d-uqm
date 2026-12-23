@@ -1,6 +1,9 @@
 use super::{get_source, stop_stream};
 use crate::sound::{
-    decoder::Decoder, mixer::buffer as mixer_buffer, session::state as session, types::*,
+    decoder::{DecodeError, DecodeResult, Decoder},
+    mixer::buffer as mixer_buffer,
+    session::state as session,
+    types::*,
 };
 use parking_lot::Mutex;
 use std::sync::{Arc, Weak};
@@ -102,6 +105,26 @@ pub fn set_sound_sample_callbacks(
 /// Get a reference to the sample's decoder.
 pub fn get_sound_sample_decoder(sample: &SoundSample) -> Option<&dyn Decoder> {
     sample.decoder.as_deref()
+}
+
+/// Decode one buffer of a stream. A looping decoder that has run out is
+/// rewound and read again, so the repeat fills the same buffer without a gap.
+pub(super) fn decode_buffer(
+    decoder: &mut dyn Decoder,
+    looping: bool,
+    buf: &mut [u8],
+) -> DecodeResult<usize> {
+    match decoder.decode(buf) {
+        Err(DecodeError::EndOfFile) if looping => {
+            decoder.seek(0)?;
+            // Only one rewind: a track with no audio has to end, not spin.
+            match decoder.decode(buf) {
+                Ok(0) => Err(DecodeError::EndOfFile),
+                repeated => repeated,
+            }
+        }
+        decoded => decoded,
+    }
 }
 
 pub(super) fn start(sample: &Arc<Mutex<SoundSample>>) -> AudioResult<()> {

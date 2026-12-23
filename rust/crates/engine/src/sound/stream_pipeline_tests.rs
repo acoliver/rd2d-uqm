@@ -909,6 +909,212 @@ fn deferred_callbacks_hold_their_source_so_no_stop_returns_under_them() {
 }
 
 // ---------------------------------------------------------------------------
+// Repeating a looping track
+// ---------------------------------------------------------------------------
+
+/// The fill byte of each whole chunk queued on the test source, front first.
+fn queued_fills() -> Vec<u8> {
+    let handle = get_source(TEST_SOURCE).unwrap().handle;
+    let source = mixer_source::mixer_get_source(handle).unwrap();
+    let mut next = source.lock().first_queued;
+    let mut fills = Vec::new();
+    while let Some(queued) = next {
+        let buffer = crate::sound::mixer::buffer::mixer_get_buffer(queued).unwrap();
+        let buffer = buffer.lock();
+        let fill = buffer.bytes()[0];
+        assert_eq!(buffer.bytes(), pcm(fill));
+        fills.push(fill);
+        next = buffer.next;
+    }
+    fills
+}
+
+/// A looping stream with nothing queued: what a pass finds once the queue has
+/// run dry.
+fn idle_looping_stream(decoder: ScriptedDecoder, log: &Log) -> Arc<Mutex<SoundSample>> {
+    let sample = sample_with(Some(decoder), 2, Some(Recorder::new(log)));
+    sample.lock().looping = true;
+    let mut source = get_source(TEST_SOURCE).unwrap();
+    source.sample = Some(Arc::clone(&sample));
+    source.stream_should_be_playing = true;
+    sample
+}
+
+#[test]
+fn a_looping_stream_rewinds_into_the_finished_buffer_without_ending() {
+    let _guard = lock_test();
+    let log: Log = Arc::default();
+    let decoder = ScriptedDecoder::new(chunks(2));
+    let seeks = Arc::clone(&decoder.seeks);
+    let sample = sample_with(Some(decoder), 2, Some(Recorder::new(&log)));
+    play_stream(Arc::clone(&sample), TEST_SOURCE, true, false, true).unwrap();
+    let finished = finish_front_buffer();
+    seeks.lock().clear();
+    log.lock().clear();
+
+    process_source_stream(TEST_SOURCE, &Arc::downgrade(&sample), false);
+
+    assert_eq!(seeks.lock().as_slice(), [0]);
+    assert_eq!(queued_fills(), [2, 1]);
+    assert_eq!(log_of(&log), [format!("queue {finished}")]);
+    assert!(!get_source(TEST_SOURCE).unwrap().end_chunk_failed);
+    assert!(playing_stream(TEST_SOURCE));
+}
+
+#[test]
+fn a_looping_stream_keeps_queueing_its_chunks_in_track_order() {
+    let _guard = lock_test();
+    let sample = sample_with(Some(ScriptedDecoder::new(chunks(2))), 2, None);
+    play_stream(Arc::clone(&sample), TEST_SOURCE, true, false, true).unwrap();
+    assert_eq!(queued_fills(), [1, 2]);
+
+    for expected in [[2u8, 1], [1, 2], [2, 1], [1, 2]] {
+        finish_front_buffer();
+        process_source_stream(TEST_SOURCE, &Arc::downgrade(&sample), false);
+        assert_eq!(queued_fills(), expected);
+    }
+}
+
+#[test]
+fn a_looping_track_shorter_than_the_prefill_repeats_into_every_buffer() {
+    let _guard = lock_test();
+    let log: Log = Arc::default();
+    let sample = sample_with(
+        Some(ScriptedDecoder::new(chunks(1))),
+        3,
+        Some(Recorder::new(&log)),
+    );
+    let buffers = sample.lock().buffers.clone();
+
+    play_stream(sample, TEST_SOURCE, true, false, true).unwrap();
+
+    assert_eq!(queued_fills(), [1, 1, 1]);
+    assert_eq!(
+        log_of(&log),
+        [
+            "start".to_string(),
+            format!("queue {}", buffers[0]),
+            format!("queue {}", buffers[1]),
+            format!("queue {}", buffers[2]),
+        ]
+    );
+}
+
+#[test]
+fn an_idle_looping_source_at_the_end_of_its_track_starts_over() {
+    let _guard = lock_test();
+    let log: Log = Arc::default();
+    let mut decoder = ScriptedDecoder::new(chunks(2));
+    decoder.next = 2;
+    let seeks = Arc::clone(&decoder.seeks);
+    let sample = idle_looping_stream(decoder, &log);
+    let buffers = sample.lock().buffers.clone();
+
+    process_source_stream(TEST_SOURCE, &Arc::downgrade(&sample), false);
+
+    assert!(playing_stream(TEST_SOURCE));
+    assert_eq!(seeks.lock().as_slice(), [0]);
+    assert_eq!(queued_fills(), [1, 2]);
+    assert_eq!(
+        mixer_source::mixer_source_status(get_source(TEST_SOURCE).unwrap().handle)
+            .unwrap()
+            .state as i32,
+        SourceState::Playing as i32
+    );
+    assert_eq!(
+        log_of(&log),
+        [
+            format!("queue {}", buffers[0]),
+            format!("queue {}", buffers[1]),
+        ]
+    );
+}
+
+/// Run one pass over a looping track that holds no audio and check that it
+/// ends like any other exhausted stream.
+fn assert_empty_looping_track_ends(decoder: ScriptedDecoder) {
+    let log: Log = Arc::default();
+    let seeks = Arc::clone(&decoder.seeks);
+    let sample = idle_looping_stream(decoder, &log);
+    let buffers = sample.lock().buffers.clone();
+
+    process_source_stream(TEST_SOURCE, &Arc::downgrade(&sample), false);
+
+    assert!(!playing_stream(TEST_SOURCE));
+    assert!(queued_fills().is_empty());
+    assert_eq!(seeks.lock().as_slice(), [0, 0], "one rewind per buffer");
+    assert_eq!(
+        log_of(&log),
+        [
+            format!("end_chunk {}", buffers[0]),
+            format!("end_chunk {}", buffers[1]),
+            "end_stream".to_string()
+        ]
+    );
+}
+
+#[test]
+fn a_looping_track_still_at_eof_after_the_rewind_ends_once() {
+    let _guard = lock_test();
+    assert_empty_looping_track_ends(ScriptedDecoder::new(Vec::new()));
+}
+
+#[test]
+fn a_looping_track_decoding_nothing_after_the_rewind_ends_once() {
+    let _guard = lock_test();
+    let mut decoder = ScriptedDecoder::new(vec![Vec::new()]);
+    decoder.next = 1;
+    assert_empty_looping_track_ends(decoder);
+}
+
+#[test]
+fn a_failed_rewind_stops_the_stream_like_a_decode_failure() {
+    let _guard = lock_test();
+    let log: Log = Arc::default();
+    let mut decoder = ScriptedDecoder::new(chunks(2));
+    decoder.fail_seek = true;
+    let sample = sample_with(Some(decoder), 2, Some(Recorder::new(&log)));
+    play_stream(Arc::clone(&sample), TEST_SOURCE, true, false, true).unwrap();
+    finish_front_buffer();
+    log.lock().clear();
+
+    process_source_stream(TEST_SOURCE, &Arc::downgrade(&sample), false);
+
+    assert!(!playing_stream(TEST_SOURCE));
+    assert_eq!(queued_fills(), [2]);
+    assert!(log_of(&log).is_empty(), "{:?}", log_of(&log));
+}
+
+#[test]
+fn the_same_track_without_looping_plays_once_and_ends() {
+    let _guard = lock_test();
+    let log: Log = Arc::default();
+    let decoder = ScriptedDecoder::new(chunks(2));
+    let seeks = Arc::clone(&decoder.seeks);
+    let sample = sample_with(Some(decoder), 2, Some(Recorder::new(&log)));
+    play_stream(Arc::clone(&sample), TEST_SOURCE, false, false, true).unwrap();
+    seeks.lock().clear();
+    log.lock().clear();
+
+    for _ in 0..2 {
+        finish_front_buffer();
+        process_source_stream(TEST_SOURCE, &Arc::downgrade(&sample), false);
+    }
+    // Replay mode treats the drained source as stopped without running the mixer.
+    process_source_stream(TEST_SOURCE, &Arc::downgrade(&sample), true);
+
+    assert!(!playing_stream(TEST_SOURCE));
+    assert!(seeks.lock().is_empty());
+    assert!(queued_fills().is_empty());
+    let events = log_of(&log);
+    assert_eq!(events.last().map(String::as_str), Some("end_stream"));
+    assert!(
+        !events.iter().any(|event| event.starts_with("queue")),
+        "{events:?}"
+    );
+}
+
+// ---------------------------------------------------------------------------
 // Oscilloscope read-out
 // ---------------------------------------------------------------------------
 

@@ -37,7 +37,7 @@ pub use samples::{
     create_sound_sample, destroy_sound_sample, get_sound_sample_data, get_sound_sample_decoder,
     set_sound_sample_callbacks, set_sound_sample_data,
 };
-use samples::{current_stream, playing_stream_identity};
+use samples::{current_stream, decode_buffer, playing_stream_identity};
 
 pub use retirement::uninit_stream_decoder;
 
@@ -160,7 +160,7 @@ pub fn play_stream_with_offset_override(
         let decode_result = {
             let decoder = sample.decoder.as_mut().ok_or(AudioError::InvalidDecoder)?;
             let mut buf = vec![0u8; decoder.buffer_size()];
-            match decoder.decode(&mut buf) {
+            match decode_buffer(decoder.as_mut(), looping, &mut buf) {
                 Ok(0) => None,
                 Ok(n) => Some((buf, n, false)),
                 Err(DecodeError::EndOfFile) => Some((buf, 0, true)),
@@ -807,14 +807,14 @@ fn process_source_stream(source_index: usize, stream: &Weak<Mutex<SoundSample>>,
                         let sample_buffers = sample.buffers.clone();
                         for buf_handle in sample_buffers {
                             let (freq, format, n, buf) = {
+                                let looping = sample.looping;
                                 let decoder = match sample.decoder.as_mut() {
                                     Some(d) => d,
                                     None => break,
                                 };
                                 let mut buf = vec![0u8; decoder.buffer_size()];
-                                let freq = decoder.frequency();
-                                let format = decoder.format();
-                                let n = match decoder.decode(&mut buf) {
+                                let (freq, format) = (decoder.frequency(), decoder.format());
+                                let n = match decode_buffer(decoder.as_mut(), looping, &mut buf) {
                                     Ok(n) => n,
                                     Err(DecodeError::EndOfFile) => {
                                         deferred.push(DeferredCallback::EndChunk { buf_handle });
@@ -914,15 +914,15 @@ fn process_source_stream(source_index: usize, stream: &Weak<Mutex<SoundSample>>,
                 remove_scope_data(&mut source, buf_bytes);
             }
 
+            let looping = sample.looping;
             let Some(decoder) = sample.decoder.as_mut() else {
                 continue;
             };
 
             // Decode into the unqueued buffer
             let mut buf = vec![0u8; decoder.buffer_size()];
-            let decode_result = decoder.decode(&mut buf);
 
-            let n = match decode_result {
+            let n = match decode_buffer(decoder.as_mut(), looping, &mut buf) {
                 Ok(0) => {
                     // No data decoded — buffer lost (C comment: "should never get here")
                     continue;

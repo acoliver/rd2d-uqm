@@ -95,6 +95,7 @@ pub(crate) struct ScriptedDecoder {
     format: AudioFormat,
     pub(crate) seeks: Arc<Mutex<Vec<u32>>>,
     pub(crate) fail_after: Option<usize>,
+    pub(crate) fail_seek: bool,
     length_secs: f32,
 }
 
@@ -107,6 +108,7 @@ impl ScriptedDecoder {
             format: AudioFormat::Mono16,
             seeks: Arc::new(Mutex::new(Vec::new())),
             fail_after: None,
+            fail_seek: false,
             length_secs: 1.0,
         }
     }
@@ -138,6 +140,9 @@ impl Decoder for ScriptedDecoder {
     }
     fn seek(&mut self, pcm_pos: u32) -> Result<u32, DecodeError> {
         self.seeks.lock().push(pcm_pos);
+        if self.fail_seek {
+            return Err(DecodeError::SeekFailed("scripted failure".into()));
+        }
         self.next = 0;
         Ok(pcm_pos)
     }
