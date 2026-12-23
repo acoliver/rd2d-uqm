@@ -164,7 +164,7 @@ pub use script::{
     RecordSavedHyperspacePositionStep, RootDocument, SceneAssertion, ScriptStep,
     SelectCommunicationResponseStep, SelectPlanetMenuStep, SetMenuKeyStep, SetPlayerKeyStep,
     SetupPlanetSideCollisionFixtureStep, ShipElementAssertion, ShipResourcesAssertion, StartSave,
-    TapMenuKeyStep, TapPlayerKeyStep, TurnDirection, TurnFlagshipStep, ValidatedScript,
+    StartTeam, TapMenuKeyStep, TapPlayerKeyStep, TurnDirection, TurnFlagshipStep, ValidatedScript,
     WaitForBattleFramesStep, WaitForBattleShipLossStep, WaitForCommunicationEndStep,
     WaitForCommunicationReplayStep, WaitForCommunicationResponsesStep, WaitForDispatchStep,
     WaitForPlanetSideEndStep, WaitForPlanetSideStartStep, WaitForStateStep, WaitInputTicksStep,

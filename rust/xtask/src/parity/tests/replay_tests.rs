@@ -1,4 +1,35 @@
 #[test]
+fn stage_team_copies_the_declared_file_into_the_config_teams_directory() {
+    let directory = crate::parity::tests::temporary();
+    let root = directory.path();
+    write(
+        &root.join("rust/scripts/teams/Balanced Team.mle"),
+        b"team bytes",
+    )
+    .unwrap();
+    let config = root.join("config");
+    fs::create_dir_all(&config).unwrap();
+
+    let script = serde_json::json!({"start_team": {"path": "teams/Balanced Team.mle"}});
+    replay::stage_team(root, &script, &config).unwrap();
+    assert_eq!(
+        read(&config.join("teams/Balanced Team.mle")).unwrap(),
+        b"team bytes"
+    );
+
+    // A script without start_team stages nothing.
+    let plain = serde_json::json!({});
+    replay::stage_team(root, &plain, &root.join("unused-config")).unwrap();
+    assert!(!root.join("unused-config").exists());
+
+    // A start_team without a path fails fast.
+    let error = replay::stage_team(root, &serde_json::json!({"start_team": {}}), &config)
+        .err()
+        .unwrap();
+    assert!(error.contains("start_team lacks path"), "{error}");
+}
+
+#[test]
 #[cfg(unix)]
 fn parallel_replays_share_content_and_binary_but_not_config_or_journals() {
     let directory = crate::parity::tests::temporary();
