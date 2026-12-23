@@ -10,7 +10,9 @@
 
 use std::collections::BTreeMap;
 use std::fs;
+use std::iter::Peekable;
 use std::path::{Path, PathBuf};
+use std::str::Chars;
 
 /// Read the `[lint_policy] sites` inventory: inline tables with
 /// `path`, `lint` and `count` keys, keyed by (relative path, lint).
@@ -20,111 +22,80 @@ fn allowed_sites(root: &Path) -> Result<BTreeMap<(String, String), u64>, String>
     let document = text
         .parse::<toml_edit::DocumentMut>()
         .map_err(|e| format!("{}: {e}", path.display()))?;
-    let Some(policy) = document
+    parse_sites(&document).map_err(|e| format!("{}: {e}", path.display()))
+}
+
+fn parse_sites(
+    document: &toml_edit::DocumentMut,
+) -> Result<BTreeMap<(String, String), u64>, String> {
+    let policy = document
         .get("lint_policy")
         .and_then(toml_edit::Item::as_table)
-    else {
-        return Err(format!("{}: missing [lint_policy] sites", path.display()));
-    };
-    let Some(array) = policy.get("sites").and_then(toml_edit::Item::as_array) else {
-        return Err(format!(
-            "{}: [lint_policy] sites is missing or not an array",
-            path.display()
-        ));
-    };
+        .ok_or("missing [lint_policy] sites")?;
+    let array = policy
+        .get("sites")
+        .and_then(toml_edit::Item::as_array)
+        .ok_or("[lint_policy] sites is missing or not an array")?;
     let mut sites = BTreeMap::new();
     for value in array {
-        let Some(table) = value.as_inline_table() else {
-            return Err(format!(
-                "{}: [lint_policy] sites entries must be inline tables",
-                path.display()
-            ));
-        };
-        let mut path_s: Option<String> = None;
-        let mut lint_s: Option<String> = None;
-        let mut count: Option<u64> = None;
-        for (key, item) in table {
-            let key_str: &str = key;
-            match key_str {
-                "path" => {
-                    if path_s.is_some() {
-                        return Err(format!(
-                            "{}: duplicate path in [lint_policy] site",
-                            path.display()
-                        ));
-                    }
-                    path_s = Some(
-                        item.as_str()
-                            .ok_or_else(|| {
-                                format!("{}: site path must be a string", path.display())
-                            })?
-                            .to_string(),
-                    );
-                }
-                "lint" => {
-                    if lint_s.is_some() {
-                        return Err(format!(
-                            "{}: duplicate lint in [lint_policy] site",
-                            path.display()
-                        ));
-                    }
-                    lint_s = Some(
-                        item.as_str()
-                            .ok_or_else(|| {
-                                format!("{}: site lint must be a string", path.display())
-                            })?
-                            .to_string(),
-                    );
-                }
-                "count" => {
-                    if count.is_some() {
-                        return Err(format!(
-                            "{}: duplicate count in [lint_policy] site",
-                            path.display()
-                        ));
-                    }
-                    let n = item.as_integer().ok_or_else(|| {
-                        format!("{}: site count must be an integer", path.display())
-                    })?;
-                    let n = u64::try_from(n).map_err(|_| {
-                        format!("{}: site count must be non-negative", path.display())
-                    })?;
-                    if n == 0 {
-                        return Err(format!("{}: site count must be at least 1", path.display()));
-                    }
-                    count = Some(n);
-                }
-                _ => {
-                    return Err(format!(
-                        "{}: unknown key {key_str} in [lint_policy] site",
-                        path.display()
-                    ));
-                }
-            }
-        }
-        let (Some(path_s), Some(lint_s), Some(count)) = (path_s, lint_s, count) else {
-            return Err(format!(
-                "{}: [lint_policy] site is missing path, lint or count",
-                path.display()
-            ));
-        };
-        if path_s.is_empty() || lint_s.is_empty() {
-            return Err(format!(
-                "{}: [lint_policy] site path and lint must not be empty",
-                path.display()
-            ));
-        }
-        if sites
-            .insert((path_s.clone(), lint_s.clone()), count)
-            .is_some()
-        {
-            return Err(format!(
-                "{}: duplicate [lint_policy] site for {path_s} {lint_s}",
-                path.display()
-            ));
+        let table = value
+            .as_inline_table()
+            .ok_or("[lint_policy] sites entries must be inline tables")?;
+        let (path, lint, count) = parse_site(table)?;
+        if sites.insert((path.clone(), lint.clone()), count).is_some() {
+            return Err(format!("duplicate [lint_policy] site for {path} {lint}"));
         }
     }
     Ok(sites)
+}
+
+fn parse_site(table: &toml_edit::InlineTable) -> Result<(String, String, u64), String> {
+    let mut path = None;
+    let mut lint = None;
+    let mut count = None;
+    for (key, value) in table {
+        match key {
+            "path" => set_once(&mut path, key, || site_string(key, value))?,
+            "lint" => set_once(&mut lint, key, || site_string(key, value))?,
+            "count" => set_once(&mut count, key, || site_count(value))?,
+            _ => return Err(format!("unknown key {key} in [lint_policy] site")),
+        }
+    }
+    let (Some(path), Some(lint), Some(count)) = (path, lint, count) else {
+        return Err("[lint_policy] site is missing path, lint or count".to_string());
+    };
+    if path.is_empty() || lint.is_empty() {
+        return Err("[lint_policy] site path and lint must not be empty".to_string());
+    }
+    Ok((path, lint, count))
+}
+
+fn set_once<T>(
+    slot: &mut Option<T>,
+    key: &str,
+    parse: impl FnOnce() -> Result<T, String>,
+) -> Result<(), String> {
+    if slot.is_some() {
+        return Err(format!("duplicate {key} in [lint_policy] site"));
+    }
+    *slot = Some(parse()?);
+    Ok(())
+}
+
+fn site_string(key: &str, value: &toml_edit::Value) -> Result<String, String> {
+    value
+        .as_str()
+        .map(str::to_string)
+        .ok_or_else(|| format!("site {key} must be a string"))
+}
+
+fn site_count(value: &toml_edit::Value) -> Result<u64, String> {
+    let count = value.as_integer().ok_or("site count must be an integer")?;
+    let count = u64::try_from(count).map_err(|_| "site count must be non-negative")?;
+    if count == 0 {
+        return Err("site count must be at least 1".to_string());
+    }
+    Ok(count)
 }
 
 fn section_header(line: &str) -> Option<&str> {
@@ -237,54 +208,61 @@ fn collect_rs_files(dir: &Path, out: &mut Vec<PathBuf>) -> Result<(), String> {
 
 /// Strip line comments, block comments and string literals so attribute
 /// scanning never mistakes sample text for real attributes.
-fn strip_non_code(source: &str) -> String {
+pub(super) fn strip_non_code(source: &str) -> String {
     let mut out = String::with_capacity(source.len());
     let mut chars = source.chars().peekable();
     while let Some(c) = chars.next() {
         match c {
-            '/' if chars.peek() == Some(&'/') => {
-                for c2 in chars.by_ref() {
-                    if c2 == '\n' {
-                        out.push('\n');
-                        break;
-                    }
-                }
-            }
-            '/' if chars.peek() == Some(&'*') => {
-                chars.next();
-                let mut depth = 1;
-                while depth > 0 {
-                    match chars.next() {
-                        Some('/') if chars.peek() == Some(&'*') => {
-                            chars.next();
-                            depth += 1;
-                        }
-                        Some('*') if chars.peek() == Some(&'/') => {
-                            chars.next();
-                            depth -= 1;
-                        }
-                        Some('\n') => out.push('\n'),
-                        Some(_) => {}
-                        None => break,
-                    }
-                }
-            }
-            '"' => {
-                while let Some(c2) = chars.next() {
-                    match c2 {
-                        '\\' => {
-                            let _ = chars.next();
-                        }
-                        '"' => break,
-                        '\n' => out.push('\n'),
-                        _ => {}
-                    }
-                }
-            }
+            '/' if chars.peek() == Some(&'/') => skip_line_comment(&mut chars, &mut out),
+            '/' if chars.peek() == Some(&'*') => skip_block_comment(&mut chars, &mut out),
+            '"' => skip_string_literal(&mut chars, &mut out),
             _ => out.push(c),
         }
     }
     out
+}
+
+// The skippers consume the rest of a comment or string, copying only its
+// newlines to `out`.
+
+fn skip_line_comment(chars: &mut Peekable<Chars<'_>>, out: &mut String) {
+    if chars.any(|c| c == '\n') {
+        out.push('\n');
+    }
+}
+
+/// Starts at the `*` of the opening `/*`; block comments nest.
+fn skip_block_comment(chars: &mut Peekable<Chars<'_>>, out: &mut String) {
+    chars.next();
+    let mut depth = 1;
+    while depth > 0 {
+        match chars.next() {
+            Some('/') if chars.peek() == Some(&'*') => {
+                chars.next();
+                depth += 1;
+            }
+            Some('*') if chars.peek() == Some(&'/') => {
+                chars.next();
+                depth -= 1;
+            }
+            Some('\n') => out.push('\n'),
+            Some(_) => {}
+            None => break,
+        }
+    }
+}
+
+fn skip_string_literal(chars: &mut Peekable<Chars<'_>>, out: &mut String) {
+    while let Some(c) = chars.next() {
+        match c {
+            '\\' => {
+                let _ = chars.next();
+            }
+            '"' => break,
+            '\n' => out.push('\n'),
+            _ => {}
+        }
+    }
 }
 
 /// Split `allow(...)` / `expect(...)` arguments on top-level commas,
@@ -333,83 +311,78 @@ fn lint_name(arg: &str) -> Option<String> {
     None
 }
 
-fn count_attribute_lints(source: &str) -> BTreeMap<String, u64> {
+pub(super) fn count_attribute_lints(source: &str) -> BTreeMap<String, u64> {
     let mut counts: BTreeMap<String, u64> = BTreeMap::new();
     let cleaned = strip_non_code(source);
-    let bytes = cleaned.as_bytes();
     let mut pos = 0usize;
-    while pos < bytes.len() {
-        let Some(idx) = cleaned[pos..].find('#') else {
+    while let Some(idx) = cleaned[pos..].find('#') {
+        let start = pos + idx;
+        let Some((name, inner_start)) = attribute_opening(&cleaned, start) else {
+            pos = start + 1;
+            continue;
+        };
+        let Some(end) = closing_paren(&cleaned, inner_start) else {
             break;
         };
-        let start = pos + idx;
-        let mut p = start + 1;
-        if bytes.get(p) == Some(&b'!') {
-            p += 1;
-        }
-        if bytes.get(p) != Some(&b'[') {
-            pos = start + 1;
-            continue;
-        }
-        p += 1;
-        let rest = &cleaned[p..];
-        let kind = if rest.starts_with("allow(") {
-            Some(("allow", p + 6))
-        } else if rest.starts_with("expect(") {
-            Some(("expect", p + 7))
-        } else if rest.starts_with("cfg_attr(") {
-            Some(("cfg_attr", p + 9))
-        } else {
-            None
-        };
-        let Some((kind, inner_start)) = kind else {
-            pos = start + 1;
-            continue;
-        };
-        let mut depth = 0i32;
-        let mut end = None;
-        for (offset, c) in cleaned[inner_start..].char_indices() {
-            match c {
-                '(' => depth += 1,
-                ')' => {
-                    if depth == 0 {
-                        end = Some(inner_start + offset);
-                        break;
-                    }
-                    depth -= 1;
-                }
-                _ => {}
-            }
-        }
-        let Some(end) = end else { break };
-        let inner = &cleaned[inner_start..end];
-        let lints: Vec<String> = if kind == "cfg_attr" {
-            match split_args(inner)
-                .get(1)
-                .and_then(|arg| {
-                    arg.strip_prefix("allow(")
-                        .or_else(|| arg.strip_prefix("expect("))
-                })
-                .and_then(|rest| rest.strip_suffix(')'))
-            {
-                Some(list) => split_args(list)
-                    .into_iter()
-                    .filter_map(|a| lint_name(&a))
-                    .collect(),
-                None => Vec::new(),
-            }
-        } else {
-            split_args(inner)
-                .into_iter()
-                .filter_map(|a| lint_name(&a))
-                .collect()
-        };
-        for lint in lints {
+        for lint in attribute_lints(name, &cleaned[inner_start..end]) {
             *counts.entry(lint).or_default() += 1;
         }
         pos = end + 1;
     }
     counts
+}
+
+/// Recognize `#[name(` or `#![name(` at `hash` for the attributes that can
+/// suppress lints, returning the name and where its arguments begin.
+fn attribute_opening(code: &str, hash: usize) -> Option<(&'static str, usize)> {
+    let after_hash = &code[hash + 1..];
+    let rest = after_hash
+        .strip_prefix('!')
+        .unwrap_or(after_hash)
+        .strip_prefix('[')?;
+    let name = ["allow", "expect", "cfg_attr"].into_iter().find(|name| {
+        rest.strip_prefix(name)
+            .is_some_and(|tail| tail.starts_with('('))
+    })?;
+    Some((name, code.len() - rest.len() + name.len() + 1))
+}
+
+/// Find the `)` that closes the parenthesis opened just before `from`.
+fn closing_paren(code: &str, from: usize) -> Option<usize> {
+    let mut depth = 0i32;
+    for (offset, c) in code[from..].char_indices() {
+        match c {
+            '(' => depth += 1,
+            ')' if depth == 0 => return Some(from + offset),
+            ')' => depth -= 1,
+            _ => {}
+        }
+    }
+    None
+}
+
+/// The lints suppressed by the arguments of an `allow`, `expect` or
+/// `cfg_attr` attribute.
+fn attribute_lints(name: &str, inner: &str) -> Vec<String> {
+    if name != "cfg_attr" {
+        return listed_lints(inner);
+    }
+    split_args(inner)
+        .get(1)
+        .and_then(|arg| {
+            arg.strip_prefix("allow(")
+                .or_else(|| arg.strip_prefix("expect("))
+        })
+        .and_then(|rest| rest.strip_suffix(')'))
+        .map(listed_lints)
+        .unwrap_or_default()
+}
+
+fn listed_lints(list: &str) -> Vec<String> {
+    split_args(list)
+        .iter()
+        .filter_map(|arg| lint_name(arg))
+        .collect()
 }
 
 fn rel_path(root: &Path, file: &Path) -> Result<String, String> {
