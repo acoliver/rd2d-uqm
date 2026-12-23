@@ -24,8 +24,7 @@ impl DirectoryWatch {
         }
         // SAFETY: fd is newly allocated and ownership has not been transferred.
         let queue = unsafe { OwnedFd::from_raw_fd(fd) };
-        let path = CString::new(format!("/proc/self/fd/{}", directory.as_raw_fd()))
-            .expect("decimal descriptors contain no NUL");
+        let path = CString::new(format!("/proc/self/fd/{}", directory.as_raw_fd()))?;
         // SAFETY: path is NUL-terminated; the queue and target are live here.
         let watch = unsafe {
             libc::inotify_add_watch(
