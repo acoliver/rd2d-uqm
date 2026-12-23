@@ -9,9 +9,12 @@
 # or outlast the gate. GitHub CI does not cover them either: its rust job has
 # been failing at xtask quality, before its test step. Run them by hand.
 set -euo pipefail
-# Each runner step has its own timeout. With no arguments run both locally.
-if [[ $# -gt 1 || ( $# -eq 1 && $1 != checks && $1 != workspace ) ]]; then
-    echo "usage: $0 [checks|workspace]" >&2
+# Each runner step has its own timeout. With no arguments run them all locally.
+# The uqm-modes and uqm-xtask tests are a step of their own: with them in the
+# workspace step it was killed at 3600 s on a loaded Mac. uqm-modes took 1192 s
+# of that run, and uqm-xtask, which it never reached, took 703 s in another.
+if [[ $# -gt 1 || ( $# -eq 1 && $1 != checks && $1 != modes && $1 != workspace ) ]]; then
+    echo "usage: $0 [checks|modes|workspace]" >&2
     exit 2
 fi
 phase=${1:-all}
@@ -30,14 +33,20 @@ if [[ -n ${HN_COMMIT:-} ]]; then
     export CARGO_HOME=/Users/acoliver/.cargo RUSTUP_HOME=/Users/acoliver/.rustup
 fi
 cd "$(dirname "$0")/../rust"
-FEATURES=audio_heart,debug-process,native
 step() { printf '== %s %s\n' "$(date -u +%H:%M:%SZ)" "$*"; "$@"; }
-if [[ $phase != workspace ]]; then
+if [[ $phase == all || $phase == checks ]]; then
     step cargo +1.98.0 fmt --all --check
     step cargo +1.98.0 xtask clippy
     RUSTFLAGS=-Dwarnings step cargo +1.98.0 check --release --locked --bin uqm
     step cargo +1.98.0 test --locked --no-run
     if [[ $phase == checks ]]; then exit 0; fi
+fi
+if [[ $phase == all || $phase == modes ]]; then
+    # A whole-workspace build turns on uqm-modes/test-support through the uqm
+    # package's dev-dependencies. This step does not test uqm, so it names it.
+    step cargo +1.98.0 test -p uqm-modes -p uqm-xtask --locked --no-default-features \
+        --features audio_heart,debug-process,native,uqm-modes/test-support
+    if [[ $phase == modes ]]; then exit 0; fi
 fi
 # Skip replay_smoke by its exact test names, listed from the target itself so
 # a test added to it later is skipped too. `native` belongs to uqm-xtask, so
@@ -54,6 +63,7 @@ while IFS= read -r name; do
     skips+=(--skip "$name")
 done <<< "$names"
 echo "skipping $((${#skips[@]} / 2)) replay_smoke tests"
-step cargo +1.98.0 test --workspace --locked --no-default-features --features "$FEATURES" \
+step cargo +1.98.0 test --workspace --exclude uqm-modes --exclude uqm-xtask --locked \
+    --no-default-features --features audio_heart,debug-process \
     -- --exact "${skips[@]}"
 echo "== $(date -u +%H:%M:%SZ) rd2d workspace tests passed"
