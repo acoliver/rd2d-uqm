@@ -9,6 +9,13 @@
       "timeoutSeconds": 3600
     },
     {
+      "name": "rd2d Rust uqm-modes and uqm-xtask tests",
+      "command": "bash",
+      "args": [".hn/rd2d-gate.sh", "modes"],
+      "workingDirectory": ".",
+      "timeoutSeconds": 3600
+    },
+    {
       "name": "rd2d Rust workspace tests",
       "command": "bash",
       "args": [".hn/rd2d-gate.sh", "workspace"],
