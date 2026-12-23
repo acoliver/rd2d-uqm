@@ -1427,6 +1427,7 @@ fn normalize_bottom_first_rgba(bytes: &[u8], size: [u32; 2]) -> Result<Vec<u8>, 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(target_os = "macos")]
     use uqm_engine::graphics::canvas::PixelFormat as CanvasFormat;
     use uqm_engine::host::{
         RestoreArmed, RestoreDelivery, RestoreReceipt, WindowSurfaceChange,
@@ -1560,6 +1561,7 @@ mod tests {
         }
     }
 
+    #[cfg(target_os = "macos")]
     fn canvas(format: CanvasFormat, width: i32, height: i32, words: &[u32]) -> Canvas {
         let mut canvas = Canvas::new(format, width, height);
         canvas.words_mut().copy_from_slice(words);
