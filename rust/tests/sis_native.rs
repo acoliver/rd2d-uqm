@@ -1,9 +1,6 @@
 #![forbid(unsafe_code)]
-#[path = "support/battle_context.rs"]
-mod battle_context;
+use uqm_modes::fixtures::battle_context;
 
-#[path = "support/battle.rs"]
-mod battle;
 use battle::*;
 use uqm_engine::battle::ai_constants::{
     ENEMY_SHIP_INDEX, ENEMY_WEAPON_INDEX, LEFT, MOVEMENT_STATE_ENTICE, MOVEMENT_STATE_PURSUE,
@@ -21,6 +18,7 @@ use uqm_engine::species::species_id::SPECIES_ID_SIS_SHIP_ID;
 use uqm_engine::state::game_state_keys::{get_game_state, set_game_state};
 use uqm_engine::world::activity::activity_kinds::IN_ENCOUNTER;
 use uqm_engine::world::IN_HYPERSPACE;
+use uqm_modes::fixtures::battle;
 fn modules() {
     crate::battle_context::with(|cx| uqm_engine::state::ffi::rust_init_game_state(cx.world));
     crate::battle_context::with(|cx| cx.world.data.flagship.module_slots = [255; 16]);

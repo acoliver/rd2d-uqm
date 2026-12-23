@@ -1,10 +1,6 @@
 //! Exercise the Melnorme descriptor and callbacks against the linked battle engine.
 #![forbid(unsafe_code)]
 
-#[path = "support/battle.rs"]
-mod battle;
-#[path = "support/battle_context.rs"]
-mod battle_context;
 use crate::battle_context::random;
 use crate::battle_context::seed_random;
 use battle::{Battle, FrameSet, PoolElement, Ship};
@@ -40,6 +36,8 @@ use uqm_engine::math::battle_types::ONE_SHIFT;
 use uqm_engine::math::velocity::VelocityDesc;
 use uqm_engine::math::velocity::VELOCITY_SHIFT;
 use uqm_engine::species::species_id::SPECIES_ID_MELNORME_ID;
+use uqm_modes::fixtures::battle;
+use uqm_modes::fixtures::battle_context;
 
 fn trader(battle: &Battle, player: i16) -> Ship<'_> {
     {
@@ -1260,5 +1258,4 @@ fn ai_pursuit_uses_the_shared_half_turn_rng_draw_without_extra_draws() {
     })
 }
 
-#[path = "support/hooks.rs"]
-mod hooks;
+use uqm_modes::fixtures::hooks;

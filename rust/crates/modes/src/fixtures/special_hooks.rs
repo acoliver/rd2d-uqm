@@ -1,4 +1,3 @@
-#![allow(dead_code)]
 use uqm_engine::collections::observation::Event;
 
 /// Counts the `special` activations of `race` among observed events.

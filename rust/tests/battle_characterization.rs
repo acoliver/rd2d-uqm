@@ -3,10 +3,8 @@
 //! callback evidence, campaign successor selection, admission and teardown.
 #![forbid(unsafe_code)]
 
-#[path = "support/battle.rs"]
-mod battle;
-#[path = "support/battle_context.rs"]
-mod battle_context;
+use uqm_modes::fixtures::battle;
+use uqm_modes::fixtures::battle_context;
 
 use battle::{Battle, PoolElement, Ship};
 use std::cell::RefCell;

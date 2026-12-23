@@ -1,9 +1,7 @@
 //! Production checkpoint and fighter callers, including cross-process address stability.
 #![forbid(unsafe_code)]
-#[path = "support/battle.rs"]
-mod battle;
-#[path = "support/battle_context.rs"]
-mod battle_context;
+use uqm_modes::fixtures::battle;
+use uqm_modes::fixtures::battle_context;
 const CANNON_WEAPON: u32 = 11;
 const GUN_WEAPON: u32 = 9;
 const TRACKING_SYSTEM: u32 = 12;

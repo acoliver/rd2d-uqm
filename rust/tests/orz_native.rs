@@ -15,11 +15,8 @@ use uqm_engine::battle::ai_constants::SPECIAL;
 use uqm_engine::battle::ai_constants::THRUST;
 use uqm_engine::battle::ai_constants::WEAPON;
 use uqm_engine::battle::ElementId;
-#[path = "support/battle_context.rs"]
-mod battle_context;
+use uqm_modes::fixtures::battle_context;
 
-#[path = "support/battle.rs"]
-mod battle;
 use crate::battle_context::random;
 use battle::{Battle, Ship};
 use uqm_content::ships::native::{
@@ -38,6 +35,7 @@ use uqm_engine::graphics::geometry::Point;
 use uqm_engine::math::arctan;
 use uqm_engine::math::velocity::{VelocityDesc, VELOCITY_SHIFT};
 use uqm_engine::species::species_id::SPECIES_ID_ORZ_ID;
+use uqm_modes::fixtures::battle;
 
 fn orz(battle: &Battle, player: i16) -> Ship<'_> {
     let mut ship = Ship::with_frames(battle, SPECIES_ID_ORZ_ID, player, [16, 16, 32], [4, 4]);
@@ -1695,5 +1693,4 @@ fn marine_without_target_clears_stale_gravity_and_decelerates_only_when_overspee
     })
 }
 
-#[path = "support/hooks.rs"]
-mod hooks;
+use uqm_modes::fixtures::hooks;

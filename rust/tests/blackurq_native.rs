@@ -1,9 +1,6 @@
 #![forbid(unsafe_code)]
-#[path = "support/battle_context.rs"]
-mod battle_context;
+use uqm_modes::fixtures::battle_context;
 
-#[path = "support/battle.rs"]
-mod battle;
 use battle::*;
 use uqm_engine::battle::ai_constants::ENEMY_WEAPON_INDEX;
 use uqm_engine::battle::ai_constants::MOVEMENT_STATE_ENTICE;
@@ -23,6 +20,7 @@ use uqm_engine::graphics::geometry::Point;
 use uqm_engine::math::battle_types::ONE_SHIFT;
 use uqm_engine::math::velocity::VelocityDesc;
 use uqm_engine::species::species_id::SPECIES_ID_KOHR_AH_ID;
+use uqm_modes::fixtures::battle;
 
 #[test]
 fn descriptor_saw_launch_hold_release_decelerate_and_tracking() {
@@ -258,5 +256,4 @@ fn ai_crew_threat_boundaries_and_no_target_do_not_draw_rng() {
     })
 }
 
-#[path = "support/hooks.rs"]
-mod hooks;
+use uqm_modes::fixtures::hooks;

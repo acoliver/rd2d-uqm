@@ -1,11 +1,9 @@
 //! Exercise Syreen descriptor registration and callbacks against the linked engine.
 #![forbid(unsafe_code)]
 
-#[path = "support/battle.rs"]
-mod battle;
-#[path = "support/battle_context.rs"]
-mod battle_context;
 use battle::*;
+use uqm_modes::fixtures::battle;
+use uqm_modes::fixtures::battle_context;
 
 use std::ffi::CStr;
 use uqm_engine::battle::ai_constants::{ENEMY_SHIP_INDEX, FIRES_FORE, IGNORE_SIMILAR, SPECIAL};
@@ -398,5 +396,4 @@ fn ai_sings_only_when_it_can_drain_a_reachable_crew() {
     })
 }
 
-#[path = "support/hooks.rs"]
-mod hooks;
+use uqm_modes::fixtures::hooks;

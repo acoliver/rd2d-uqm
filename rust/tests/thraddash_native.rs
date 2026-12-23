@@ -1,12 +1,6 @@
 //! Live Thraddash callbacks, using the engine queue, frames, velocity and RNG.
 #![forbid(unsafe_code)]
 
-#[path = "support/battle.rs"]
-mod battle;
-#[path = "support/battle_context.rs"]
-mod battle_context;
-#[path = "support/special_hooks.rs"]
-mod special_hooks;
 use crate::battle_context::random;
 use crate::battle_context::seed_random;
 use battle::{Battle, FrameSet, PoolElement, PoolShip, Ship};
@@ -44,6 +38,9 @@ use uqm_engine::graphics::geometry::Point;
 use uqm_engine::math::velocity::VelocityDesc;
 use uqm_engine::math::velocity::VELOCITY_SHIFT;
 use uqm_engine::species::species_id::SPECIES_ID_THRADDASH_ID;
+use uqm_modes::fixtures::battle;
+use uqm_modes::fixtures::battle_context;
+use uqm_modes::fixtures::special_hooks;
 
 fn burn(ship: &mut Ship<'_>) -> ElementId {
     ship.ship_mut().state.status |= SPECIAL as u16;
@@ -1000,5 +997,4 @@ fn napalm_and_horn_collide_with_battle_objects_without_optional_callback_skips()
     })
 }
 
-#[path = "support/hooks.rs"]
-mod hooks;
+use uqm_modes::fixtures::hooks;

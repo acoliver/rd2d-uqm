@@ -1,10 +1,6 @@
 //! Chenjesu fixtures retain the original integer, order and RNG expectations.
 #![forbid(unsafe_code)]
 
-#[path = "support/battle.rs"]
-mod battle;
-#[path = "support/battle_context.rs"]
-mod battle_context;
 use crate::battle_context::random;
 use crate::battle_context::seed_random;
 use battle::{
@@ -42,6 +38,8 @@ use uqm_engine::math::battle_types::HALF_CIRCLE;
 use uqm_engine::math::battle_types::ONE_SHIFT;
 use uqm_engine::math::velocity::VELOCITY_SHIFT;
 use uqm_engine::species::species_id::SPECIES_ID_CHENJESU_ID;
+use uqm_modes::fixtures::battle;
+use uqm_modes::fixtures::battle_context;
 
 fn crystal(ship: &mut Ship<'_>) -> ElementId {
     {
@@ -1196,5 +1194,4 @@ fn ai_launch_probe_uses_the_selected_target_and_respects_weapon_cooldown() {
     })
 }
 
-#[path = "support/hooks.rs"]
-mod hooks;
+use uqm_modes::fixtures::hooks;

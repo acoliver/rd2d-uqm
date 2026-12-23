@@ -12,8 +12,7 @@ mod planets_common;
 #[path = "planets_special/mod.rs"]
 mod planets_special;
 
-#[path = "support/battle_context.rs"]
-mod battle_context;
+use uqm_modes::fixtures::battle_context;
 #[path = "planets_render/sphere_geometry.rs"]
 mod sphere_geometry_parity;
 #[path = "planets_render/topography.rs"]

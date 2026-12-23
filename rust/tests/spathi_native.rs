@@ -1,10 +1,6 @@
 //! Exercise the Spathi live descriptor and registered callbacks against the linked engine.
 #![forbid(unsafe_code)]
 
-#[path = "support/battle.rs"]
-mod battle;
-#[path = "support/battle_context.rs"]
-mod battle_context;
 use battle::{Battle, FrameSet, Ship};
 use uqm_engine::battle::ai_constants::{
     DONT_CHASE, ENEMY_SHIP_INDEX, FIRES_AFT, FIRES_FORE, IGNORE_SIMILAR, SEEKING_SPECIAL, SPECIAL,
@@ -17,6 +13,8 @@ use uqm_engine::battle::ElementId;
 use uqm_engine::graphics::drawable::FrameId;
 use uqm_engine::graphics::geometry::Point;
 use uqm_engine::species::species_id::SPECIES_ID_SPATHI_ID;
+use uqm_modes::fixtures::battle;
+use uqm_modes::fixtures::battle_context;
 
 /// Mirrors `FRAME_DESC` from `drawable.h` so the engine's frame functions can
 /// walk a drawable built here.
@@ -525,5 +523,4 @@ fn intelligence_while_fast_or_in_gravity_needs_the_tail_along_travel() {
     })
 }
 
-#[path = "support/hooks.rs"]
-mod hooks;
+use uqm_modes::fixtures::hooks;

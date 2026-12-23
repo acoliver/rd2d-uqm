@@ -1,8 +1,6 @@
 #![forbid(unsafe_code)]
-#[path = "support/battle.rs"]
-mod battle;
-#[path = "support/battle_context.rs"]
-mod battle_context;
+use uqm_modes::fixtures::battle;
+use uqm_modes::fixtures::battle_context;
 
 use battle::{Battle, Object, Ship};
 use uqm_engine::battle::ai_constants::SPECIAL;

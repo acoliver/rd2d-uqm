@@ -1,12 +1,8 @@
 #![forbid(unsafe_code)]
-#[path = "support/battle.rs"]
-mod battle;
-#[path = "support/battle_context.rs"]
-mod battle_context;
 use battle::*;
+use uqm_modes::fixtures::battle;
+use uqm_modes::fixtures::battle_context;
 
-#[path = "support/special_hooks.rs"]
-mod special_hooks;
 use uqm_engine::battle::ai_constants::{
     ENEMY_SHIP_INDEX, FIRES_FORE, IGNORE_SIMILAR, MOVEMENT_STATE_PURSUE, SPECIAL, WEAPON,
 };
@@ -14,6 +10,7 @@ use uqm_engine::battle::flags::SHIP_AT_MAX_SPEED;
 use uqm_engine::battle::Concern;
 use uqm_engine::graphics::geometry::Point;
 use uqm_engine::species::species_id::SPECIES_ID_DRUUGE_ID;
+use uqm_modes::fixtures::special_hooks;
 
 use battle::Battle as Battlefield;
 

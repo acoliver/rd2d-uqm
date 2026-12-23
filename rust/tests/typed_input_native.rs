@@ -1,7 +1,6 @@
 //! The typed driver exercises the same nested native input and completion loop.
 #![forbid(unsafe_code)]
-#[path = "support/battle_context.rs"]
-mod battle_context;
+use uqm_modes::fixtures::battle_context;
 
 use std::{cell::RefCell, rc::Rc};
 use uqm_engine::observe::{

@@ -1,10 +1,8 @@
 //! The noncombat drone has a descriptor but no battle callbacks.
 #![forbid(unsafe_code)]
 
-#[path = "support/battle.rs"]
-mod battle;
-#[path = "support/battle_context.rs"]
-mod battle_context;
+use uqm_modes::fixtures::battle;
+use uqm_modes::fixtures::battle_context;
 
 #[test]
 fn drone_descriptor_preserves_resources_stats_and_absent_callbacks() {
