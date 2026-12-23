@@ -1589,6 +1589,31 @@ fn install_script_start_save(
     )
 }
 
+/// Install the script's committed start team, when it declares one, into the
+/// teams directory the melee fleet browser reads (`<configdir>/teams`), which
+/// the game would otherwise create empty.
+fn install_script_start_team(
+    validated_script: &super::script::ValidatedScript,
+    script_source_dir: Option<&Path>,
+    config_root: &Path,
+    limit: u64,
+) -> Result<(), String> {
+    let Some(start_team) = validated_script.start_team() else {
+        return Ok(());
+    };
+    let source_dir =
+        script_source_dir.ok_or("script has no directory to resolve start_team against")?;
+    let teams_directory = config_root.join("teams");
+    super::native_budget::reserve_directory(&teams_directory)?;
+    fs::create_dir_all(&teams_directory)
+        .map_err(|error| format!("create {}: {error}", teams_directory.display()))?;
+    copy_regular_bounded(
+        &source_dir.join(&start_team.path),
+        &teams_directory.join(start_team.file_name()),
+        limit,
+    )
+}
+
 /// The directory that holds the shared runtime inputs, when the run uses them.
 fn shared_runtime_root(
     shared: Option<&super::native_artifacts::SharedInputs>,
@@ -1707,6 +1732,12 @@ fn run(inputs: RunInputs<'_>) -> Result<(), String> {
             &validated_script,
             script_source_dir.as_deref(),
             &inputs,
+            &config_root,
+            linked_build_member_limit,
+        )?;
+        install_script_start_team(
+            &validated_script,
+            script_source_dir.as_deref(),
             &config_root,
             linked_build_member_limit,
         )?;

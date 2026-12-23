@@ -56,6 +56,7 @@ impl ResolvedScenario {
                 seed: Some(u64::from(self.requested_seed)),
                 fixture: Some(self.fixture.clone()),
                 start_save: None,
+                start_team: None,
                 native_obligation: None,
             },
             path,
