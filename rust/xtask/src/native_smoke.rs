@@ -309,10 +309,23 @@ pub fn run(
         );
         rows.push(row);
     }
+    // The hub extract is not a git checkout; the runner supplies
+    // HN_COMMIT there, and a checkout without git keeps its errors fatal.
+    let (commit, tree_clean) = match git_output(request.root, &["rev-parse", "HEAD"]) {
+        Ok(commit) => (
+            commit,
+            git_output(request.root, &["status", "--porcelain"])?.is_empty(),
+        ),
+        Err(_) if std::env::var("HN_COMMIT").is_ok() => (
+            std::env::var("HN_COMMIT").unwrap_or_else(|_| "unknown".into()),
+            false,
+        ),
+        Err(error) => return Err(error),
+    };
     let receipt = Receipt {
         schema: RECEIPT_SCHEMA,
-        commit: git_output(request.root, &["rev-parse", "HEAD"])?,
-        tree_clean: git_output(request.root, &["status", "--porcelain"])?.is_empty(),
+        commit,
+        tree_clean,
         date: utc_date()?,
         pr: request.pr,
         passed: rows.iter().all(|row| row.passed),

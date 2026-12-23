@@ -191,10 +191,29 @@ fn quasispace_roundtrip_restores_the_saved_hyperspace_position() -> Result<(), B
     Ok(())
 }
 
+#[cfg(feature = "debug-process")]
+fn run_parity_scenario(root: &Path, name: &str) -> Result<(), Box<dyn Error>> {
+    let scenario = format!("parity-{name}");
+    let summary = run_replay(root, &scenario, name, true)?;
+    assert_eq!(summary["completed"], true, "{name}: {summary}");
+    let trace = std::fs::read_to_string(root.join(name).join("automation/parity.trace"))?;
+    for boundary in ["I ", "S ", "P "] {
+        assert!(
+            trace.lines().any(|line| line.starts_with(boundary)),
+            "{name} lacks {boundary}"
+        );
+    }
+    let fields = std::fs::read_to_string(root.join(name).join("automation/parity.fields"))?;
+    assert!(fields.contains("mode.boundary"), "{name} lacks mode fields");
+    Ok(())
+}
+
 #[test]
 #[cfg(feature = "debug-process")]
 fn bounded_parity_scenarios_exercise_the_production_observer() -> Result<(), Box<dyn Error>> {
     let root = scratch_with_content("parity-runtime-")?;
+    let path = root.path();
+    let mut failed = Vec::new();
     for name in [
         "androsynth-blazer",
         "pkunk-rebirth",
@@ -211,20 +230,25 @@ fn bounded_parity_scenarios_exercise_the_production_observer() -> Result<(), Box
         "new-game",
         "samatra",
     ] {
-        let scenario = format!("parity-{name}");
-        let summary = run_replay(root.path(), &scenario, name, true)?;
-        assert_eq!(summary["completed"], true, "{name}: {summary}");
-        let trace =
-            std::fs::read_to_string(root.path().join(name).join("automation/parity.trace"))?;
-        for boundary in ["I ", "S ", "P "] {
-            assert!(
-                trace.lines().any(|line| line.starts_with(boundary)),
-                "{name} lacks {boundary}"
-            );
+        // Catch a failed assertion so the remaining scenarios still run.
+        let passed = match std::panic::catch_unwind(|| run_parity_scenario(path, name)) {
+            Ok(Ok(())) => true,
+            Ok(Err(error)) => {
+                println!("{name}: {error}");
+                false
+            }
+            Err(_) => false,
+        };
+        if passed {
+            println!("parity-scenario {name}: passed");
+        } else {
+            println!("parity-scenario {name}: failed");
+            failed.push(name);
         }
-        let fields =
-            std::fs::read_to_string(root.path().join(name).join("automation/parity.fields"))?;
-        assert!(fields.contains("mode.boundary"), "{name} lacks mode fields");
     }
-    Ok(())
+    if failed.is_empty() {
+        Ok(())
+    } else {
+        Err(format!("parity scenarios failed: {}", failed.join(", ")).into())
+    }
 }

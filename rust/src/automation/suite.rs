@@ -497,6 +497,18 @@ pub const MATRIX: &[ScenarioRow] = &[
             Domain::SaveLoad,
         ],
     ),
+    // The same S01 route with the cargo held back until each leg's sale, so
+    // it covers the same domains as the funded-sol row above. It has no
+    // committed counts reference yet, which is why the suite does not run it
+    // by default.
+    row(
+        "campaign-s01-metered-cargo-v1",
+        &[
+            Domain::Starbase,
+            Domain::PlanetSideResults,
+            Domain::SaveLoad,
+        ],
+    ),
     row("collect-moon-energy-v1", &[Domain::PlanetSideResults]),
     row("main-menu-v1", &[Domain::BootMenu]),
     row("introduction-v1", &[Domain::BootMenu, Domain::NewGame]),

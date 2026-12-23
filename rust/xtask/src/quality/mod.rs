@@ -555,25 +555,59 @@ fn report(value: u64, findings: &[Finding], options: &Options) -> Result<(), Str
 }
 
 fn native_files(root: &Path) -> Result<u64, String> {
-    let output = crate::quality::tool::output(
+    // The hub extract is not a git checkout; fall back to a filesystem
+    // walk so the count still runs there.
+    let mut count = 0;
+    match crate::quality::tool::output(
         Command::new("git")
             .current_dir(root)
             .args(["ls-files", "-z"]),
-    )?;
-    if !output.status.success() {
-        return Err(format!(
-            "git ls-files failed: {}",
-            String::from_utf8_lossy(&output.stderr)
-        ));
-    }
-    let mut count = 0;
-    for name in output.stdout.split(|b| *b == 0).filter(|n| !n.is_empty()) {
-        let path = std::str::from_utf8(name).map_err(|e| e.to_string())?;
-        if is_native(path) {
-            count += 1;
+    ) {
+        Ok(output) if output.status.success() => {
+            for name in output.stdout.split(|b| *b == 0).filter(|n| !n.is_empty()) {
+                let path = std::str::from_utf8(name).map_err(|e| e.to_string())?;
+                if is_native(path) {
+                    count += 1;
+                }
+            }
         }
+        Ok(_) if std::env::var("HN_COMMIT").is_ok() => count_native_files(root, &mut count)?,
+        Ok(output) => {
+            return Err(format!(
+                "git ls-files failed: {}",
+                String::from_utf8_lossy(&output.stderr)
+            ));
+        }
+        Err(_) if std::env::var("HN_COMMIT").is_ok() => count_native_files(root, &mut count)?,
+        Err(error) => return Err(error),
     }
     Ok(count)
+}
+
+fn count_native_files(directory: &Path, count: &mut u64) -> Result<(), String> {
+    for entry in
+        std::fs::read_dir(directory).map_err(|error| format!("{}: {error}", directory.display()))?
+    {
+        let entry = entry.map_err(|error| error.to_string())?;
+        let path = entry.path();
+        let file_type = entry.file_type().map_err(|error| error.to_string())?;
+        if file_type.is_dir() {
+            if path
+                .file_name()
+                .is_some_and(|n| n == ".git" || n == "target")
+            {
+                continue;
+            }
+            count_native_files(&path, count)?;
+        } else if file_type.is_file() {
+            if let Some(name) = path.file_name().and_then(|n| n.to_str()) {
+                if is_native(name) {
+                    *count += 1;
+                }
+            }
+        }
+    }
+    Ok(())
 }
 
 fn is_native(path: &str) -> bool {

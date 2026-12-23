@@ -2,9 +2,23 @@
   "version": "hn.pipeline/0",
   "steps": [
     {
-      "name": "rd2d Rust checks (mirrors the ci.yaml rust job)",
+      "name": "rd2d Rust checks and test build",
       "command": "bash",
-      "args": ["scripts/rd2d-gate.sh"],
+      "args": ["scripts/rd2d-gate.sh", "checks"],
+      "workingDirectory": ".",
+      "timeoutSeconds": 3600
+    },
+    {
+      "name": "rd2d Rust uqm-modes and uqm-xtask tests",
+      "command": "bash",
+      "args": ["scripts/rd2d-gate.sh", "modes"],
+      "workingDirectory": ".",
+      "timeoutSeconds": 3600
+    },
+    {
+      "name": "rd2d Rust workspace tests",
+      "command": "bash",
+      "args": ["scripts/rd2d-gate.sh", "workspace"],
       "workingDirectory": ".",
       "timeoutSeconds": 3600
     }

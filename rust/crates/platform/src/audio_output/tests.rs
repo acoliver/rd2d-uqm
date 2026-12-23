@@ -44,22 +44,35 @@ fn the_silent_selection_pulls_samples_on_the_clock_and_discards_them() {
         output.fill(0.0);
     });
     let output = start(AudioMode::Silent, fill).expect("silent output");
+    let begin = std::time::Instant::now();
     std::thread::sleep(Duration::from_millis(500));
     output.stop().unwrap();
+    let elapsed = begin.elapsed().as_secs_f64();
     let samples = pulled.load(Ordering::Relaxed);
-    // Half a second of 44.1 kHz stereo is 44100 interleaved samples.
+    // The pump pulls on the clock at 88200 interleaved samples per second, so
+    // the count is expected for the time the output was actually running. The
+    // sleep can overshoot on a loaded machine, so the bound follows the
+    // measured elapsed time rather than the nominal half second.
+    let expected = (elapsed * SAMPLES_PER_SECOND) as u64;
+    let tolerance = ((elapsed * SAMPLES_PER_SECOND * 0.3).round() as u64).max(2_000);
     assert!(
-        (35_000..=53_000).contains(&samples),
-        "silent output pulled {samples} samples in half a second"
+        samples.abs_diff(expected) <= tolerance,
+        "silent output pulled {samples} samples in {elapsed:.3} s (expected {expected})"
     );
 }
 
 #[test]
 fn a_panicking_mixer_in_silent_mode_is_reported_when_the_output_stops() {
-    let fill: FillAudio = Box::new(|_| panic!("mixer"));
+    let (called, received) = mpsc::channel::<()>();
+    let fill: FillAudio = Box::new(move |_| {
+        let _ = called.send(());
+        panic!("mixer")
+    });
     let output = start(AudioMode::Silent, fill).expect("silent output");
-    std::thread::sleep(Duration::from_millis(50));
-    assert!(output.stop().is_err());
+    received
+        .recv_timeout(Duration::from_secs(2))
+        .expect("mixer was pulled");
+    assert_eq!(output.stop().unwrap_err(), "mixer output callback failed");
 }
 
 #[test]

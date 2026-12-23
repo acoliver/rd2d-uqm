@@ -32,6 +32,7 @@ fn xtask_refuses_a_foreign_target_for_child_builds() {
     let output = Command::new(env!("CARGO_BIN_EXE_uqm-xtask"))
         .current_dir(Path::new(env!("CARGO_MANIFEST_DIR")).join(".."))
         .env("CARGO_TARGET_DIR", target.path())
+        .env_remove("HN_COMMIT")
         .arg("quality")
         .output()
         .unwrap();

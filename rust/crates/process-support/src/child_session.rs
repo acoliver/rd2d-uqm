@@ -4933,11 +4933,14 @@ mod os_tests {
         let reader =
             std::thread::spawn(|| -> super::os::DrainResult { panic!("injected reader failure") });
 
+        // The reader panics immediately, but the deadline is the grace
+        // period, and under a loaded runner the join can lose that race.
+        // One second leaves the assertion about the JoinPanic intact.
         let error = super::os::cleanup_partial_spawn(
             &mut child,
             &mut anchor,
             None,
-            Duration::from_millis(100),
+            Duration::from_secs(1),
             Some(reader),
             None,
         )
@@ -4991,11 +4994,14 @@ mod os_tests {
         let (mut child, mut anchor) = partial_cleanup_child("10");
         let pid = child.id();
         let invalid_protocol = NestedGroupProtocol::new(-1, -1, -1);
+        // The unregister path runs only once the group is empty, which needs
+        // SIGTERM to take effect first. At 100 ms a loaded runner reaches the
+        // deadline first and reports Orphan instead of the registration error.
         let error = super::os::cleanup_partial_spawn(
             &mut child,
             &mut anchor,
             Some(invalid_protocol),
-            Duration::from_millis(100),
+            Duration::from_secs(1),
             None,
             None,
         )

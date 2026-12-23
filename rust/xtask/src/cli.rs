@@ -8,6 +8,14 @@ fn require_build_context(root: &Path) -> Result<(), String> {
     let built_root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     require_build_source(root, &built_root)?;
     if let Some(target) = env::var_os("CARGO_TARGET_DIR") {
+        // The hub runner extracts each commit into a fresh directory and
+        // shares one persistent target directory across gates, so an
+        // external target is expected under HN_COMMIT. Rejecting it there
+        // would make the shared cache useless, and the checkout's own
+        // rust/target is the only place a local target may live.
+        if env::var_os("HN_COMMIT").is_some() {
+            return Ok(());
+        }
         let target = env::current_dir()
             .map_err(|error| error.to_string())?
             .join(target);
@@ -85,6 +93,7 @@ fn run_arguments(arguments: impl IntoIterator<Item = String>) -> Result<(), Stri
         "coverage" => coverage::run(&root, &extra),
         "deny" => deny::run(&root, &extra),
         "parity" => parity::run(&root, &extra),
+        "replay-nightly" => replay_nightly::run(&root, &extra),
         "native-battle-diff" => native_battle_diff::run(&extra),
         #[cfg(feature = "native")]
         "native" => native_cli::run(&root, &extra),
@@ -103,7 +112,7 @@ fn run_arguments(arguments: impl IntoIterator<Item = String>) -> Result<(), Stri
 }
 
 fn usage() -> String {
-    "usage: cargo xtask <quality|clippy|coverage|deny|parity|native-battle-diff> or cargo xtask-native <debug|release|test|native>".into()
+    "usage: cargo xtask <quality|clippy|coverage|deny|parity|native-battle-diff|replay-nightly> or cargo xtask-native <debug|release|test|native>".into()
 }
 
 /// Find the requested checkout at run time before checking that this binary

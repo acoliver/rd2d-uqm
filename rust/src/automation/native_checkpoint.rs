@@ -28,7 +28,9 @@ pub struct NativeCheckpoint {
     pub parity_label: Option<String>,
 }
 
-/// Reference PNG identity within a verified committed trace prefix.
+/// Reference PNG identity within a verified committed trace prefix. Only the
+/// native runner's trace cursor resolves these.
+#[cfg(any(test, all(unix, feature = "debug-process")))]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub(crate) struct CaptureReference {
     pub(crate) filename: String,
@@ -36,6 +38,7 @@ pub(crate) struct CaptureReference {
     pub(crate) presentation: super::trace::PresentationEvidence,
 }
 
+#[cfg(any(test, all(unix, feature = "debug-process")))]
 impl NativeCheckpoint {
     /// Resolve a capture using the route label and the matching trace record,
     /// bounded by the checked marker and its preceding presentation.
