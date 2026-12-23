@@ -11,6 +11,9 @@ pub fn run(root: &Path, args: &[String]) -> Result<(), String> {
     if let Some(arg) = args.first() {
         return Err(format!("unexpected clippy argument {arg}"));
     }
+    // Lint policy first: crate manifests and suppression attributes cannot
+    // weaken the workspace lint policy from ordinary paths.
+    crate::quality::lint_policy::check(root)?;
     tool::status(
         tool::command(crate::quality::cargo())
             .current_dir(root.join("rust"))

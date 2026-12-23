@@ -59,6 +59,16 @@ impl Baseline {
     }
     pub fn write(&self, path: &Path) -> Result<(), String> {
         let mut document = toml_edit::DocumentMut::new();
+        // Preserve the lint-policy inventory: Baseline does not model it,
+        // but rewriting the file must not delete the protected inventory.
+        if let Ok(existing) = fs::read_to_string(path) {
+            if let Ok(existing_doc) = existing.parse::<toml_edit::DocumentMut>() {
+                if let Some(policy) = existing_doc.get("lint_policy") {
+                    let cloned = policy.clone();
+                    document.insert("lint_policy", cloned);
+                }
+            }
+        }
         document.insert("layers", toml_edit::value(self.layers));
         crate::coverage::debt::write(&mut document, &self.coverage_debt);
         crate::coverage::moves::write(&mut document, &self.coverage_moves)?;
@@ -557,6 +567,24 @@ mod tests {
         .is_err());
     }
 
+    #[test]
+    fn baseline_write_preserves_lint_policy_inventory() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("baseline.toml");
+        std::fs::write(
+            &path,
+            "layers = true\n\n[lint_policy]\nsites = [\n    { path = \"rust/src/lib.rs\", lint = \"dead_code\", count = 1 },\n]\n",
+        )
+        .unwrap();
+        let b = Baseline {
+            entries: entries(&[("ffi|static_mut|uqm::battle", 3)]),
+            ..Baseline::default()
+        };
+        b.write(&path).unwrap();
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(text.contains("[lint_policy]"), "{text}");
+        assert!(text.contains("rust/src/lib.rs"), "{text}");
+    }
     #[test]
     fn baseline_roundtrip_tightening_and_growth() {
         let b = Baseline {
