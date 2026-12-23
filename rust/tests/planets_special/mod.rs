@@ -49,9 +49,6 @@ use uqm_modes::battle::gendef::{
 use uqm_modes::planets::generate::special::Body;
 use uqm_modes::planets::generate::Generator;
 use uqm_rust::savegame::runtime::star::{CStarDesc, CATALOG_LEN};
-/// The fixed screen width (C: `ScreenWidth`).
-#[allow(non_upper_case_globals)]
-const ScreenWidth: i32 = uqm_engine::graphics::state::SCREEN_WIDTH;
 
 struct Harness {
     state: Box<SolarSystem>,

@@ -12,8 +12,6 @@ sites = [
     { path = "rust/crates/platform/src/rd2d/host.rs", lint = "dead_code", count = 2 },
     { path = "rust/crates/platform/src/rd2d/mod.rs", lint = "dead_code", count = 9 },
     { path = "rust/crates/platform/src/rd2d/mod.rs", lint = "deprecated", count = 1 },
-    { path = "rust/tests/planets_parity.rs", lint = "non_upper_case_globals", count = 1 },
-    { path = "rust/tests/planets_special/mod.rs", lint = "non_upper_case_globals", count = 1 },
     { path = "rust/tests/support/battle.rs", lint = "dead_code", count = 1 },
     { path = "rust/tests/support/battle_context.rs", lint = "dead_code", count = 1 },
     { path = "rust/tests/support/hooks.rs", lint = "dead_code", count = 1 },
