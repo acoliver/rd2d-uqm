@@ -1,4 +1,4 @@
-//! The window `RdDisplay::open` presents to: its attributes and its creation.
+//! The window `RdDisplay::open` presents to: its attributes.
 
 use super::{startup_fullscreen, WINDOW_TITLE};
 
@@ -26,20 +26,4 @@ pub(super) fn window_attributes(
             .with_position(winit::dpi::PhysicalPosition::new(x, y));
     }
     attributes.with_fullscreen(startup_fullscreen(flags))
-}
-
-/// Create the window on the event loop. The event loop's `create_window`
-/// is deprecated in favour of `ActiveEventLoop::create_window`, which
-/// needs a running loop; the presenter creates its window before the loop
-/// runs, so use the `EventLoop` entry point and allow the deprecation
-/// locally.
-pub(super) fn create_window(
-    event_loop: &winit::event_loop::EventLoop<()>,
-    attributes: winit::window::WindowAttributes,
-) -> Result<std::sync::Arc<super::WinitWindow>, String> {
-    #[allow(deprecated)]
-    let window = event_loop
-        .create_window(attributes)
-        .map_err(|e| format!("window creation failed: {e}"))?;
-    Ok(std::sync::Arc::new(window))
 }

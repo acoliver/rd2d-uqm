@@ -213,7 +213,7 @@ impl RdDisplay {
     /// creates the window on that loop and builds the GPU state from the
     /// event loop's owned display handle and the window.
     pub fn open(
-        event_loop: &winit::event_loop::EventLoop<()>,
+        event_loop: &mut winit::event_loop::EventLoop<()>,
         flags: i32,
         native_position: Option<(i32, i32)>,
         width: i32,
@@ -223,7 +223,7 @@ impl RdDisplay {
             "RD2D_INIT: flags=0x{flags:x} ({flags}) width={width} height={height} pin={ENGINE_PIN}"
         );
         let attributes = window::window_attributes(flags, native_position, width, height);
-        let window = window::create_window(event_loop, attributes)?;
+        let (window, token) = crate::rd2d::host::create_window_in_pump(event_loop, attributes)?;
         crate::rd2d::host::set_current_window(window.clone());
         let gpu_capture = std::env::var("UQM_RD2D_GPU_CAPTURE").as_deref() == Ok("1");
         let gpu_sprites_enabled = std::env::var("UQM_RD2D_GPU_SPRITES").as_deref() == Ok("1");
@@ -248,11 +248,7 @@ impl RdDisplay {
             gpu_capture_last_logged_generation: 0,
             gpu_sprites,
             tail_logged: false,
-            token: {
-                let token = crate::rd2d::host::next_window_token();
-                crate::rd2d::host::set_current_window_token(token);
-                token
-            },
+            token,
             #[cfg(feature = "debug-process")]
             os_window_number,
             #[cfg(feature = "debug-process")]

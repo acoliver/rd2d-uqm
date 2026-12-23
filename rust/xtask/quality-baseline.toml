@@ -9,7 +9,6 @@ coverage_capture = ["uqm::comm::races"]
 # suppressions need a protected change to this file.
 [lint_policy]
 sites = [
-    { path = "rust/crates/platform/src/rd2d/mod.rs", lint = "deprecated", count = 1 },
 ]
 
 [entry]
