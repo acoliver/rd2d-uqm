@@ -30,20 +30,33 @@ macro_rules! respond {
     };
 }
 
-// One registration per authored script. These are exhaustive matches, not
-// ordinal lookups or per-session callback tables.
+// One registration per authored script. The kinds and the script table come
+// from the same rows, so their order cannot differ.
 macro_rules! scripts {
-    ($( $kind:ident => $module:ident, $definition:expr $(, $post:ident)?; )+) => {
+    ($( $group:ident { $( $kind:ident => $module:ident, $definition:expr $(, $post:ident)?; )+ } )+) => {
         #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-        pub enum DialogueKind { $($kind),+ }
+        pub enum DialogueKind { $($($kind),+),+ }
 
         #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-        pub(crate) enum Handler { $($kind(races::$module::Handler)),+ }
+        pub(crate) enum Handler { $($group(handlers::$group)),+ }
+
+        mod handlers {
+            use super::*;
+
+            $(#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+            pub(crate) enum $group { $($kind(races::$module::Handler)),+ }
+
+            impl $group {
+                pub(super) fn live(&self) -> &dyn LiveHandler {
+                    match self { $(Self::$kind(handler) => handler),+ }
+                }
+            })+
+        }
 
         mod registered {
             use super::*;
 
-            $(pub(super) struct $kind;
+            $($(pub(super) struct $kind;
 
             impl LiveScript for $kind {
                 fn definition(&self, cx: &Cx<'_>) -> CommDescriptor {
@@ -61,11 +74,13 @@ macro_rules! scripts {
                 fn post(&self, _comm: &mut Comm, _cx: &mut Cx<'_>) {
                     $(live::$module::$post(_comm, _cx);)?
                 }
-            })+
+            })+)+
         }
 
-        $(impl From<races::$module::Handler> for Handler {
-            fn from(handler: races::$module::Handler) -> Self { Self::$kind(handler) }
+        $($(impl From<races::$module::Handler> for Handler {
+            fn from(handler: races::$module::Handler) -> Self {
+                Self::$group(handlers::$group::$kind(handler))
+            }
         }
 
         impl LiveHandler for races::$module::Handler {
@@ -76,14 +91,16 @@ macro_rules! scripts {
             fn respond(&self, comm: &mut Comm, cx: &mut Cx<'_>, _io: &mut Io<'_>, phrase: u16) {
                 respond!($module, comm, cx, _io, *self, phrase);
             }
-        })+
+        })+)+
 
         impl DialogueKind {
             #[cfg(test)]
-            pub(crate) const ALL: &'static [Self] = &[$(Self::$kind),+];
+            pub(crate) const ALL: &'static [Self] = &[$($(Self::$kind),+),+];
+
+            const LIVE: &'static [&'static dyn LiveScript] = &[$($(&registered::$kind),+),+];
 
             fn live(self) -> &'static dyn LiveScript {
-                match self { $(Self::$kind => &registered::$kind),+ }
+                Self::LIVE[self as usize]
             }
 
             fn definition(self, cx: &Cx<'_>) -> CommDescriptor {
@@ -105,7 +122,7 @@ macro_rules! scripts {
 
         impl Handler {
             fn live(&self) -> &dyn LiveHandler {
-                match self { $(Self::$kind(handler) => handler),+ }
+                match self { $(Self::$group(handler) => handler.live()),+ }
             }
 
             pub(crate) fn script(self) -> DialogueKind {
@@ -122,40 +139,46 @@ macro_rules! scripts {
 }
 
 scripts! {
-    Blackur => blackur, |cx: &Cx<'_>| races::blackur::descriptor::descriptor(cx.screen_dimensions().0);
-    Chmmr => chmmr, |_: &Cx<'_>| races::chmmr::descriptor::descriptor(), post;
-    Yehat => yehat, |cx: &Cx<'_>| races::yehat::descriptor::descriptor(cx.screen_dimensions().0);
-    Umgah => umgah, |_: &Cx<'_>| races::umgah::descriptor::descriptor(), post;
-    Mycon => mycon, |_: &Cx<'_>| races::mycon::descriptor::descriptor(), post;
-    Talkpet => talkpet, |_: &Cx<'_>| races::talkpet::descriptor::descriptor(), post;
-    Utwig => utwig, |_: &Cx<'_>| races::utwig::descriptor::descriptor();
-    Druuge => druuge, |_: &Cx<'_>| races::druuge::descriptor::descriptor(), post;
-    Syreen => syreen, |_: &Cx<'_>| races::syreen::descriptor::descriptor(), post;
-    Orz => orz, |_: &Cx<'_>| races::orz::descriptor::descriptor(), post;
-    Spahome => spahome, |cx: &Cx<'_>| races::spahome::descriptor::descriptor(cx.screen_dimensions().0), post;
-    Ilwrath => ilwrath, |_: &Cx<'_>| races::ilwrath::descriptor::descriptor(), post;
-    Starbas => starbas, |_: &Cx<'_>| races::starbas::descriptor::descriptor(), post;
-    Slyhome => slyhome, |cx: &Cx<'_>| races::slyhome::descriptor::descriptor(cx.screen_dimensions().0);
-    Arilou => arilou, |_: &Cx<'_>| races::arilou::descriptor::descriptor(), post;
-    Supox => supox, |_: &Cx<'_>| races::supox::descriptor::descriptor();
-    Shofixt => shofixt, |cx: &Cx<'_>| races::shofixt::descriptor::descriptor(cx.screen_dimensions().0);
-    Pkunk => pkunk, |_: &Cx<'_>| races::pkunk::descriptor::descriptor(), post;
-    Rebel => rebel, |cx: &Cx<'_>| races::rebel::descriptor::descriptor(cx.screen_dimensions().0);
-    Slyland => slyland, |cx: &Cx<'_>| races::slyland::descriptor::descriptor(cx.screen_dimensions().0);
-    Vux => vux, |cx: &Cx<'_>| races::vux::descriptor::descriptor(cx.screen_dimensions().0);
-    Melnorm => melnorm, |_: &Cx<'_>| races::melnorm::descriptor::descriptor(), post;
-    Zoqfot => zoqfot, |_: &Cx<'_>| races::zoqfot::descriptor::descriptor();
-    Comandr => comandr, |cx: &Cx<'_>| {
-            let mut desc = races::comandr::descriptor::descriptor();
-            races::comandr::configure(
-                &mut desc,
-                cx.world.story_state(StoryKey::RADIOACTIVES_PROVIDED) != 0,
-            );
-            desc
-        };
-    Urquan => urquan, |cx: &Cx<'_>| races::urquan::descriptor::descriptor(cx.screen_dimensions().0), post;
-    Thradd => thradd, |_: &Cx<'_>| races::thradd::descriptor::descriptor(), post;
-    Spathi => spathi, |_: &Cx<'_>| races::spathi::descriptor::descriptor(), post;
+    Allies {
+        Arilou => arilou, |_: &Cx<'_>| races::arilou::descriptor::descriptor(), post;
+        Chmmr => chmmr, |_: &Cx<'_>| races::chmmr::descriptor::descriptor(), post;
+        Comandr => comandr, |cx: &Cx<'_>| {
+                let mut desc = races::comandr::descriptor::descriptor();
+                races::comandr::configure(
+                    &mut desc,
+                    cx.world.story_state(StoryKey::RADIOACTIVES_PROVIDED) != 0,
+                );
+                desc
+            };
+        Orz => orz, |_: &Cx<'_>| races::orz::descriptor::descriptor(), post;
+        Pkunk => pkunk, |_: &Cx<'_>| races::pkunk::descriptor::descriptor(), post;
+        Rebel => rebel, |cx: &Cx<'_>| races::rebel::descriptor::descriptor(cx.screen_dimensions().0);
+        Shofixt => shofixt, |cx: &Cx<'_>| races::shofixt::descriptor::descriptor(cx.screen_dimensions().0);
+        Starbas => starbas, |_: &Cx<'_>| races::starbas::descriptor::descriptor(), post;
+        Supox => supox, |_: &Cx<'_>| races::supox::descriptor::descriptor();
+        Syreen => syreen, |_: &Cx<'_>| races::syreen::descriptor::descriptor(), post;
+        Utwig => utwig, |_: &Cx<'_>| races::utwig::descriptor::descriptor();
+        Yehat => yehat, |cx: &Cx<'_>| races::yehat::descriptor::descriptor(cx.screen_dimensions().0);
+        Zoqfot => zoqfot, |_: &Cx<'_>| races::zoqfot::descriptor::descriptor();
+    }
+    Hierarchy {
+        Blackur => blackur, |cx: &Cx<'_>| races::blackur::descriptor::descriptor(cx.screen_dimensions().0);
+        Ilwrath => ilwrath, |_: &Cx<'_>| races::ilwrath::descriptor::descriptor(), post;
+        Mycon => mycon, |_: &Cx<'_>| races::mycon::descriptor::descriptor(), post;
+        Spahome => spahome, |cx: &Cx<'_>| races::spahome::descriptor::descriptor(cx.screen_dimensions().0), post;
+        Spathi => spathi, |_: &Cx<'_>| races::spathi::descriptor::descriptor(), post;
+        Talkpet => talkpet, |_: &Cx<'_>| races::talkpet::descriptor::descriptor(), post;
+        Thradd => thradd, |_: &Cx<'_>| races::thradd::descriptor::descriptor(), post;
+        Umgah => umgah, |_: &Cx<'_>| races::umgah::descriptor::descriptor(), post;
+        Urquan => urquan, |cx: &Cx<'_>| races::urquan::descriptor::descriptor(cx.screen_dimensions().0), post;
+        Vux => vux, |cx: &Cx<'_>| races::vux::descriptor::descriptor(cx.screen_dimensions().0);
+    }
+    Independent {
+        Druuge => druuge, |_: &Cx<'_>| races::druuge::descriptor::descriptor(), post;
+        Melnorm => melnorm, |_: &Cx<'_>| races::melnorm::descriptor::descriptor(), post;
+        Slyhome => slyhome, |cx: &Cx<'_>| races::slyhome::descriptor::descriptor(cx.screen_dimensions().0);
+        Slyland => slyland, |cx: &Cx<'_>| races::slyland::descriptor::descriptor(cx.screen_dimensions().0);
+    }
 }
 
 pub(super) fn initialize(comm: &mut Comm, kind: DialogueKind, cx: &mut Cx<'_>) {
