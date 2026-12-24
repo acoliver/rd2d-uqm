@@ -19,7 +19,7 @@ static NEXT_POOL: AtomicU64 = AtomicU64::new(1);
 
 fn next_pool_serial() -> u64 {
     NEXT_POOL
-        .try_update(Ordering::Relaxed, Ordering::Relaxed, |id| id.checked_add(1))
+        .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |id| id.checked_add(1))
         .unwrap_or_else(|_| panic!("pool serials exhausted"))
 }
 
