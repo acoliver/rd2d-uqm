@@ -127,6 +127,11 @@ mod production {
     }
 }
 
+fn set_scan_dot(cx: &mut Cx<'_>, element: ElementId, misc: &Frame, current: u16, next: u16) {
+    cx.set_frame(element, false, cx.absolute_frame(misc.view(), current));
+    cx.set_frame(element, true, cx.absolute_frame(misc.view(), next));
+}
+
 fn initialize_element(
     cx: &mut Cx<'_>,
     element: ElementId,
@@ -155,36 +160,23 @@ fn initialize_element(
             cx.element_mut(element).mass = fine_quantity as u8;
             let dot = mineral_scan_dot(category, gross_size)?;
             let surface = mineral_surface_sprite(category, gross_size)?;
-            cx.set_frame(element, false, cx.absolute_frame(misc.view(), dot.current));
-            cx.set_frame(element, true, cx.absolute_frame(misc.view(), dot.next));
+            set_scan_dot(cx, element, misc, dot.current, dot.next);
             cx.absolute_frame(misc.view(), surface)
         }
         crate::planet_side::generation::GeneratedNodeKind::Energy => {
-            cx.set_frame(
+            set_scan_dot(
+                cx,
                 element,
-                false,
-                cx.absolute_frame(misc.view(), ENERGY_SCAN_DOT.current),
-            );
-            cx.set_frame(
-                element,
-                true,
-                cx.absolute_frame(misc.view(), ENERGY_SCAN_DOT.next),
+                misc,
+                ENERGY_SCAN_DOT.current,
+                ENERGY_SCAN_DOT.next,
             );
             cx.element_mut(element).turn = 0x44;
             cx.element_mut(element).mass = MAX_SCROUNGED;
             frames[1].clone()
         }
         crate::planet_side::generation::GeneratedNodeKind::CannedBiological { value } => {
-            cx.set_frame(
-                element,
-                false,
-                cx.absolute_frame(misc.view(), BIO_SCAN_DOT.current),
-            );
-            cx.set_frame(
-                element,
-                true,
-                cx.absolute_frame(misc.view(), BIO_SCAN_DOT.next),
-            );
+            set_scan_dot(cx, element, misc, BIO_SCAN_DOT.current, BIO_SCAN_DOT.next);
             cx.element_mut(element).mass = value as u8;
             cx.element_mut(element).hits = 0;
             frames[0].clone()
@@ -194,16 +186,7 @@ fn initialize_element(
             hit_points,
             ..
         } => {
-            cx.set_frame(
-                element,
-                false,
-                cx.absolute_frame(misc.view(), BIO_SCAN_DOT.current),
-            );
-            cx.set_frame(
-                element,
-                true,
-                cx.absolute_frame(misc.view(), BIO_SCAN_DOT.next),
-            );
+            set_scan_dot(cx, element, misc, BIO_SCAN_DOT.current, BIO_SCAN_DOT.next);
             cx.element_mut(element).turn = 0x44;
             cx.element_mut(element).mass = creature.index();
             cx.element_mut(element).hits = u16::from(hit_points);
