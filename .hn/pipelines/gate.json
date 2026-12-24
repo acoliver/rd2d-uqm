@@ -4,21 +4,21 @@
     {
       "name": "rd2d Rust checks and test build",
       "command": "bash",
-      "args": ["scripts/rd2d-gate.sh", "checks"],
+      "args": [".hn/rd2d-gate.sh", "checks"],
       "workingDirectory": ".",
       "timeoutSeconds": 3600
     },
     {
       "name": "rd2d Rust uqm-modes and uqm-xtask tests",
       "command": "bash",
-      "args": ["scripts/rd2d-gate.sh", "modes"],
+      "args": [".hn/rd2d-gate.sh", "modes"],
       "workingDirectory": ".",
       "timeoutSeconds": 3600
     },
     {
       "name": "rd2d Rust workspace tests",
       "command": "bash",
-      "args": ["scripts/rd2d-gate.sh", "workspace"],
+      "args": [".hn/rd2d-gate.sh", "workspace"],
       "workingDirectory": ".",
       "timeoutSeconds": 3600
     }
