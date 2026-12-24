@@ -150,9 +150,29 @@ fn inspect_build_scripts(package: &Package, rust: &Path) -> Result<(), String> {
     Ok(())
 }
 
-/// Every tracked file. The hub extract is not a git checkout; fall back to a
-/// filesystem walk so the policy still runs there.
-fn tracked_files(root: &Path) -> Result<Vec<PathBuf>, String> {
+pub fn check(root: &Path) -> Result<(), String> {
+    let rust = root.join("rust");
+    let metadata = metadata(root)?;
+    let ids: BTreeSet<_> = metadata.workspace_members.iter().collect();
+    let manifests: BTreeSet<_> = metadata
+        .packages
+        .iter()
+        .filter(|p| ids.contains(&p.id))
+        .map(|p| p.manifest_path.clone())
+        .collect();
+    forbidden_tables(&document(&rust.join("Cargo.toml"))?)?;
+    for path in [
+        rust.join(".cargo/config.toml"),
+        rust.join(".cargo/config"),
+        root.join(".cargo/config.toml"),
+        root.join(".cargo/config"),
+    ] {
+        if path.exists() {
+            forbidden_tables(&document(&path)?)?;
+        }
+    }
+    // The hub extract is not a git checkout; fall back to a filesystem
+    // walk so the policy still runs there.
     let mut paths: Vec<PathBuf> = Vec::new();
     match crate::quality::tool::output(
         Command::new("git")
@@ -175,20 +195,13 @@ fn tracked_files(root: &Path) -> Result<Vec<PathBuf>, String> {
         Err(_) if std::env::var("HN_COMMIT").is_ok() => collect_files(root, &mut paths)?,
         Err(error) => return Err(error),
     }
-    Ok(paths)
-}
-
-fn check_manifest_locations(
-    paths: Vec<PathBuf>,
-    manifests: &BTreeSet<PathBuf>,
-    vendor: &Path,
-) -> Result<(), String> {
+    let vendor = root.join("vendor");
     for path in paths {
         if path.file_name().is_some_and(|n| n == "Cargo.toml") && !manifests.contains(&path) {
             // The pinned Real Disunity snapshot under vendor/ is a third-party
             // tree, not a workspace member; its manifests are read through the
             // rd2d path dependencies, not governed by this policy.
-            if !path.starts_with(vendor) {
+            if !path.starts_with(&vendor) {
                 return Err(format!(
                     "tracked manifest outside workspace: {}",
                     path.display()
@@ -196,32 +209,6 @@ fn check_manifest_locations(
             }
         }
     }
-    Ok(())
-}
-
-pub fn check(root: &Path) -> Result<(), String> {
-    let rust = root.join("rust");
-    let metadata = metadata(root)?;
-    let ids: BTreeSet<_> = metadata.workspace_members.iter().collect();
-    let manifests: BTreeSet<_> = metadata
-        .packages
-        .iter()
-        .filter(|p| ids.contains(&p.id))
-        .map(|p| p.manifest_path.clone())
-        .collect();
-    forbidden_tables(&document(&rust.join("Cargo.toml"))?)?;
-    for path in [
-        rust.join(".cargo/config.toml"),
-        rust.join(".cargo/config"),
-        root.join(".cargo/config.toml"),
-        root.join(".cargo/config"),
-    ] {
-        if path.exists() {
-            forbidden_tables(&document(&path)?)?;
-        }
-    }
-    let vendor = root.join("vendor");
-    check_manifest_locations(tracked_files(root)?, &manifests, &vendor)?;
     for package in &metadata.packages {
         inspect_package(
             package,
