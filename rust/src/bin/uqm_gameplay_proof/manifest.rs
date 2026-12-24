@@ -224,18 +224,7 @@ pub(super) fn validate_inventory(root: &Path, manifest: &LcarManifest) -> Result
             return Err(format!("invalid artifact identity: {}", entry.path));
         }
         *roles.entry(entry.role).or_default() += 1;
-        let artifact = root.join(&entry.path);
-        let metadata = fs::metadata(&artifact)
-            .map_err(|error| format!("missing artifact {}: {error}", artifact.display()))?;
-        if !metadata.is_file()
-            || metadata.len() != entry.bytes
-            || hash_file(&artifact)? != entry.sha256
-        {
-            return Err(format!(
-                "artifact identity mismatch: {}",
-                artifact.display()
-            ));
-        }
+        validate_artifact_file(root, entry)?;
     }
     let actual = collect_relative_files(root)?;
     if actual != paths {
@@ -243,15 +232,33 @@ pub(super) fn validate_inventory(root: &Path, manifest: &LcarManifest) -> Result
             "artifact inventory is not exact: manifest={paths:?}, actual={actual:?}"
         ));
     }
+    validate_role_counts(manifest.passed, &roles)
+}
+
+fn validate_artifact_file(root: &Path, entry: &ArtifactEntry) -> Result<(), String> {
+    let artifact = root.join(&entry.path);
+    let metadata = fs::metadata(&artifact)
+        .map_err(|error| format!("missing artifact {}: {error}", artifact.display()))?;
+    if !metadata.is_file() || metadata.len() != entry.bytes || hash_file(&artifact)? != entry.sha256
+    {
+        return Err(format!(
+            "artifact identity mismatch: {}",
+            artifact.display()
+        ));
+    }
+    Ok(())
+}
+
+fn validate_role_counts(passed: bool, roles: &BTreeMap<ArtifactRole, usize>) -> Result<(), String> {
     for role in mandatory_roles() {
         if roles.get(&role) != Some(&1) {
             return Err(format!("mandatory artifact role {role:?} is not unique"));
         }
     }
-    if manifest.passed && roles.get(&ArtifactRole::Capture).copied().unwrap_or(0) == 0 {
+    if passed && roles.get(&ArtifactRole::Capture).copied().unwrap_or(0) == 0 {
         return Err("passing LCAR has no capture artifacts".into());
     }
-    if manifest.passed {
+    if passed {
         for role in [ArtifactRole::Trace, ArtifactRole::TeardownReceipt] {
             if roles.get(&role) != Some(&1) {
                 return Err(format!("passing LCAR lacks {role:?}"));
@@ -497,26 +504,11 @@ pub(super) fn validate_failure_contract(
             Err("nonzero-child contract has a successful status".into())
         }
         FailedContract::MissingTeardown
-            if manifest
-                .artifacts
-                .iter()
-                .any(|entry| entry.role == ArtifactRole::TeardownReceipt) =>
+            if has_artifact(manifest, ArtifactRole::TeardownReceipt) =>
         {
             Err("missing-teardown contract includes a teardown receipt".into())
         }
-        FailedContract::SemanticEvidence => {
-            validate_teardown(root, manifest, false)?;
-            let receipt: TeardownReceipt = read_json(&artifact_path(
-                root,
-                manifest,
-                ArtifactRole::TeardownReceipt,
-            )?)?;
-            if receipt.terminal.is_none_or(TerminalClass::is_success) {
-                return Err("semantic failure lacks a typed failing terminal outcome".into());
-            }
-            let trace = artifact_path(root, manifest, ArtifactRole::Trace)?;
-            validate_trace_failure(&trace)
-        }
+        FailedContract::SemanticEvidence => validate_semantic_failure(root, manifest),
         FailedContract::TeardownEvidence => {
             if validate_teardown(root, manifest, false).is_ok() {
                 return Err("teardown-evidence contract contains an acceptable receipt".into());
@@ -529,15 +521,30 @@ pub(super) fn validate_failure_contract(
             Err("config-cleanup failure does not retain the failed cleanup state".into())
         }
         FailedContract::ConfigCleanup
-            if !manifest
-                .artifacts
-                .iter()
-                .any(|entry| entry.role == ArtifactRole::RetainedConfigFile) =>
+            if !has_artifact(manifest, ArtifactRole::RetainedConfigFile) =>
         {
             Err("config-cleanup failure lacks retained config evidence".into())
         }
         _ => Ok(()),
     }
+}
+
+fn has_artifact(manifest: &LcarManifest, role: ArtifactRole) -> bool {
+    manifest.artifacts.iter().any(|entry| entry.role == role)
+}
+
+fn validate_semantic_failure(root: &Path, manifest: &LcarManifest) -> Result<(), String> {
+    validate_teardown(root, manifest, false)?;
+    let receipt: TeardownReceipt = read_json(&artifact_path(
+        root,
+        manifest,
+        ArtifactRole::TeardownReceipt,
+    )?)?;
+    if receipt.terminal.is_none_or(TerminalClass::is_success) {
+        return Err("semantic failure lacks a typed failing terminal outcome".into());
+    }
+    let trace = artifact_path(root, manifest, ArtifactRole::Trace)?;
+    validate_trace_failure(&trace)
 }
 
 pub(super) fn validate_teardown(
