@@ -2,6 +2,7 @@ use super::invoke_element::invoke_element;
 use super::*;
 use uqm_engine::battle::{Cx, ElementId, QueueContext};
 use uqm_engine::graphics::context::ContextLease;
+use uqm_engine::graphics::geometry::Point;
 
 fn damage(cx: &mut Cx<'_>, id: ElementId) {
     let amount = cx.element(id).hits as i16;
@@ -149,6 +150,39 @@ impl Contact {
     }
 }
 
+/// Two elements under test and their flags from before the contact search.
+struct Pair {
+    el: ElementId,
+    test: ElementId,
+    flags: u16,
+    test_flags: u16,
+}
+
+impl Pair {
+    fn of(cx: &Cx<'_>, el: ElementId, test: ElementId) -> Self {
+        Self {
+            el,
+            test,
+            flags: cx.elements()[el].state.flags,
+            test_flags: cx.elements()[test].state.flags,
+        }
+    }
+
+    fn either(&self, bits: u16) -> bool {
+        (self.flags | self.test_flags) & bits != 0
+    }
+}
+
+/// How two elements that overlap at the first instant were resolved.
+enum Overlap {
+    /// Their frames were realigned, so the contact search runs again.
+    Realigned,
+    /// No contact remains between them.
+    Separated,
+    /// The element being processed was destroyed as it appeared.
+    Destroyed,
+}
+
 pub fn process_collisions(
     cx: &mut Cx<'_>,
     mut next_test: Option<ElementId>,
@@ -167,173 +201,213 @@ pub fn process_collisions(
             return Contact::Collided;
         }
         next_test = cx.elements().succ(test);
-        if test == el {
+        if test == el || !eligible(cx, el, test) {
             continue;
         }
-        if collision_eligible(
-            cx.elements()[test].state.flags,
-            cx.elements()[el].state.flags,
-            cx.elements()[test].parent == cx.elements()[el].parent,
-            cx.elements()[test].state.mass,
-            cx.elements()[el].state.mass,
-        ) {
-            let mut state_flags = cx.elements()[el].state.flags;
-            let mut test_state_flags = cx.elements()[test].state.flags;
-            let finite_life = FINITE_LIFE as u16;
-            let mut time_value;
-            if (state_flags | test_state_flags) & finite_life != 0
-                && (((state_flags & APPEARING as u16 != 0) && cx.elements()[el].state.life > 1)
-                    || ((test_state_flags & APPEARING as u16 != 0)
-                        && cx.elements()[test].state.life > 1))
-            {
-                time_value = 0;
-            } else {
-                loop {
-                    time_value = cx.intersect_elements(el, test, min_time);
-                    if time_value != 1 || (state_flags | test_state_flags) & finite_life != 0 {
-                        break;
-                    }
-                    if state_flags & COLLISION_BIT != 0 {
-                        cx.init_intersect_end(test);
-                        cx.set_intersect_origin(
-                            test,
-                            cx.elements()[test].intersect_control.end_point,
-                        );
-                        time_value = cx.intersect_elements(el, test, 1);
-                        cx.init_intersect_start(test);
-                    }
-                    if time_value == 1 {
-                        let cur = cx.elements()[el].state.current.image.frame.clone();
-                        let next = cx.elements()[el].state.next.image.frame.clone();
-                        let tcur = cx.elements()[test].state.current.image.frame.clone();
-                        let tnext = cx.elements()[test].state.next.image.frame.clone();
-                        if next == cur && tnext == tcur {
-                            if test_state_flags & APPEARING as u16 != 0 {
-                                damage(cx, test);
-                                if cx.elements()[test].parent != uqm_engine::battle::Parent::None {
-                                    cx.untarget(test);
-                                }
-                                cx.element_mut(test).flags |= (COLLISION | DISAPPEARING) as u16;
-                                if let Some(death) = cx.elements()[test].state.death {
-                                    invoke_element(cx, death, test);
-                                }
-                            }
-                            if state_flags & APPEARING as u16 != 0 {
-                                damage(cx, el);
-                                if cx.elements()[el].parent != uqm_engine::battle::Parent::None {
-                                    cx.untarget(el);
-                                }
-                                cx.element_mut(el).flags |= (COLLISION | DISAPPEARING) as u16;
-                                if let Some(death) = cx.elements()[el].state.death {
-                                    invoke_element(cx, death, el);
-                                }
-                                return Contact::Collided;
-                            }
-                            time_value = 0;
-                        } else {
-                            align_contact_frame(cx, el, &cur, &next);
-                            align_contact_frame(cx, test, &tcur, &tnext);
-                            cx.init_intersect_start(el);
-                            cx.init_intersect_end(el);
-                            cx.refresh_intersect_frame(el);
-                            if state_flags & PLAYER_SHIP as u16 != 0 {
-                                let owner = cx.owner(el);
-                                let frame = &cx.elements()[el].state.next.image.frame;
-                                cx.ship_state_mut(owner).facing = cx.frame_number(frame.view());
-                            }
-                            cx.init_intersect_start(test);
-                            cx.init_intersect_end(test);
-                            cx.refresh_intersect_frame(test);
-                            if test_state_flags & PLAYER_SHIP as u16 != 0 {
-                                let owner = cx.owner(test);
-                                let frame = &cx.elements()[test].state.next.image.frame;
-                                cx.ship_state_mut(owner).facing = cx.frame_number(frame.view());
-                            }
-                        }
-                    }
-                    if time_value == 0 {
-                        cx.init_intersect_end(el);
-                        cx.init_intersect_end(test);
-                        break;
-                    }
-                }
-            }
-            if time_value > 0 {
-                let mut save = cx.elements()[el].intersect_control.end_point;
-                let mut test_save = cx.elements()[test].intersect_control.end_point;
-                cx.init_intersect_end(el);
-                cx.init_intersect_end(test);
-                let collided = time_value == 1
-                    || ((state_flags & COLLISION_BIT != 0
-                        || process_collisions(cx, next_test, el, time_value - 1, process_flags)
-                            == Contact::Clear)
-                        && (test_state_flags & COLLISION_BIT != 0
-                            || process_collisions(
-                                cx,
-                                if cx.elements()[test].state.flags & APPEARING as u16 == 0 {
-                                    cx.elements().succ(el)
-                                } else {
-                                    cx.elements().head()
-                                },
-                                test,
-                                time_value - 1,
-                                process_flags,
-                            ) == Contact::Clear));
-                if collided {
-                    state_flags = cx.elements()[el].state.flags;
-                    test_state_flags = cx.elements()[test].state.flags;
-                    super::invoke_collision::invoke_pair(
-                        cx,
-                        el,
-                        &mut save,
-                        test,
-                        &mut test_save,
-                        test_state_flags & PLAYER_SHIP as u16 != 0,
-                    );
-                    if cx.elements()[test].state.flags & COLLISION_BIT != 0
-                        && test_state_flags & COLLISION_BIT == 0
-                    {
-                        cx.set_intersect_origin(test, test_save);
-                        cx.element_mut(test).next.location.x = test_save.x << ONE_SHIFT;
-                        cx.element_mut(test).next.location.y = test_save.y << ONE_SHIFT;
-                        cx.init_intersect_end(test);
-                    }
-                    if cx.elements()[el].state.flags & COLLISION_BIT != 0 {
-                        if state_flags & COLLISION_BIT == 0 {
-                            cx.set_intersect_origin(el, save);
-                            cx.element_mut(el).next.location.x = save.x << ONE_SHIFT;
-                            cx.element_mut(el).next.location.y = save.y << ONE_SHIFT;
-                            cx.init_intersect_end(el);
-                            if state_flags & finite_life == 0 && test_state_flags & finite_life == 0
-                            {
-                                collide_native(cx, el, test);
-                                process_collisions(
-                                    cx,
-                                    cx.elements().head(),
-                                    el,
-                                    MAX_TIME_VALUE as u16,
-                                    process_flags,
-                                );
-                                process_collisions(
-                                    cx,
-                                    cx.elements().head(),
-                                    test,
-                                    MAX_TIME_VALUE as u16,
-                                    process_flags,
-                                );
-                            }
-                        }
-                        return Contact::Collided;
-                    }
-                    if !colliding(cx.element(el).flags) {
-                        cx.element_mut(el).flags |= COLLISION_BIT;
-                        return Contact::Collided;
-                    }
-                }
-            }
+        let pair = Pair::of(cx, el, test);
+        let Some(time) = contact_time(cx, &pair, min_time) else {
+            return Contact::Collided;
+        };
+        if time > 0 && collide_at(cx, &pair, next_test, time, process_flags) == Contact::Collided {
+            return Contact::Collided;
         }
     }
     Contact::of(cx.elements()[el].state.flags)
+}
+
+fn eligible(cx: &Cx<'_>, el: ElementId, test: ElementId) -> bool {
+    let (element, other) = (&cx.elements()[el], &cx.elements()[test]);
+    collision_eligible(
+        other.state.flags,
+        element.state.flags,
+        other.parent == element.parent,
+        other.state.mass,
+        element.state.mass,
+    )
+}
+
+/// When the pair first touches, or zero if it does not. `None` means the
+/// element being processed was destroyed as it appeared.
+fn contact_time(cx: &mut Cx<'_>, pair: &Pair, min_time: u16) -> Option<u16> {
+    let finite = pair.either(FINITE_LIFE as u16);
+    if finite
+        && (newly_launched(cx, pair.el, pair.flags)
+            || newly_launched(cx, pair.test, pair.test_flags))
+    {
+        return Some(0);
+    }
+    loop {
+        let mut time = cx.intersect_elements(pair.el, pair.test, min_time);
+        if time != 1 || finite {
+            return Some(time);
+        }
+        if pair.flags & COLLISION_BIT != 0 {
+            cx.init_intersect_end(pair.test);
+            cx.set_intersect_origin(
+                pair.test,
+                cx.elements()[pair.test].intersect_control.end_point,
+            );
+            time = cx.intersect_elements(pair.el, pair.test, 1);
+            cx.init_intersect_start(pair.test);
+        }
+        if time == 1 {
+            match resolve_overlap(cx, pair) {
+                Overlap::Realigned => {}
+                Overlap::Separated => time = 0,
+                Overlap::Destroyed => return None,
+            }
+        }
+        if time == 0 {
+            cx.init_intersect_end(pair.el);
+            cx.init_intersect_end(pair.test);
+            return Some(0);
+        }
+    }
+}
+
+fn newly_launched(cx: &Cx<'_>, id: ElementId, flags: u16) -> bool {
+    flags & APPEARING as u16 != 0 && cx.elements()[id].state.life > 1
+}
+
+fn resolve_overlap(cx: &mut Cx<'_>, pair: &Pair) -> Overlap {
+    let (el, test) = (pair.el, pair.test);
+    let cur = cx.elements()[el].state.current.image.frame.clone();
+    let next = cx.elements()[el].state.next.image.frame.clone();
+    let tcur = cx.elements()[test].state.current.image.frame.clone();
+    let tnext = cx.elements()[test].state.next.image.frame.clone();
+    if next == cur && tnext == tcur {
+        if pair.test_flags & APPEARING as u16 != 0 {
+            destroy_appearing(cx, test);
+        }
+        if pair.flags & APPEARING as u16 != 0 {
+            destroy_appearing(cx, el);
+            return Overlap::Destroyed;
+        }
+        return Overlap::Separated;
+    }
+    align_contact_frame(cx, el, &cur, &next);
+    align_contact_frame(cx, test, &tcur, &tnext);
+    restart_intersect(cx, el, pair.flags);
+    restart_intersect(cx, test, pair.test_flags);
+    Overlap::Realigned
+}
+
+/// Destroy an element that appeared on top of another one.
+fn destroy_appearing(cx: &mut Cx<'_>, id: ElementId) {
+    damage(cx, id);
+    if cx.elements()[id].parent != uqm_engine::battle::Parent::None {
+        cx.untarget(id);
+    }
+    cx.element_mut(id).flags |= (COLLISION | DISAPPEARING) as u16;
+    if let Some(death) = cx.elements()[id].state.death {
+        invoke_element(cx, death, id);
+    }
+}
+
+/// Restart the contact search from the aligned frame, which also sets the
+/// facing of a player's ship.
+fn restart_intersect(cx: &mut Cx<'_>, id: ElementId, flags: u16) {
+    cx.init_intersect_start(id);
+    cx.init_intersect_end(id);
+    cx.refresh_intersect_frame(id);
+    if flags & PLAYER_SHIP as u16 != 0 {
+        let owner = cx.owner(id);
+        let frame = &cx.elements()[id].state.next.image.frame;
+        cx.ship_state_mut(owner).facing = cx.frame_number(frame.view());
+    }
+}
+
+/// Collide the pair unless either one meets something else earlier.
+fn collide_at(
+    cx: &mut Cx<'_>,
+    pair: &Pair,
+    next_test: Option<ElementId>,
+    time: u16,
+    process_flags: u16,
+) -> Contact {
+    let save = cx.elements()[pair.el].intersect_control.end_point;
+    let test_save = cx.elements()[pair.test].intersect_control.end_point;
+    cx.init_intersect_end(pair.el);
+    cx.init_intersect_end(pair.test);
+    if time == 1 || no_earlier_contact(cx, pair, next_test, time - 1, process_flags) {
+        settle_contact(cx, pair, save, test_save, process_flags)
+    } else {
+        Contact::Clear
+    }
+}
+
+fn no_earlier_contact(
+    cx: &mut Cx<'_>,
+    pair: &Pair,
+    next_test: Option<ElementId>,
+    before: u16,
+    process_flags: u16,
+) -> bool {
+    if pair.flags & COLLISION_BIT == 0
+        && process_collisions(cx, next_test, pair.el, before, process_flags) == Contact::Collided
+    {
+        return false;
+    }
+    if pair.test_flags & COLLISION_BIT != 0 {
+        return true;
+    }
+    let first = if cx.elements()[pair.test].state.flags & APPEARING as u16 == 0 {
+        cx.elements().succ(pair.el)
+    } else {
+        cx.elements().head()
+    };
+    process_collisions(cx, first, pair.test, before, process_flags) == Contact::Clear
+}
+
+/// Run the pair's collision hooks and leave each collided element at its
+/// contact point. Reports whether the element being processed collided.
+fn settle_contact(
+    cx: &mut Cx<'_>,
+    pair: &Pair,
+    mut save: Point,
+    mut test_save: Point,
+    process_flags: u16,
+) -> Contact {
+    let (el, test) = (pair.el, pair.test);
+    let before = Pair::of(cx, el, test);
+    super::invoke_collision::invoke_pair(
+        cx,
+        el,
+        &mut save,
+        test,
+        &mut test_save,
+        before.test_flags & PLAYER_SHIP as u16 != 0,
+    );
+    if cx.elements()[test].state.flags & COLLISION_BIT != 0
+        && before.test_flags & COLLISION_BIT == 0
+    {
+        stop_at(cx, test, test_save);
+    }
+    if cx.elements()[el].state.flags & COLLISION_BIT != 0 {
+        if before.flags & COLLISION_BIT == 0 {
+            stop_at(cx, el, save);
+            if !before.either(FINITE_LIFE as u16) {
+                collide_native(cx, el, test);
+                for id in [el, test] {
+                    let head = cx.elements().head();
+                    process_collisions(cx, head, id, MAX_TIME_VALUE as u16, process_flags);
+                }
+            }
+        }
+        return Contact::Collided;
+    }
+    if !colliding(cx.element(el).flags) {
+        cx.element_mut(el).flags |= COLLISION_BIT;
+        return Contact::Collided;
+    }
+    Contact::Clear
+}
+
+fn stop_at(cx: &mut Cx<'_>, id: ElementId, point: Point) {
+    cx.set_intersect_origin(id, point);
+    cx.element_mut(id).next.location.x = point.x << ONE_SHIFT;
+    cx.element_mut(id).next.location.y = point.y << ONE_SHIFT;
+    cx.init_intersect_end(id);
 }
 
 fn view_dimensions(cx: &Cx<'_>) -> (i32, i32) {
@@ -438,130 +512,142 @@ fn retire(cx: &mut Cx<'_>, id: ElementId) {
     cx.dispose(id);
 }
 
+/// The view every element is projected into this frame.
+struct QueueView {
+    state: ViewState,
+    scale_mode: i32,
+    reduction: i16,
+}
+
 fn postprocess_queue(
     cx: &mut Cx<'_>,
     view_state: ViewState,
-    mut scroll_x: i16,
-    mut scroll_y: i16,
+    scroll_x: i16,
+    scroll_y: i16,
     scale_mode: i32,
 ) {
-    let reduction = if scale_mode == SCALE_STEP {
-        (i32::from(cx.b.zoom_out) + ONE_SHIFT as i32) as i16
-    } else {
-        (i32::from(cx.b.zoom_out) << ONE_SHIFT) as i16
+    let view = QueueView {
+        state: view_state,
+        scale_mode,
+        reduction: if scale_mode == SCALE_STEP {
+            (i32::from(cx.b.zoom_out) + ONE_SHIFT as i32) as i16
+        } else {
+            (i32::from(cx.b.zoom_out) << ONE_SHIFT) as i16
+        },
     };
+    let mut scroll = (scroll_x, scroll_y);
     let mut handle = cx.elements().head();
     while let Some(e) = handle {
         let mut flags = cx.elements()[e].state.flags;
-        let (delta_x, delta_y, next_handle);
+        let mut delta = (0, 0);
         if flags & PRE_PROCESS_BIT != 0 {
-            if flags & COLLISION_BIT == 0 {
-                cx.element_mut(e).flags &= !(DEFY_PHYSICS as u16);
+            let cleared = if flags & COLLISION_BIT == 0 {
+                DEFY_PHYSICS as u16
             } else {
-                cx.element_mut(e).flags &= !COLLISION_BIT;
-            }
-            (delta_x, delta_y) = if flags & POST_PROCESS_BIT != 0 {
-                (0, 0)
-            } else {
-                (scroll_x, scroll_y)
+                COLLISION_BIT
             };
-        } else {
-            let mut pending = handle;
-            while let Some(post) = pending {
-                if cx.elements()[post].state.flags & PRE_PROCESS_BIT == 0 {
-                    preprocess(cx, post);
-                }
-                let next = cx.elements().succ(post);
-                if colliding(cx.element(post).flags)
-                    && cx.elements()[post].state.flags & COLLISION_BIT == 0
-                {
-                    process_collisions(
-                        cx,
-                        cx.elements().head(),
-                        post,
-                        MAX_TIME_VALUE as u16,
-                        PRE_PROCESS_BIT | POST_PROCESS_BIT,
-                    );
-                }
-                pending = next;
+            cx.element_mut(e).flags &= !cleared;
+            if flags & POST_PROCESS_BIT == 0 {
+                delta = scroll;
             }
-            scroll_x = 0;
-            scroll_y = 0;
-            delta_x = 0;
-            delta_y = 0;
+        } else {
+            process_added_elements(cx, e);
+            scroll = (0, 0);
             flags = cx.elements()[e].state.flags;
         }
         if flags & DISAPPEARING as u16 != 0 {
-            next_handle = cx.elements().succ(e);
+            handle = cx.elements().succ(e);
             retire(cx, e);
         } else {
-            let index = cx.elements()[e].prim_index;
-            let kind = cx.display_primitive(index).kind;
-            if view_state != ViewState::Stable || flags & CHANGE_BITS != 0 {
-                let projection = queue_view::Projection {
-                    dimensions: {
-                        let (w, h) = cx.screen_dimensions();
-                        (width(w), height(h))
-                    },
-                    origin: cx.kernel.space_origin,
-                    reduction,
-                    step: scale_mode == SCALE_STEP,
-                };
-                let next;
-                if kind == LINE_PRIMITIVE {
-                    let (location, first, second) = projection.line(
-                        cx.elements()[e].state.current.location,
-                        cx.elements()[e].state.next.location,
-                        (delta_x, delta_y),
-                    );
-                    next = location;
-                    let line = Line { first, second };
-                    cx.display_primitive(index).set_line(line);
-                } else {
-                    next =
-                        projection.scroll(cx.elements()[e].state.next.location, (delta_x, delta_y));
-                    cx.display_primitive(index)
-                        .set_point(projection.display(next));
-                    if kind == STAMP_PRIMITIVE || kind == STAMPFILL_PRIMITIVE {
-                        if view_state == ViewState::Change || flags & CHANGE_BITS != 0 {
-                            let (index, scale) = if scale_mode == SCALE_STEP {
-                                (cx.b.zoom_out as u16, GSCALE_IDENTITY as u16)
-                            } else {
-                                calc_zoom_stuff(cx.b.zoom_out)
-                            };
-                            let image = &cx.elements()[e].state.next.image;
-                            let frame = cx.equivalent_frame(
-                                image.frames.view(usize::from(index)),
-                                image.frame.view(),
-                            );
-                            cx.set_frame(e, true, frame);
-                            if scale_mode == SCALE_TRILINEAR
-                                && index < 2
-                                && scale != GSCALE_IDENTITY as u16
-                            {
-                                let image = &cx.elements()[e].state.next.image;
-                                let frame = image.frame.clone();
-                                let mmframe = cx.equivalent_frame(
-                                    image.frames.view(usize::from(index) + 1),
-                                    frame.view(),
-                                );
-                                if !frame.is_absent() && !mmframe.is_absent() {
-                                    cx.set_mipmap(frame.view(), mmframe.view());
-                                }
-                            }
-                        }
-                        cx.project_display_stamp(e, projection.display(next));
-                    }
-                }
-                cx.element_mut(e).next.location = next;
-            }
-            postprocess(cx, e);
-            if kind < EMPTY_PRIMITIVE {
-                cx.append_display(cx.elements()[e].prim_index);
-            }
-            next_handle = cx.elements().succ(e);
+            display_element(cx, e, flags, delta, &view);
+            handle = cx.elements().succ(e);
         }
-        handle = next_handle;
+    }
+}
+
+/// Preprocess and collide the elements added to the queue this frame, which
+/// start at `first`.
+fn process_added_elements(cx: &mut Cx<'_>, first: ElementId) {
+    let mut pending = Some(first);
+    while let Some(post) = pending {
+        if cx.elements()[post].state.flags & PRE_PROCESS_BIT == 0 {
+            preprocess(cx, post);
+        }
+        let next = cx.elements().succ(post);
+        if colliding(cx.element(post).flags) && cx.elements()[post].state.flags & COLLISION_BIT == 0
+        {
+            process_collisions(
+                cx,
+                cx.elements().head(),
+                post,
+                MAX_TIME_VALUE as u16,
+                PRE_PROCESS_BIT | POST_PROCESS_BIT,
+            );
+        }
+        pending = next;
+    }
+}
+
+fn display_element(cx: &mut Cx<'_>, e: ElementId, flags: u16, delta: (i16, i16), view: &QueueView) {
+    let kind = cx.display_primitive(cx.elements()[e].prim_index).kind;
+    if view.state != ViewState::Stable || flags & CHANGE_BITS != 0 {
+        project_element(cx, e, flags, delta, view);
+    }
+    postprocess(cx, e);
+    if kind < EMPTY_PRIMITIVE {
+        cx.append_display(cx.elements()[e].prim_index);
+    }
+}
+
+fn project_element(cx: &mut Cx<'_>, e: ElementId, flags: u16, delta: (i16, i16), view: &QueueView) {
+    let projection = queue_view::Projection {
+        dimensions: view_dimensions(cx),
+        origin: cx.kernel.space_origin,
+        reduction: view.reduction,
+        step: view.scale_mode == SCALE_STEP,
+    };
+    let index = cx.elements()[e].prim_index;
+    let kind = cx.display_primitive(index).kind;
+    let next;
+    if kind == LINE_PRIMITIVE {
+        let (location, first, second) = projection.line(
+            cx.elements()[e].state.current.location,
+            cx.elements()[e].state.next.location,
+            delta,
+        );
+        next = location;
+        cx.display_primitive(index).set_line(Line { first, second });
+    } else {
+        next = projection.scroll(cx.elements()[e].state.next.location, delta);
+        cx.display_primitive(index)
+            .set_point(projection.display(next));
+        if kind == STAMP_PRIMITIVE || kind == STAMPFILL_PRIMITIVE {
+            if view.state == ViewState::Change || flags & CHANGE_BITS != 0 {
+                select_zoom_frame(cx, e, view.scale_mode);
+            }
+            cx.project_display_stamp(e, projection.display(next));
+        }
+    }
+    cx.element_mut(e).next.location = next;
+}
+
+/// Show the element at the frame size for the current zoom.
+fn select_zoom_frame(cx: &mut Cx<'_>, e: ElementId, scale_mode: i32) {
+    let (index, scale) = if scale_mode == SCALE_STEP {
+        (cx.b.zoom_out as u16, GSCALE_IDENTITY as u16)
+    } else {
+        calc_zoom_stuff(cx.b.zoom_out)
+    };
+    let image = &cx.elements()[e].state.next.image;
+    let frame = cx.equivalent_frame(image.frames.view(usize::from(index)), image.frame.view());
+    cx.set_frame(e, true, frame);
+    if scale_mode == SCALE_TRILINEAR && index < 2 && scale != GSCALE_IDENTITY as u16 {
+        let image = &cx.elements()[e].state.next.image;
+        let frame = image.frame.clone();
+        let mmframe = cx.equivalent_frame(image.frames.view(usize::from(index) + 1), frame.view());
+        if !frame.is_absent() && !mmframe.is_absent() {
+            cx.set_mipmap(frame.view(), mmframe.view());
+        }
     }
 }
 
