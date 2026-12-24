@@ -22,6 +22,102 @@ fn samples(row: &[u8], depth: BitDepth, count: usize) -> Vec<u16> {
         .collect()
 }
 
+/// How a PNG marks its transparent pixels.
+enum Transparency {
+    Opaque,
+    Key(u32),
+    /// Each palette entry has its own alpha.
+    PaletteAlpha,
+}
+
+impl Transparency {
+    fn of(info: &png::Info<'_>) -> Result<Self, crate::resource::Cause> {
+        let Some(trans) = info.trns.as_deref() else {
+            return Ok(Self::Opaque);
+        };
+        match info.color_type {
+            ColorType::Indexed => Ok(Self::of_palette(trans)),
+            ColorType::Rgb => {
+                let (r, g, b) = if info.bit_depth == BitDepth::Sixteen {
+                    (trans[1], trans[3], trans[5])
+                } else {
+                    (trans[0], trans[1], trans[2])
+                };
+                Ok(Self::Key(rgba(r, g, b, 0)))
+            }
+            other => Err(format!("unsupported PNG transparency for {other:?} images").into()),
+        }
+    }
+
+    /// A single fully transparent entry among opaque ones is a key.
+    fn of_palette(trans: &[u8]) -> Self {
+        let mut transparent = (0u32..).zip(trans).filter(|(_, &alpha)| alpha == 0);
+        let first = transparent.next();
+        if transparent.next().is_some() || trans.iter().any(|&alpha| alpha != 0 && alpha != 255) {
+            return Self::PaletteAlpha;
+        }
+        first.map_or(Self::Opaque, |(index, _)| Self::Key(index))
+    }
+}
+
+/// Converts the samples of one pixel to a canvas pixel.
+struct PixelReader<'a> {
+    info: &'a png::Info<'a>,
+    palette_alpha: bool,
+}
+
+impl PixelReader<'_> {
+    fn format(&self) -> PixelFormat {
+        match self.info.color_type {
+            ColorType::Indexed if !self.palette_alpha => PixelFormat::Indexed,
+            ColorType::Grayscale => PixelFormat::Indexed,
+            ColorType::Rgb => PixelFormat::Rgbx,
+            ColorType::Indexed | ColorType::GrayscaleAlpha | ColorType::Rgba => PixelFormat::Rgba,
+        }
+    }
+
+    fn byte(&self, sample: u16) -> u8 {
+        if self.info.bit_depth == BitDepth::Sixteen {
+            (sample >> 8) as u8
+        } else {
+            sample as u8
+        }
+    }
+
+    fn gray(&self, sample: u16) -> u8 {
+        let bits = self.info.bit_depth as u8;
+        if bits < 8 {
+            (sample * 255 / ((1 << bits) - 1)) as u8
+        } else {
+            self.byte(sample)
+        }
+    }
+
+    fn palette_pixel(&self, index: usize) -> Result<u32, crate::resource::Cause> {
+        let palette = self.info.palette.as_deref();
+        let rgb = palette
+            .and_then(|p| p.get(index * 3..index * 3 + 3))
+            .ok_or("PNG palette index exceeds PLTE entries")?;
+        let trans = self.info.trns.as_deref();
+        let alpha = trans.and_then(|t| t.get(index)).copied().unwrap_or(255);
+        Ok(rgba(rgb[0], rgb[1], rgb[2], alpha))
+    }
+
+    fn pixel(&self, input: &[u16]) -> Result<u32, crate::resource::Cause> {
+        let byte = |channel: usize| self.byte(input[channel]);
+        Ok(match self.info.color_type {
+            ColorType::Indexed if self.palette_alpha => {
+                self.palette_pixel(usize::from(input[0]))?
+            }
+            ColorType::Indexed => u32::from(input[0]),
+            ColorType::Grayscale => u32::from(self.gray(input[0])),
+            ColorType::GrayscaleAlpha => rgba(byte(0), byte(0), byte(0), byte(1)),
+            ColorType::Rgb => rgba(byte(0), byte(1), byte(2), 0),
+            ColorType::Rgba => rgba(byte(0), byte(1), byte(2), byte(3)),
+        })
+    }
+}
+
 /// Decode a PNG file.
 pub fn decode(bytes: &[u8]) -> Result<Decoded, crate::resource::Cause> {
     let decoder = png::Decoder::new(std::io::Cursor::new(bytes));
@@ -36,96 +132,29 @@ pub fn decode(bytes: &[u8]) -> Result<Decoded, crate::resource::Cause> {
             .ok_or("PNG dimensions overflow")?
     ];
     let output = reader.next_frame(&mut buffer)?;
-    let trns = info.trns.as_deref();
-    let mut key: Option<u32> = None;
-    let mut expand_palette = false;
-    if let Some(trans) = trns {
-        if info.color_type == ColorType::Indexed {
-            // a single fully transparent entry among opaque ones is a key
-            let mut transparent: Option<usize> = None;
-            let mut j = 0;
-            while j < trans.len() {
-                if trans[j] == 0 {
-                    if transparent.is_some() {
-                        break;
-                    }
-                    transparent = Some(j);
-                } else if trans[j] != 255 {
-                    break;
-                }
-                j += 1;
-            }
-            if j == trans.len() {
-                key = transparent.map(|index| index as u32);
-            } else {
-                expand_palette = true;
-            }
-        } else if info.color_type == ColorType::Rgb {
-            let (r, g, b) = if info.bit_depth == BitDepth::Sixteen {
-                (trans[1], trans[3], trans[5])
-            } else {
-                (trans[0], trans[1], trans[2])
-            };
-            key = Some(u32::from(r) << 24 | u32::from(g) << 16 | u32::from(b) << 8);
-        } else {
-            return Err(format!(
-                "unsupported PNG transparency for {:?} images",
-                info.color_type
-            )
-            .into());
-        }
-    }
-    let format = match info.color_type {
-        ColorType::Indexed if !expand_palette => PixelFormat::Indexed,
-        ColorType::Grayscale => PixelFormat::Indexed,
-        ColorType::Rgb => PixelFormat::Rgbx,
-        ColorType::Indexed | ColorType::GrayscaleAlpha | ColorType::Rgba => PixelFormat::Rgba,
+    let transparency = Transparency::of(&info)?;
+    let pixels = PixelReader {
+        info: &info,
+        palette_alpha: matches!(transparency, Transparency::PaletteAlpha),
     };
-    let mut canvas = Canvas::new(format, width, height);
-    let to8 = |v: u16| {
-        if info.bit_depth == BitDepth::Sixteen {
-            (v >> 8) as u8
-        } else {
-            v as u8
-        }
-    };
-    let input_channels = info.color_type.samples();
-    let palette = info.palette.as_deref();
+    let mut canvas = Canvas::new(pixels.format(), width, height);
+    let channels = info.color_type.samples();
     for y in 0..height as usize {
         let row = &buffer[y * output.line_size..(y + 1) * output.line_size];
-        let row = samples(row, info.bit_depth, width as usize * input_channels);
+        let row = samples(row, info.bit_depth, width as usize * channels);
         for x in 0..width as usize {
-            let input = &row[x * input_channels..(x + 1) * input_channels];
-            let pixel = match info.color_type {
-                ColorType::Indexed if expand_palette => {
-                    let i = usize::from(input[0]);
-                    let rgb = palette
-                        .and_then(|p| p.get(i * 3..i * 3 + 3))
-                        .ok_or("PNG palette index exceeds PLTE entries")?;
-                    let alpha = trns.and_then(|t| t.get(i)).copied().unwrap_or(255);
-                    rgba(rgb[0], rgb[1], rgb[2], alpha)
-                }
-                ColorType::Indexed => u32::from(input[0]),
-                ColorType::Grayscale => u32::from(if (info.bit_depth as u8) < 8 {
-                    (input[0] * 255 / ((1 << info.bit_depth as u8) - 1)) as u8
-                } else {
-                    to8(input[0])
-                }),
-                ColorType::GrayscaleAlpha => {
-                    let v = to8(input[0]);
-                    rgba(v, v, v, to8(input[1]))
-                }
-                ColorType::Rgb => rgba(to8(input[0]), to8(input[1]), to8(input[2]), 0),
-                ColorType::Rgba => rgba(to8(input[0]), to8(input[1]), to8(input[2]), to8(input[3])),
-            };
+            let pixel = pixels.pixel(&row[x * channels..(x + 1) * channels])?;
             canvas.set_pixel(x as i32, y as i32, pixel);
         }
     }
-    if format == PixelFormat::Indexed {
+    if canvas.is_indexed() {
         let colors = palette_colors(&info);
         canvas.set_palette_colors(0, &colors);
     }
-    canvas.set_color_key(key);
+    canvas.set_color_key(match transparency {
+        Transparency::Key(key) => Some(key),
+        Transparency::Opaque | Transparency::PaletteAlpha => None,
+    });
     Ok(Decoded { canvas })
 }
 
