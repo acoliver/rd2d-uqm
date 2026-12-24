@@ -49,6 +49,16 @@ pub(super) struct NativeObservationSession {
     pub(super) publications: Vec<NativeWindowPublication>,
 }
 
+fn stage_filename(stage: NativeScreenshotStage) -> String {
+    match stage {
+        NativeScreenshotStage::Stable => "stable.png".to_string(),
+        NativeScreenshotStage::Playable => "playable.png".to_string(),
+        NativeScreenshotStage::Checkpoint { action_index } => {
+            format!("checkpoint-{action_index:04}.png")
+        }
+    }
+}
+
 impl NativeObservationSession {
     pub(super) fn pending_checkpoints(
         &mut self,
@@ -193,6 +203,71 @@ impl NativeObservationSession {
         Ok(())
     }
 
+    /// Keeps the record of a capture that needed more than one attempt.
+    fn retain_capture_attempts(
+        &self,
+        path: &Path,
+        committed_presentation: u64,
+        attempts: &[CaptureAttemptRecord],
+    ) -> io::Result<()> {
+        if attempts.len() <= 1 {
+            return Ok(());
+        }
+        let record = serde_json::to_vec_pretty(&serde_json::json!({
+            "schema": "uqm-native-capture-attempts-v1",
+            "committed_presentation": committed_presentation,
+            "attempts": attempts,
+        }))
+        .map_err(io::Error::other)?;
+        write_bytes_atomic_noclobber(
+            &self.evidence_root.join(format!(
+                "os-capture-attempts-{committed_presentation}-{}.json",
+                path.file_stem().unwrap_or_default().to_string_lossy()
+            )),
+            &record,
+        )
+        .map_err(io::Error::other)
+    }
+
+    /// Requires a playable or checkpoint picture to differ from the earlier
+    /// picture it is meant to follow.
+    fn validate_capture_change(
+        &self,
+        stage: NativeScreenshotStage,
+        bytes: &[u8],
+        capture_budget: u64,
+    ) -> io::Result<()> {
+        let earlier = |name: &str| {
+            read_regular_file_nofollow_bounded(&self.screenshots.join(name), capture_budget)
+                .map_err(io::Error::other)
+        };
+        match stage {
+            NativeScreenshotStage::Stable => Ok(()),
+            NativeScreenshotStage::Playable => {
+                validate_playable_screenshot_difference(&earlier("stable.png")?, bytes)
+                    .map_err(io::Error::other)
+            }
+            NativeScreenshotStage::Checkpoint { action_index } => {
+                let plan = self
+                    .proof
+                    .checkpoint_plan()
+                    .ok_or_else(|| io::Error::other("missing native checkpoint plan"))?;
+                let Some(previous) = plan
+                    .previous_capture_for_change(action_index)
+                    .map_err(io::Error::other)?
+                else {
+                    return Ok(());
+                };
+                crate::automation::native_capture_change::validate_change(
+                    &earlier(&format!("checkpoint-{previous:04}.png"))?,
+                    bytes,
+                    capture_budget,
+                )
+                .map_err(io::Error::other)
+            }
+        }
+    }
+
     pub(super) fn capture_stage(
         &mut self,
         observer: &mut BoundedNativeObserver,
@@ -201,42 +276,16 @@ impl NativeObservationSession {
         held: HeldPresentation,
         stage: NativeScreenshotStage,
     ) -> io::Result<()> {
-        let HeldPresentation {
-            barrier_started,
-            committed_presentation,
-            semantic,
-        } = held;
-        let filename = match stage {
-            NativeScreenshotStage::Stable => "stable.png".to_string(),
-            NativeScreenshotStage::Playable => "playable.png".to_string(),
-            NativeScreenshotStage::Checkpoint { action_index } => {
-                format!("checkpoint-{action_index:04}.png")
-            }
-        };
-        let path = self.screenshots.join(filename);
+        let committed_presentation = held.committed_presentation;
+        let path = self.screenshots.join(stage_filename(stage));
         let capture_budget = observer.contract.capture_budget_bytes;
         let CapturedNativeWindow {
             bytes: captured,
             attempts,
         } = observer
-            .capture(observed.window_id, barrier_started)
+            .capture(observed.window_id, held.barrier_started)
             .map_err(io::Error::other)?;
-        if attempts.len() > 1 {
-            let record = serde_json::to_vec_pretty(&serde_json::json!({
-                "schema": "uqm-native-capture-attempts-v1",
-                "committed_presentation": committed_presentation,
-                "attempts": attempts,
-            }))
-            .map_err(io::Error::other)?;
-            write_bytes_atomic_noclobber(
-                &self.evidence_root.join(format!(
-                    "os-capture-attempts-{committed_presentation}-{}.json",
-                    path.file_stem().unwrap_or_default().to_string_lossy()
-                )),
-                &record,
-            )
-            .map_err(io::Error::other)?;
-        }
+        self.retain_capture_attempts(&path, committed_presentation, &attempts)?;
         let raw_path = path.with_extension("os.png");
         write_bytes_atomic_noclobber(&raw_path, &captured).map_err(io::Error::other)?;
         let original_os_capture =
@@ -248,36 +297,7 @@ impl NativeObservationSession {
             capture_budget,
         )
         .map_err(io::Error::other)?;
-        if stage == NativeScreenshotStage::Playable {
-            let stable_path = self.screenshots.join("stable.png");
-            let stable = read_regular_file_nofollow_bounded(&stable_path, capture_budget)
-                .map_err(io::Error::other)?;
-            validate_playable_screenshot_difference(&stable, &bytes).map_err(io::Error::other)?;
-        }
-        if let NativeScreenshotStage::Checkpoint { action_index } = stage {
-            let plan = self
-                .proof
-                .checkpoint_plan()
-                .ok_or_else(|| io::Error::other("missing native checkpoint plan"))?;
-            if let Some(previous) = plan
-                .previous_capture_for_change(action_index)
-                .map_err(io::Error::other)?
-            {
-                let previous = read_regular_file_nofollow_bounded(
-                    &self
-                        .screenshots
-                        .join(format!("checkpoint-{previous:04}.png")),
-                    capture_budget,
-                )
-                .map_err(io::Error::other)?;
-                crate::automation::native_capture_change::validate_change(
-                    &previous,
-                    &bytes,
-                    capture_budget,
-                )
-                .map_err(io::Error::other)?;
-            }
-        }
+        self.validate_capture_change(stage, &bytes, capture_budget)?;
         let post_capture = observer
             .observe(binding.process.pid, Some(observed.window_id))
             .map_err(io::Error::other)?;
@@ -292,7 +312,7 @@ impl NativeObservationSession {
             committed_presentation,
             visible: post_capture.visible,
             minimized: post_capture.minimized,
-            semantic,
+            semantic: held.semantic,
         };
         write_bytes_atomic_noclobber(&path, &bytes).map_err(io::Error::other)?;
         let screenshot_input =
@@ -305,7 +325,7 @@ impl NativeObservationSession {
                 post_capture_observation,
                 committed_presentation,
                 input_events: self.recorded_input_events,
-                trace_record_count: semantic.trace_record_count,
+                trace_record_count: held.semantic.trace_record_count,
                 battle_frames: self.recorded_battle_frames,
                 relative_path: screenshot_input.relative_path,
                 byte_length: screenshot_input.byte_length,

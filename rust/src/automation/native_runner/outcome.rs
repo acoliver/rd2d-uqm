@@ -205,6 +205,46 @@ pub(super) fn publish_setup_failure(
     write_json_atomic(&root.join("native-acceptance-failure.json"), &manifest)
 }
 
+/// What was left after the run's working files were retained or removed.
+struct RetainedOutput {
+    observer_result: Result<(), String>,
+    config_root_removed: bool,
+    materialized_content_removed: bool,
+}
+
+/// Runs every cleanup step, even after one fails, and keeps the first error.
+fn retain_run_output(
+    root: &Path,
+    config_root: &Path,
+    runtime_contract: NativeWindowRuntimeContract,
+    observer_result: Result<(), String>,
+    materialized_content: &mut MaterializedContent,
+) -> RetainedOutput {
+    let content_cleanup = materialized_content.cleanup();
+    let shared_cleanup = remove_shared_runtime_links(root);
+    let config_retention = retain_and_remove_config(root, runtime_contract.inventory_limits);
+    let config_root_removed = !config_root.exists();
+    let automation_retention = retain_automation(root, runtime_contract.inventory_limits);
+    RetainedOutput {
+        observer_result: observer_result
+            .and(shared_cleanup)
+            .and(config_retention)
+            .and(automation_retention),
+        config_root_removed,
+        materialized_content_removed: content_cleanup.is_ok()
+            && materialized_content.is_removed().unwrap_or(false),
+    }
+}
+
+fn publish_run_failure(
+    context: &FailureManifestContext<'_>,
+    contract: NativeAcceptanceFailureContract,
+    error: &str,
+) -> Result<(), String> {
+    let manifest_path = publish_failure_manifest(context, contract, error)?;
+    Err(format!("{error}; evidence: {}", manifest_path.display()))
+}
+
 pub(super) fn finalize_run(inputs: FinalizeRun<'_>) -> Result<(), String> {
     let FinalizeRun {
         root,
@@ -221,19 +261,19 @@ pub(super) fn finalize_run(inputs: FinalizeRun<'_>) -> Result<(), String> {
         session_result,
         observer_result,
     } = inputs;
-    let content_cleanup_result = materialized_content.cleanup();
-    let shared_cleanup = remove_shared_runtime_links(root);
-    let observer_result = observer_result.and(shared_cleanup);
-    let config_retention = retain_and_remove_config(root, runtime_contract.inventory_limits);
-    let config_root_removed = !config_root.exists();
-    let automation_retention = retain_automation(root, runtime_contract.inventory_limits);
-    let observer_result = observer_result
-        .and(config_retention)
-        .and(automation_retention);
+    let RetainedOutput {
+        observer_result,
+        config_root_removed,
+        materialized_content_removed,
+    } = retain_run_output(
+        root,
+        config_root,
+        runtime_contract,
+        observer_result,
+        &mut materialized_content,
+    );
     let retained_automation = automation.with_file_name("automation");
     let automation = retained_automation.as_path();
-    let materialized_content_removed =
-        content_cleanup_result.is_ok() && materialized_content.is_removed().unwrap_or(false);
     let (session_receipt, session_error) = match session_result {
         Ok(receipt) => (receipt, None),
         Err(failure) => {
@@ -279,8 +319,7 @@ pub(super) fn finalize_run(inputs: FinalizeRun<'_>) -> Result<(), String> {
         materialized_content_removed,
     )?;
     if let Some((contract, error)) = failure {
-        let manifest_path = publish_failure_manifest(&failure_context, contract, &error)?;
-        return Err(format!("{error}; evidence: {}", manifest_path.display()));
+        return publish_run_failure(&failure_context, contract, &error);
     }
     let acceptance_result = build_acceptance_manifest(
         root,
@@ -296,18 +335,14 @@ pub(super) fn finalize_run(inputs: FinalizeRun<'_>) -> Result<(), String> {
             child: &child_cleanup,
         },
     );
-    let manifest = match acceptance_result {
-        Ok(manifest) => manifest,
-        Err(error) => {
-            let manifest_path = publish_failure_manifest(
-                &failure_context,
-                NativeAcceptanceFailureContract::Semantic,
-                &error,
-            )?;
-            return Err(format!("{error}; evidence: {}", manifest_path.display()));
-        }
-    };
-    write_json_atomic(&root.join("native-acceptance.json"), &manifest)
+    match acceptance_result {
+        Ok(manifest) => write_json_atomic(&root.join("native-acceptance.json"), &manifest),
+        Err(error) => publish_run_failure(
+            &failure_context,
+            NativeAcceptanceFailureContract::Semantic,
+            &error,
+        ),
+    }
 }
 
 pub(super) fn remove_shared_runtime_links(root: &Path) -> Result<(), String> {

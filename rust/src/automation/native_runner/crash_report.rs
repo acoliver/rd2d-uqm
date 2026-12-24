@@ -125,73 +125,83 @@ pub(super) fn crash_report_matches(
 pub(super) fn apple_timestamp_micros(text: &str) -> Option<u64> {
     let (date, rest) = text.split_once(' ')?;
     let (clock, zone) = rest.split_once(' ')?;
-    let date = date
-        .split('-')
-        .map(str::parse::<i64>)
-        .collect::<Result<Vec<_>, _>>()
-        .ok()?;
     let (clock, fraction) = clock.split_once('.')?;
-    let clock = clock
-        .split(':')
-        .map(str::parse::<i64>)
-        .collect::<Result<Vec<_>, _>>()
-        .ok()?;
-    if date.len() != 3
-        || clock.len() != 3
-        || !(1970..=9999).contains(&date[0])
-        || !(1..=12).contains(&date[1])
-        || !(1..=31).contains(&date[2])
-        || !(0..24).contains(&clock[0])
-        || !(0..60).contains(&clock[1])
-        || !(0..60).contains(&clock[2])
-        || fraction.is_empty()
-        || fraction.len() > 6
-        || !fraction.bytes().all(|b| b.is_ascii_digit())
-        || zone.len() != 5
-        || !matches!(zone.as_bytes()[0], b'+' | b'-')
-    {
-        return None;
-    }
-    let leap = date[0] % 4 == 0 && (date[0] % 100 != 0 || date[0] % 400 == 0);
-    let last_day = match date[1] {
-        2 => {
-            if leap {
-                29
-            } else {
-                28
-            }
-        }
-        4 | 6 | 9 | 11 => 30,
-        _ => 31,
-    };
-    if date[2] > last_day {
-        return None;
-    }
-    let offset_hours = zone.get(1..3)?.parse::<i64>().ok()?;
-    let offset_minutes = zone.get(3..5)?.parse::<i64>().ok()?;
-    if offset_hours > 23 || offset_minutes > 59 {
-        return None;
-    }
-    let year = date[0] - i64::from(date[1] <= 2);
-    let era = year.div_euclid(400);
-    let yoe = year - era * 400;
-    let month = date[1] + if date[1] > 2 { -3 } else { 9 };
-    let doy = (153 * month + 2) / 5 + date[2] - 1;
-    let days = era * 146097 + yoe * 365 + yoe / 4 - yoe / 100 + doy - 719468;
-    let offset =
-        (offset_hours * 60 + offset_minutes) * 60 * if zone.starts_with('-') { -1 } else { 1 };
-    let seconds = days
+    let seconds = days_since_epoch(three_numbers(date, '-')?)?
         .checked_mul(86400)?
-        .checked_add(clock[0] * 3600 + clock[1] * 60 + clock[2])?
-        .checked_sub(offset)?;
-    let fraction = fraction
-        .parse::<u64>()
-        .ok()?
-        .checked_mul(10u64.pow(6 - fraction.len() as u32))?;
+        .checked_add(seconds_of_day(three_numbers(clock, ':')?)?)?
+        .checked_sub(zone_offset_seconds(zone)?)?;
     u64::try_from(seconds)
         .ok()?
         .checked_mul(1_000_000)?
-        .checked_add(fraction)
+        .checked_add(fraction_micros(fraction)?)
+}
+
+fn three_numbers(text: &str, separator: char) -> Option<[i64; 3]> {
+    let numbers = text
+        .split(separator)
+        .map(str::parse::<i64>)
+        .collect::<Result<Vec<_>, _>>()
+        .ok()?;
+    numbers.try_into().ok()
+}
+
+fn days_since_epoch([year, month, day]: [i64; 3]) -> Option<i64> {
+    if !(1970..=9999).contains(&year) {
+        return None;
+    }
+    let leap = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0);
+    let last_day = match month {
+        2 => 28 + i64::from(leap),
+        4 | 6 | 9 | 11 => 30,
+        1..=12 => 31,
+        _ => return None,
+    };
+    if !(1..=last_day).contains(&day) {
+        return None;
+    }
+    // Count years from March so the leap day falls at the end of a year.
+    let year = year - i64::from(month <= 2);
+    let era = year.div_euclid(400);
+    let year_of_era = year - era * 400;
+    let month = month + if month > 2 { -3 } else { 9 };
+    let day_of_year = (153 * month + 2) / 5 + day - 1;
+    Some(
+        era * 146097 + year_of_era * 365 + year_of_era / 4 - year_of_era / 100 + day_of_year
+            - 719468,
+    )
+}
+
+fn seconds_of_day([hour, minute, second]: [i64; 3]) -> Option<i64> {
+    let valid = (0..24).contains(&hour) && (0..60).contains(&minute) && (0..60).contains(&second);
+    valid.then_some(hour * 3600 + minute * 60 + second)
+}
+
+fn fraction_micros(fraction: &str) -> Option<u64> {
+    if !(1..=6).contains(&fraction.len()) || !fraction.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    fraction
+        .parse::<u64>()
+        .ok()?
+        .checked_mul(10u64.pow(6 - fraction.len() as u32))
+}
+
+/// Reads a `+HHMM` or `-HHMM` offset.
+fn zone_offset_seconds(zone: &str) -> Option<i64> {
+    if zone.len() != 5 {
+        return None;
+    }
+    let sign = match zone.as_bytes()[0] {
+        b'+' => 1,
+        b'-' => -1,
+        _ => return None,
+    };
+    let hours = zone.get(1..3)?.parse::<i64>().ok()?;
+    let minutes = zone.get(3..5)?.parse::<i64>().ok()?;
+    if hours > 23 || minutes > 59 {
+        return None;
+    }
+    Some((hours * 60 + minutes) * 60 * sign)
 }
 
 /// Other platforms retain nothing here; their crash artefacts are configured

@@ -60,6 +60,34 @@ pub(super) fn verified_checkpoints(
     })
 }
 
+/// The part of the trace the publication commits to, and its record count.
+fn committed_prefix<'a>(
+    state: &'a NativeWindowChildState,
+    bytes: &'a [u8],
+    strict: bool,
+) -> io::Result<(&'a [u8], usize)> {
+    // The candidate still owns the writable journal. Revalidate its current bytes.
+    let prefix = match &state.trace_prefix {
+        Some(claim) => claim
+            .verify(bytes)
+            .ok_or_else(|| io::Error::other("native trace prefix commitment mismatch"))?,
+        None => bytes,
+    };
+    let count = usize::try_from(state.semantic.trace_record_count).map_err(io::Error::other)?;
+    let records = || {
+        prefix
+            .split(|&byte| byte == b'\n')
+            .filter(|line| !line.is_empty())
+            .count()
+    };
+    if strict && records() != count {
+        return Err(io::Error::other(
+            "native committed prefix record count differs from publication",
+        ));
+    }
+    Ok((prefix, count))
+}
+
 pub(super) fn verify_checkpoints_from<B: AsRef<[u8]>>(
     cursor: &mut crate::automation::native_trace_cursor::TraceCursor,
     plan: Option<&crate::automation::native_checkpoint::NativeCheckpointPlan>,
@@ -95,25 +123,7 @@ pub(super) fn verify_checkpoints_from<B: AsRef<[u8]>>(
     }
     let observed = read()?;
     let bytes = observed.as_ref();
-    // The candidate still owns the writable journal. Revalidate its current bytes.
-    let prefix = match &state.trace_prefix {
-        Some(claim) => claim
-            .verify(bytes)
-            .ok_or_else(|| io::Error::other("native trace prefix commitment mismatch"))?,
-        None => bytes,
-    };
-    let count = usize::try_from(state.semantic.trace_record_count).map_err(io::Error::other)?;
-    if strict
-        && prefix
-            .split(|&byte| byte == b'\n')
-            .filter(|line| !line.is_empty())
-            .count()
-            != count
-    {
-        return Err(io::Error::other(
-            "native committed prefix record count differs from publication",
-        ));
-    }
+    let (prefix, count) = committed_prefix(state, bytes, strict)?;
     let claim = PrefixClaim {
         count,
         plan,

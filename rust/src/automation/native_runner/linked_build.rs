@@ -142,6 +142,50 @@ pub(super) fn valid_sha256(value: &str) -> bool {
             .all(|byte| byte.is_ascii_hexdigit() && !byte.is_ascii_uppercase())
 }
 
+fn unique_uqm_package(
+    receipt: &NativeLinkedBuildReceipt,
+    messages: &[serde_json::Value],
+) -> Result<String, String> {
+    let package_ids: BTreeSet<_> = messages
+        .iter()
+        .filter(|message| {
+            message["reason"] == "compiler-artifact"
+                && message["target"]["name"] == "uqm"
+                && cargo_target_has_kind(message, "bin")
+                && message["executable"].as_str() == Some(receipt.cargo_executable_path.as_str())
+        })
+        .filter_map(|message| message["package_id"].as_str().map(str::to_string))
+        .collect();
+    let mut package_ids = package_ids.into_iter();
+    match (package_ids.next(), package_ids.next()) {
+        (Some(package_id), None) => Ok(package_id),
+        _ => Err("linked-build Cargo capture has no unique UQM package identity".to_string()),
+    }
+}
+
+fn is_target(message: &serde_json::Value, package_id: &str, name: &str, kind: &str) -> bool {
+    message["package_id"].as_str() == Some(package_id)
+        && message["target"]["name"] == name
+        && cargo_target_has_kind(message, kind)
+}
+
+/// The `libuqm_rust-*.rlib` files a compiler message lists.
+fn uqm_rust_archives(message: &serde_json::Value) -> impl Iterator<Item = String> + '_ {
+    message["filenames"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(serde_json::Value::as_str)
+        .filter(|path| {
+            let filename = Path::new(path)
+                .file_name()
+                .and_then(|name| name.to_str())
+                .unwrap_or_default();
+            filename.starts_with("libuqm_rust-") && filename.ends_with(".rlib")
+        })
+        .map(str::to_string)
+}
+
 pub(super) fn validate_linked_build_cargo_messages(
     receipt: &NativeLinkedBuildReceipt,
     bytes: &[u8],
@@ -156,20 +200,7 @@ pub(super) fn validate_linked_build_cargo_messages(
                 .map_err(|error| format!("invalid linked-build Cargo message: {error}"))
         })
         .collect::<Result<_, _>>()?;
-    let package_ids: std::collections::BTreeSet<_> = messages
-        .iter()
-        .filter(|message| {
-            message["reason"] == "compiler-artifact"
-                && message["target"]["name"] == "uqm"
-                && cargo_target_has_kind(message, "bin")
-                && message["executable"].as_str() == Some(receipt.cargo_executable_path.as_str())
-        })
-        .filter_map(|message| message["package_id"].as_str().map(str::to_string))
-        .collect();
-    let mut package_ids = package_ids.into_iter();
-    let (Some(package_id), None) = (package_ids.next(), package_ids.next()) else {
-        return Err("linked-build Cargo capture has no unique UQM package identity".to_string());
-    };
+    let package_id = unique_uqm_package(receipt, &messages)?;
     // The SDL probe build script whose OUT_DIR the receipt records is uqm-platform's.
     let build_package = package_id.replace("#uqm@", "/crates/platform#uqm-platform@");
     let mut executables = std::collections::BTreeSet::new();
@@ -178,30 +209,11 @@ pub(super) fn validate_linked_build_cargo_messages(
     let mut build_finished = Vec::new();
     for message in &messages {
         match message["reason"].as_str() {
-            Some("compiler-artifact")
-                if message["package_id"].as_str() == Some(package_id.as_str())
-                    && message["target"]["name"] == "uqm"
-                    && cargo_target_has_kind(message, "bin") =>
-            {
-                if let Some(path) = message["executable"].as_str() {
-                    executables.insert(path.to_string());
-                }
+            Some("compiler-artifact") if is_target(message, &package_id, "uqm", "bin") => {
+                executables.extend(message["executable"].as_str().map(str::to_string));
             }
-            Some("compiler-artifact")
-                if message["package_id"].as_str() == Some(package_id.as_str())
-                    && message["target"]["name"] == "uqm_rust"
-                    && cargo_target_has_kind(message, "rlib") =>
-            {
-                for path in message["filenames"].as_array().into_iter().flatten() {
-                    let Some(path) = path.as_str() else { continue };
-                    let filename = Path::new(path)
-                        .file_name()
-                        .and_then(|name| name.to_str())
-                        .unwrap_or_default();
-                    if filename.starts_with("libuqm_rust-") && filename.ends_with(".rlib") {
-                        rust_archives.insert(path.to_string());
-                    }
-                }
+            Some("compiler-artifact") if is_target(message, &package_id, "uqm_rust", "rlib") => {
+                rust_archives.extend(uqm_rust_archives(message));
             }
             Some("build-script-executed")
                 if message["package_id"].as_str() == Some(build_package.as_str()) =>
