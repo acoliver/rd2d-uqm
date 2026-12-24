@@ -7,7 +7,6 @@ pub const TOP: u8 = 2;
 pub const RIGHT: u8 = 4;
 pub const BOTTOM: u8 = 8;
 pub const NOCLIP: u8 = 128;
-const ALL_SIDES: u8 = LEFT | TOP | RIGHT | BOTTOM;
 
 /// C: `BoxIntersect`: the overlap of `a` with `b` in `out` and the clip code,
 /// zero when they do not overlap (`out` is then unchanged).
@@ -88,6 +87,115 @@ pub struct BresenhamLine {
     pub intersect_code: u8,
 }
 
+/// One axis of a sloped line being clipped, measured from its first point.
+struct ClipAxis {
+    start: i32,
+    end: i32,
+    min: i32,
+    max: i32,
+    /// Twice the length of the line along this axis.
+    delta: i32,
+    /// The clip codes for the `min` and `max` sides.
+    sides: (u8, u8),
+}
+
+/// Clip a sloped line, first along its longer axis and then along the other.
+/// Returns the clipped sides, or `None` when the line misses.
+fn clip_sloped(major: &mut ClipAxis, minor: &mut ClipAxis) -> Option<u8> {
+    let half = major.delta >> 1;
+    let mut code = 0;
+    if major.start < major.min {
+        major.start = major.min;
+        minor.start = (minor.delta * major.start + half) / major.delta;
+        if minor.start > minor.max {
+            return None;
+        }
+        code |= major.sides.0;
+    }
+    if major.end > major.max {
+        major.end = major.max;
+        minor.end = (minor.delta * major.end + half) / major.delta;
+        if minor.end < minor.min {
+            return None;
+        }
+        code |= major.sides.1;
+    }
+    if minor.start < minor.min {
+        minor.start = minor.min;
+        major.start = (major.delta * minor.start - half + (minor.delta - 1)) / minor.delta;
+        if major.start > major.max {
+            return None;
+        }
+        code |= minor.sides.0;
+        code &= !major.sides.0;
+    }
+    if minor.end > minor.max {
+        minor.end = minor.max;
+        major.end = (major.delta * (minor.end + 1) - half + (minor.delta - 1)) / minor.delta - 1;
+        if major.end < major.min {
+            return None;
+        }
+        code |= minor.sides.1;
+        code &= !major.sides.1;
+    }
+    Some(code)
+}
+
+/// The inclusive pixel limits of a clip rectangle.
+struct ClipLimits {
+    xmin: i32,
+    ymin: i32,
+    xmax: i32,
+    ymax: i32,
+}
+
+impl ClipLimits {
+    fn new(clip: Rect) -> Self {
+        let (xmin, ymin) = (i32::from(clip.corner.x), i32::from(clip.corner.y));
+        Self {
+            xmin,
+            ymin,
+            xmax: xmin + i32::from(clip.extent.width) - 1,
+            ymax: ymin + i32::from(clip.extent.height) - 1,
+        }
+    }
+
+    /// Whether both ends of the line, ordered by x, lie past the same side.
+    fn misses(&self, l: &BresenhamLine) -> bool {
+        let (y0, y1) = (i32::from(l.first.y), i32::from(l.second.y));
+        i32::from(l.first.x) > self.xmax
+            || i32::from(l.second.x) < self.xmin
+            || y0.min(y1) > self.ymax
+            || y0.max(y1) < self.ymin
+    }
+
+    fn clip_horizontal(&self, l: &mut BresenhamLine) -> u8 {
+        let mut code = 0;
+        if i32::from(l.first.x) < self.xmin {
+            l.first.x = self.xmin as i16;
+            code |= LEFT;
+        }
+        if i32::from(l.second.x) > self.xmax {
+            l.second.x = self.xmax as i16;
+            code |= RIGHT;
+        }
+        code
+    }
+
+    fn clip_vertical(&self, l: &mut BresenhamLine) -> u8 {
+        let mut code = 0;
+        if i32::from(l.first.y) < self.ymin {
+            l.first.y = self.ymin as i16;
+            code |= TOP;
+        }
+        if i32::from(l.second.y) > self.ymax {
+            l.second.y = self.ymax as i16;
+            code |= BOTTOM;
+        }
+        code
+    }
+}
+
 /// C: `_clip_line`: clip the line to `clip`, with the same half-pixel
 /// rounding as the original line walker. Returns the clip code, zero when
 /// the line misses.
@@ -95,166 +203,80 @@ pub fn clip_line(clip: Rect, l: &mut BresenhamLine) -> u8 {
     if clip.extent.width <= 0 || clip.extent.height <= 0 {
         return 0;
     }
-    let (xmin, ymin) = (i32::from(clip.corner.x), i32::from(clip.corner.y));
-    let (xmax, ymax) = (
-        xmin + i32::from(clip.extent.width) - 1,
-        ymin + i32::from(clip.extent.height) - 1,
-    );
-    if l.first.x > l.second.x {
+    let limits = ClipLimits::new(clip);
+    l.end_points_exchanged = l.first.x > l.second.x;
+    if l.end_points_exchanged {
         std::mem::swap(&mut l.first, &mut l.second);
-        l.end_points_exchanged = true;
-    } else {
-        l.end_points_exchanged = false;
     }
-    let (mut x0, mut y0) = (0i32, 0i32);
-    let (mut x1, mut y1) = (
-        i32::from(l.second.x) - i32::from(l.first.x),
-        i32::from(l.second.y) - i32::from(l.first.y),
-    );
-    let dx = x1.abs() * 2;
-    let dy = y1.abs() * 2;
-    let down = y1 < 0;
-    if i32::from(l.first.x) > xmax
-        || i32::from(l.second.x) < xmin
-        || (i32::from(l.first.y) > ymax && i32::from(l.second.y) > ymax)
-        || (i32::from(l.first.y) < ymin && i32::from(l.second.y) < ymin)
-    {
+    if limits.misses(l) {
         return 0;
     }
+    let (ox, oy) = (i32::from(l.first.x), i32::from(l.first.y));
+    let (x1, y1) = (i32::from(l.second.x) - ox, i32::from(l.second.y) - oy);
+    let (dx, dy) = (x1.abs() * 2, y1.abs() * 2);
+    let up = y1 < 0;
     l.abs_delta_x = dx as i16;
-    l.abs_delta_y = (if down { -dy } else { dy }) as i16;
-    let mut code = NOCLIP;
-    if dy == 0 {
-        if i32::from(l.first.x) < xmin {
-            l.first.x = xmin as i16;
-            code |= LEFT;
-        }
-        if i32::from(l.second.x) > xmax {
-            l.second.x = xmax as i16;
-            code |= RIGHT;
-        }
+    l.abs_delta_y = (if up { -dy } else { dy }) as i16;
+
+    let (mut x0, mut y0) = (0, 0);
+    let sides = if dy == 0 {
+        limits.clip_horizontal(l)
     } else if dx == 0 {
-        if l.first.y > l.second.y {
+        if up {
             std::mem::swap(&mut l.first.y, &mut l.second.y);
             l.abs_delta_y = dy as i16;
         }
-        if i32::from(l.first.y) < ymin {
-            l.first.y = ymin as i16;
-            code |= TOP;
-        }
-        if i32::from(l.second.y) > ymax {
-            l.second.y = ymax as i16;
-            code |= BOTTOM;
-        }
+        limits.clip_vertical(l)
     } else {
-        let ox = i32::from(l.first.x);
-        let oy = i32::from(l.first.y);
-        x1 = i32::from(l.second.x) - ox;
-        let (mut yminr, mut ymaxr) = if !down {
-            (ymin - oy, ymax - oy)
-        } else {
-            (oy - ymin, oy - ymax)
+        let mut x = ClipAxis {
+            start: 0,
+            end: x1,
+            min: limits.xmin - ox,
+            max: limits.xmax - ox,
+            delta: dx,
+            sides: (LEFT, RIGHT),
         };
-        let (xminr, xmaxr) = (xmin - ox, xmax - ox);
-        if down {
-            std::mem::swap(&mut yminr, &mut ymaxr);
-        }
-        if dx > dy {
-            let half = dx >> 1;
-            if x0 < xminr {
-                x0 = xminr;
-                y0 = (dy * x0 + half) / dx;
-                if y0 > ymaxr {
-                    return 0;
-                }
-                code |= LEFT;
-            }
-            if x1 > xmaxr {
-                x1 = xmaxr;
-                y1 = (dy * x1 + half) / dx;
-                if y1 < yminr {
-                    return 0;
-                }
-                code |= RIGHT;
-            }
-            if y0 < yminr {
-                y0 = yminr;
-                x0 = (dx * y0 - half + (dy - 1)) / dy;
-                if x0 > xmaxr {
-                    return 0;
-                }
-                code |= TOP;
-                code &= !LEFT;
-            }
-            if y1 > ymaxr {
-                y1 = ymaxr;
-                x1 = (dx * (y1 + 1) - half + (dy - 1)) / dy - 1;
-                if x1 < xminr {
-                    return 0;
-                }
-                code |= BOTTOM;
-                code &= !RIGHT;
-            }
+        // A rising line is clipped upside down.
+        let (min, max, sides) = if up {
+            (oy - limits.ymax, oy - limits.ymin, (BOTTOM, TOP))
         } else {
-            let half = dy >> 1;
-            if y0 < yminr {
-                y0 = yminr;
-                x0 = (dx * y0 + half) / dy;
-                if x0 > xmaxr {
-                    return 0;
-                }
-                code |= TOP;
-            }
-            if y1 > ymaxr {
-                y1 = ymaxr;
-                x1 = (dx * y1 + half) / dy;
-                if x1 < xminr {
-                    return 0;
-                }
-                code |= BOTTOM;
-            }
-            if x0 < xminr {
-                x0 = xminr;
-                y0 = (dy * x0 - half + (dx - 1)) / dx;
-                if y0 > ymaxr {
-                    return 0;
-                }
-                code |= LEFT;
-                code &= !TOP;
-            }
-            if x1 > xmaxr {
-                x1 = xmaxr;
-                y1 = (dy * (x1 + 1) - half + (dx - 1)) / dx - 1;
-                if y1 < yminr {
-                    return 0;
-                }
-                code |= RIGHT;
-                code &= !BOTTOM;
-            }
-        }
-        l.first.x = (ox + x0) as i16;
-        l.second.x = (ox + x1) as i16;
-        l.first.y = (if down { oy - y0 } else { oy + y0 }) as i16;
-        l.second.y = (if down { oy - y1 } else { oy + y1 }) as i16;
-        if down {
-            let sides = code & (TOP | BOTTOM);
-            if sides != 0 && sides != (TOP | BOTTOM) {
-                code ^= TOP | BOTTOM;
-            }
-        }
-    }
-    if code & ALL_SIDES == 0 {
+            (limits.ymin - oy, limits.ymax - oy, (TOP, BOTTOM))
+        };
+        let mut y = ClipAxis {
+            start: 0,
+            end: y1,
+            min,
+            max,
+            delta: dy,
+            sides,
+        };
+        let clipped = if dx > dy {
+            clip_sloped(&mut x, &mut y)
+        } else {
+            clip_sloped(&mut y, &mut x)
+        };
+        let Some(sides) = clipped else {
+            return 0;
+        };
+        let row = |y: i32| (if up { oy - y } else { oy + y }) as i16;
+        l.first = Point::new((ox + x.start) as i16, row(y.start));
+        l.second = Point::new((ox + x.end) as i16, row(y.end));
+        (x0, y0) = (x.start, y.start);
+        sides
+    };
+
+    if sides == 0 {
         l.error_term = (-(dx.max(dy) >> 1)) as i16;
+        l.intersect_code = NOCLIP;
     } else {
-        code &= !NOCLIP;
         l.error_term = if dx > dy {
             (x0 * dy - y0 * dx - (dx >> 1)) as i16
         } else {
             (y0 * dx - x0 * dy - (dy >> 1)) as i16
         };
+        l.intersect_code = sides;
     }
-    l.intersect_code = code;
-    code
+    l.intersect_code
 }
 
 /// The region of the main screen drawn since the last flush.
