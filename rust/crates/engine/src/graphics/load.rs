@@ -213,6 +213,9 @@ struct CelBounds<'a> {
     length: u32,
 }
 
+/// The images of one animation, in order, with the line that named each.
+type CelImages = Vec<(Decoded, AniData)>;
+
 /// Read animation lines from `file` and decode each image they name,
 /// returning the decoded images and the last failure seen.
 fn cel_images(
@@ -221,7 +224,7 @@ fn cel_images(
     bounds: &CelBounds<'_>,
     path_name: &str,
     mut timing: Option<&mut ImageTiming>,
-) -> Result<(Vec<(Decoded, AniData)>, Option<FileError>), FileError> {
+) -> Result<(CelImages, Option<FileError>), FileError> {
     let mut images = Vec::new();
     let mut failure = None;
     while let Some(line) = file
@@ -254,7 +257,7 @@ fn cel_images(
 /// Install `images` into a new drawable, timing the whole step.
 fn install_cel_images(
     renderer: &Renderer,
-    images: Vec<(Decoded, AniData)>,
+    images: CelImages,
     timing: Option<&mut Duration>,
 ) -> DrawableId {
     accumulate(timing, || {
