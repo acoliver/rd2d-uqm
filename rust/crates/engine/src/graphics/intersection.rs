@@ -34,6 +34,131 @@ const MAX_TIME_VALUE: u16 = TIME_SCALE as u16 + 1;
 type ImageIntersect<'a> =
     dyn FnMut(Option<&ImageRef>, Point, Option<&ImageRef>, Point, &Rect) -> bool + 'a;
 
+/// One axis of a stamp's Bresenham walk.
+struct WalkAxis {
+    step: i16,
+    delta: i16,
+    error: i16,
+}
+
+impl WalkAxis {
+    fn new(travel: i16) -> Self {
+        let (step, delta) = if travel >= 0 {
+            (1, travel)
+        } else {
+            (-1, travel.wrapping_neg())
+        };
+        Self {
+            step,
+            delta,
+            error: 0,
+        }
+    }
+
+    /// Take one step of the walk and return the pixels moved.
+    fn advance(&mut self, cycle: i16) -> i16 {
+        self.error = self.error.wrapping_sub(self.delta);
+        if self.error > 0 {
+            return 0;
+        }
+        self.error = self.error.wrapping_add(cycle);
+        self.step
+    }
+
+    /// Take `steps` steps of the walk at once and return the pixels moved.
+    fn skip(&mut self, steps: u16, cycle: i16) -> i16 {
+        let error = i64::from(self.error) - i64::from(self.delta) * i64::from(steps);
+        if error > 0 {
+            self.error = error as i16;
+            return 0;
+        }
+        let pixels = ((error / i64::from(cycle)) as i16)
+            .wrapping_neg()
+            .wrapping_add(1);
+        self.error = (error + i64::from(cycle) * i64::from(pixels)) as i16;
+        self.step.wrapping_mul(pixels)
+    }
+}
+
+/// A stamp's walk along its path, `cycle` steps in `TIME_SCALE` ticks.
+struct Walker {
+    corner: Point,
+    x: WalkAxis,
+    y: WalkAxis,
+    cycle: i16,
+    time_error: i16,
+}
+
+impl Walker {
+    fn new(path: &Rect) -> Self {
+        let mut x = WalkAxis::new(path.extent.width);
+        let mut y = WalkAxis::new(path.extent.height);
+        let cycle = x.delta.max(y.delta);
+        x.error = cycle;
+        y.error = cycle;
+        Self {
+            corner: path.corner,
+            x,
+            y,
+            cycle,
+            time_error: 0,
+        }
+    }
+
+    fn move_by(&mut self, x: i16, y: i16) {
+        self.corner.x = self.corner.x.wrapping_add(x);
+        self.corner.y = self.corner.y.wrapping_add(y);
+    }
+
+    fn fast_forward(&mut self, ticks: u16) {
+        let progress = (self.cycle as u16).wrapping_mul(ticks);
+        self.time_error = (progress & (TIME_SCALE as u16 - 1)) as i16;
+        let steps = progress >> TIME_SHIFT;
+        if steps > 0 {
+            let x = self.x.skip(steps, self.cycle);
+            let y = self.y.skip(steps, self.cycle);
+            self.move_by(x, y);
+        }
+    }
+
+    /// Advance one tick. Returns whether the walk took a step.
+    fn tick(&mut self) -> bool {
+        self.time_error = self.time_error.wrapping_add(self.cycle);
+        if self.time_error < TIME_SCALE {
+            return false;
+        }
+        self.time_error = self.time_error.wrapping_sub(TIME_SCALE);
+        let x = self.x.advance(self.cycle);
+        let y = self.y.advance(self.cycle);
+        self.move_by(x, y);
+        true
+    }
+}
+
+fn shapes_overlap(
+    (shape0, corner0): (&Shape, Point),
+    (shape1, corner1): (&Shape, Point),
+    images_intersect: &mut ImageIntersect<'_>,
+) -> bool {
+    let bounds = |shape: &Shape, corner| Rect {
+        corner,
+        extent: shape.bounds,
+    };
+    let mut overlap = Rect::default();
+    super::bbox::box_intersect(
+        bounds(shape0, corner0),
+        bounds(shape1, corner1),
+        &mut overlap,
+    ) != 0
+        && images_intersect(
+            shape0.image.as_ref(),
+            corner0,
+            shape1.image.as_ref(),
+            corner1,
+            &overlap,
+        )
+}
+
 // SIZE and COUNT in the C algorithm are signed/unsigned 16-bit. Wrapping
 // operations preserve assignment narrowing, including the fast-forward COUNT.
 fn frame_intersect(
@@ -42,186 +167,53 @@ fn frame_intersect(
     (mut t0, t1): (u16, u16),
     images_intersect: &mut ImageIntersect<'_>,
 ) -> u16 {
-    let mut box0 = Rect {
-        corner: r0.corner,
-        extent: frame0.bounds,
-    };
-    let mut box1 = Rect {
-        corner: r1.corner,
-        extent: frame1.bounds,
+    let mut walk0 = Walker::new(r0);
+    let mut walk1 = Walker::new(r1);
+    let mut hit = |walk0: &Walker, walk1: &Walker| {
+        shapes_overlap(
+            (frame0, walk0.corner),
+            (frame1, walk1.corner),
+            images_intersect,
+        )
     };
 
-    let mut dx_0 = r0.extent.width;
-    let mut dy_0 = r0.extent.height;
-    let xincr0 = if dx_0 >= 0 {
-        1i16
-    } else {
-        dx_0 = dx_0.wrapping_neg();
-        -1
-    };
-    let yincr0 = if dy_0 >= 0 {
-        1i16
-    } else {
-        dy_0 = dy_0.wrapping_neg();
-        -1
-    };
-    let cycle0 = dx_0.max(dy_0);
-    let mut xerror0 = cycle0;
-    let mut yerror0 = cycle0;
-
-    let mut dx_1 = r1.extent.width;
-    let mut dy_1 = r1.extent.height;
-    let xincr1 = if dx_1 >= 0 {
-        1i16
-    } else {
-        dx_1 = dx_1.wrapping_neg();
-        -1
-    };
-    let yincr1 = if dy_1 >= 0 {
-        1i16
-    } else {
-        dy_1 = dy_1.wrapping_neg();
-        -1
-    };
-    let cycle1 = dx_1.max(dy_1);
-    let mut xerror1 = cycle1;
-    let mut yerror1 = cycle1;
-
-    let mut check0 = false;
-    let mut check1 = false;
-    let mut time_error0;
-    let mut time_error1;
-    let mut check_first = false;
-    if t0 <= 1 {
-        time_error0 = 0i16;
-        time_error1 = 0i16;
-        if t0 == 0 {
-            t0 += 1;
-            // C jumps directly to CheckFirstIntersection, bypassing last_time_val.
-            check_first = true;
+    if t0 == 0 {
+        // C jumps directly to CheckFirstIntersection, bypassing last_time_val.
+        t0 = 1;
+        if hit(&walk0, &walk1) {
+            return t0;
+        }
+        if t0 > t1 {
+            return 0;
         }
     } else {
-        let mut start = (cycle0 as u16).wrapping_mul(t0 - 1);
-        time_error0 = (start & (TIME_SCALE as u16 - 1)) as i16;
-        start >>= TIME_SHIFT;
-        if start > 0 {
-            let error = i64::from(xerror0) - i64::from(dx_0) * i64::from(start);
-            if error > 0 {
-                xerror0 = error as i16;
-            } else {
-                let delta = (error / i64::from(cycle0)) as i16;
-                let delta = delta.wrapping_neg().wrapping_add(1);
-                box0.corner.x = box0.corner.x.wrapping_add(xincr0.wrapping_mul(delta));
-                xerror0 = (error + i64::from(cycle0) * i64::from(delta)) as i16;
-            }
-            let error = i64::from(yerror0) - i64::from(dy_0) * i64::from(start);
-            if error > 0 {
-                yerror0 = error as i16;
-            } else {
-                let delta = (error / i64::from(cycle0)) as i16;
-                let delta = delta.wrapping_neg().wrapping_add(1);
-                box0.corner.y = box0.corner.y.wrapping_add(yincr0.wrapping_mul(delta));
-                yerror0 = (error + i64::from(cycle0) * i64::from(delta)) as i16;
-            }
-            r0.corner = box0.corner;
-        }
-
-        let mut start = (cycle1 as u16).wrapping_mul(t0 - 1);
-        time_error1 = (start & (TIME_SCALE as u16 - 1)) as i16;
-        start >>= TIME_SHIFT;
-        if start > 0 {
-            let error = i64::from(xerror1) - i64::from(dx_1) * i64::from(start);
-            if error > 0 {
-                xerror1 = error as i16;
-            } else {
-                let delta = (error / i64::from(cycle1)) as i16;
-                let delta = delta.wrapping_neg().wrapping_add(1);
-                box1.corner.x = box1.corner.x.wrapping_add(xincr1.wrapping_mul(delta));
-                xerror1 = (error + i64::from(cycle1) * i64::from(delta)) as i16;
-            }
-            let error = i64::from(yerror1) - i64::from(dy_1) * i64::from(start);
-            if error > 0 {
-                yerror1 = error as i16;
-            } else {
-                let delta = (error / i64::from(cycle1)) as i16;
-                let delta = delta.wrapping_neg().wrapping_add(1);
-                box1.corner.y = box1.corner.y.wrapping_add(yincr1.wrapping_mul(delta));
-                yerror1 = (error + i64::from(cycle1) * i64::from(delta)) as i16;
-            }
-            r1.corner = box1.corner;
-        }
-    }
-
-    if !check_first {
+        walk0.fast_forward(t0 - 1);
+        walk1.fast_forward(t0 - 1);
+        r0.corner = walk0.corner;
+        r1.corner = walk1.corner;
         control0.last_time_val = t0;
         control1.last_time_val = t0;
     }
+
     loop {
-        if !check_first {
-            t0 = t0.wrapping_add(1);
-            time_error0 = time_error0.wrapping_add(cycle0);
-            if time_error0 >= TIME_SCALE {
-                xerror0 = xerror0.wrapping_sub(dx_0);
-                if xerror0 <= 0 {
-                    box0.corner.x = box0.corner.x.wrapping_add(xincr0);
-                    xerror0 = xerror0.wrapping_add(cycle0);
-                }
-                yerror0 = yerror0.wrapping_sub(dy_0);
-                if yerror0 <= 0 {
-                    box0.corner.y = box0.corner.y.wrapping_add(yincr0);
-                    yerror0 = yerror0.wrapping_add(cycle0);
-                }
-                check0 = true;
-                time_error0 = time_error0.wrapping_sub(TIME_SCALE);
-            }
-
-            time_error1 = time_error1.wrapping_add(cycle1);
-            if time_error1 >= TIME_SCALE {
-                xerror1 = xerror1.wrapping_sub(dx_1);
-                if xerror1 <= 0 {
-                    box1.corner.x = box1.corner.x.wrapping_add(xincr1);
-                    xerror1 = xerror1.wrapping_add(cycle1);
-                }
-                yerror1 = yerror1.wrapping_sub(dy_1);
-                if yerror1 <= 0 {
-                    box1.corner.y = box1.corner.y.wrapping_add(yincr1);
-                    yerror1 = yerror1.wrapping_add(cycle1);
-                }
-                check1 = true;
-                time_error1 = time_error1.wrapping_sub(TIME_SCALE);
-            }
+        t0 = t0.wrapping_add(1);
+        let moved0 = walk0.tick();
+        let moved1 = walk1.tick();
+        if (moved0 || moved1) && hit(&walk0, &walk1) {
+            return t0;
         }
-
-        if check_first || check0 || check1 {
-            let mut overlap = Rect::default();
-            if super::bbox::box_intersect(box0, box1, &mut overlap) != 0
-                && images_intersect(
-                    frame0.image.as_ref(),
-                    box0.corner,
-                    frame1.image.as_ref(),
-                    box1.corner,
-                    &overlap,
-                )
-            {
-                return t0;
-            }
-            if check0 {
-                r0.corner = box0.corner;
-                control0.last_time_val = t0;
-                check0 = false;
-            }
-            if check1 {
-                r1.corner = box1.corner;
-                control1.last_time_val = t0;
-                check1 = false;
-            }
+        if moved0 {
+            r0.corner = walk0.corner;
+            control0.last_time_val = t0;
         }
-        check_first = false;
+        if moved1 {
+            r1.corner = walk1.corner;
+            control1.last_time_val = t0;
+        }
         if t0 > t1 {
-            break;
+            return 0;
         }
     }
-    0
 }
 
 /// C: `DrawablesIntersect`: the first tick (1-based) within `max_time` at
@@ -268,158 +260,161 @@ pub fn drawables_intersect(
     })
 }
 
+/// How two swept boxes approach each other along one axis: the relative
+/// travel at which they start and stop sharing pixels, and the relative
+/// travel of the whole sweep.
+#[derive(Clone, Copy)]
+struct Approach {
+    first: i16,
+    last: i16,
+    travel: i16,
+}
+
+impl Approach {
+    fn new(offset: i16, (size0, size1): (i16, i16), travel: i16) -> Self {
+        Self {
+            first: offset.wrapping_sub(size0).wrapping_add(1),
+            last: offset.wrapping_add(size1).wrapping_sub(1),
+            travel,
+        }
+    }
+
+    fn meets(&self) -> bool {
+        (self.first <= 0 && self.last >= 0)
+            || (self.first > 0 && self.travel >= self.first)
+            || (self.last < 0 && self.travel <= self.last)
+    }
+
+    /// The same approach with its travel made positive, widened by a pixel
+    /// at each end.
+    fn forward(self) -> Self {
+        let Self {
+            mut first,
+            mut last,
+            mut travel,
+        } = self;
+        if last < 0 {
+            (first, last) = (last.wrapping_neg(), first.wrapping_neg());
+        } else if first <= 0 {
+            if travel < 0 {
+                last = first.wrapping_neg();
+            }
+            first = 0;
+        }
+        if travel < 0 {
+            travel = travel.wrapping_neg();
+        }
+        Self {
+            first: first.wrapping_sub(1),
+            last: last.min(travel).wrapping_add(1),
+            travel,
+        }
+    }
+}
+
+/// The ticks between which the boxes can overlap on both axes.
+fn time_window(x: Approach, y: Approach, max_time: u16) -> (i16, i16) {
+    if x.travel == 0 && y.travel == 0 {
+        return (0, 0);
+    }
+    let (x, y) = (x.forward(), y.forward());
+    let (dx, dy) = (i64::from(x.travel), i64::from(y.travel));
+    let (begin, end, scale) = if dx == 0 {
+        (i64::from(y.first), i64::from(y.last), dy)
+    } else if dy == 0 {
+        (i64::from(x.first), i64::from(x.last), dx)
+    } else {
+        (
+            (i64::from(x.first) * dy).max(i64::from(y.first) * dx),
+            (i64::from(x.last) * dy).min(i64::from(y.last) * dx),
+            dx * dy,
+        )
+    };
+
+    let begin = begin << TIME_SHIFT;
+    let first = if begin < scale {
+        0
+    } else {
+        (begin / scale) as i16
+    };
+    let shifted_end = end << TIME_SHIFT;
+    let last = if end >= scale || shifted_end >= scale * i64::from(max_time) {
+        (max_time - 1) as i16
+    } else {
+        (((shifted_end + scale - 1) / scale) as i16).wrapping_sub(1)
+    };
+    (first, last)
+}
+
+/// The path of a stamp's top left corner, with its travel as the extent.
+fn path(control: &IntersectControl, shape: &Shape) -> Rect {
+    let origin = control.intersect_stamp.origin;
+    Rect {
+        corner: Point {
+            x: origin.x.wrapping_sub(shape.hot_spot.x),
+            y: origin.y.wrapping_sub(shape.hot_spot.y),
+        },
+        extent: Extent {
+            width: control.end_point.x.wrapping_sub(origin.x),
+            height: control.end_point.y.wrapping_sub(origin.y),
+        },
+    }
+}
+
+fn stop_at(control: &mut IntersectControl, shape: &Shape, corner: Point) {
+    control.end_point.x = corner.x.wrapping_add(shape.hot_spot.x);
+    control.end_point.y = corner.y.wrapping_add(shape.hot_spot.y);
+}
+
 fn sweep(
     control0: &mut IntersectControl,
     control1: &mut IntersectControl,
     shapes: (Option<Shape>, Option<Shape>),
-    mut max_time: u16,
+    max_time: u16,
     images_intersect: &mut ImageIntersect<'_>,
 ) -> u16 {
     if max_time == 0 {
         return 0;
     }
-    if max_time > MAX_TIME_VALUE {
-        max_time = MAX_TIME_VALUE;
-    }
+    let max_time = max_time.min(MAX_TIME_VALUE);
 
     control0.last_time_val = 0;
     control1.last_time_val = 0;
-    let mut r0 = Rect {
-        corner: control0.intersect_stamp.origin,
-        extent: Extent::default(),
-    };
-    let mut r1 = Rect {
-        corner: control1.intersect_stamp.origin,
-        extent: Extent::default(),
-    };
-    r0.extent.width = control0.end_point.x.wrapping_sub(r0.corner.x);
-    r0.extent.height = control0.end_point.y.wrapping_sub(r0.corner.y);
-    r1.extent.width = control1.end_point.x.wrapping_sub(r1.corner.x);
-    r1.extent.height = control1.end_point.y.wrapping_sub(r1.corner.y);
-
-    let Some(frame0) = shapes.0 else {
+    let (Some(frame0), Some(frame1)) = shapes else {
         return 0;
     };
-    r0.corner.x = r0.corner.x.wrapping_sub(frame0.hot_spot.x);
-    r0.corner.y = r0.corner.y.wrapping_sub(frame0.hot_spot.y);
-    let Some(frame1) = shapes.1 else {
+    let mut r0 = path(control0, &frame0);
+    let mut r1 = path(control1, &frame1);
+
+    let x = Approach::new(
+        r1.corner.x.wrapping_sub(r0.corner.x),
+        (frame0.bounds.width, frame1.bounds.width),
+        r0.extent.width.wrapping_sub(r1.extent.width),
+    );
+    let y = Approach::new(
+        r1.corner.y.wrapping_sub(r0.corner.y),
+        (frame0.bounds.height, frame1.bounds.height),
+        r0.extent.height.wrapping_sub(r1.extent.height),
+    );
+    if !y.meets() || !x.meets() {
         return 0;
-    };
-    r1.corner.x = r1.corner.x.wrapping_sub(frame1.hot_spot.x);
-    r1.corner.y = r1.corner.y.wrapping_sub(frame1.hot_spot.y);
-
-    let mut dy = r1.corner.y.wrapping_sub(r0.corner.y);
-    let mut time_y_0 = dy.wrapping_sub(frame0.bounds.height).wrapping_add(1);
-    let mut time_y_1 = dy.wrapping_add(frame1.bounds.height).wrapping_sub(1);
-    dy = r0.extent.height.wrapping_sub(r1.extent.height);
-    if (time_y_0 <= 0 && time_y_1 >= 0)
-        || (time_y_0 > 0 && dy >= time_y_0)
-        || (time_y_1 < 0 && dy <= time_y_1)
-    {
-        let mut dx = r1.corner.x.wrapping_sub(r0.corner.x);
-        let mut time_x_0 = dx.wrapping_sub(frame0.bounds.width).wrapping_add(1);
-        let mut time_x_1 = dx.wrapping_add(frame1.bounds.width).wrapping_sub(1);
-        dx = r0.extent.width.wrapping_sub(r1.extent.width);
-        if (time_x_0 <= 0 && time_x_1 >= 0)
-            || (time_x_0 > 0 && dx >= time_x_0)
-            || (time_x_1 < 0 && dx <= time_x_1)
-        {
-            if dx == 0 && dy == 0 {
-                time_y_0 = 0;
-                time_y_1 = 0;
-            } else {
-                if time_y_1 < 0 {
-                    let t = time_y_0;
-                    time_y_0 = time_y_1.wrapping_neg();
-                    time_y_1 = t.wrapping_neg();
-                } else if time_y_0 <= 0 {
-                    if dy < 0 {
-                        time_y_1 = time_y_0.wrapping_neg();
-                    }
-                    time_y_0 = 0;
-                }
-                if dy < 0 {
-                    dy = dy.wrapping_neg();
-                }
-                if dy < time_y_1 {
-                    time_y_1 = dy;
-                }
-                time_y_0 = time_y_0.wrapping_sub(1);
-                time_y_1 = time_y_1.wrapping_add(1);
-
-                if time_x_1 < 0 {
-                    let t = time_x_0;
-                    time_x_0 = time_x_1.wrapping_neg();
-                    time_x_1 = t.wrapping_neg();
-                } else if time_x_0 <= 0 {
-                    if dx < 0 {
-                        time_x_1 = time_x_0.wrapping_neg();
-                    }
-                    time_x_0 = 0;
-                }
-                if dx < 0 {
-                    dx = dx.wrapping_neg();
-                }
-                if dx < time_x_1 {
-                    time_x_1 = dx;
-                }
-                time_x_0 = time_x_0.wrapping_sub(1);
-                time_x_1 = time_x_1.wrapping_add(1);
-
-                let (mut time_beg, mut time_end, fract);
-                if dx == 0 {
-                    time_beg = i64::from(time_y_0);
-                    time_end = i64::from(time_y_1);
-                    fract = i64::from(dy);
-                } else if dy == 0 {
-                    time_beg = i64::from(time_x_0);
-                    time_end = i64::from(time_x_1);
-                    fract = i64::from(dx);
-                } else {
-                    let time_x = i64::from(time_x_0) * i64::from(dy);
-                    let time_y = i64::from(time_y_0) * i64::from(dx);
-                    time_beg = time_x.max(time_y);
-                    let time_x = i64::from(time_x_1) * i64::from(dy);
-                    let time_y = i64::from(time_y_1) * i64::from(dx);
-                    time_end = time_x.min(time_y);
-                    fract = i64::from(dx) * i64::from(dy);
-                }
-                time_beg <<= TIME_SHIFT;
-                time_y_0 = if time_beg < fract {
-                    0
-                } else {
-                    (time_beg / fract) as i16
-                };
-                if time_end >= fract {
-                    time_y_1 = (max_time - 1) as i16;
-                } else {
-                    time_end <<= TIME_SHIFT;
-                    time_y_1 = if time_end >= fract * i64::from(max_time) {
-                        (max_time - 1) as i16
-                    } else {
-                        (((time_end + fract - 1) / fract) as i16).wrapping_sub(1)
-                    };
-                }
-            }
-
-            if time_y_0 <= time_y_1 {
-                let intersect_time = frame_intersect(
-                    (control0, &frame0, &mut r0),
-                    (control1, &frame1, &mut r1),
-                    (time_y_0 as u16, time_y_1 as u16),
-                    images_intersect,
-                );
-                if intersect_time != 0 {
-                    control0.end_point.x = r0.corner.x.wrapping_add(frame0.hot_spot.x);
-                    control0.end_point.y = r0.corner.y.wrapping_add(frame0.hot_spot.y);
-                    control1.end_point.x = r1.corner.x.wrapping_add(frame1.hot_spot.x);
-                    control1.end_point.y = r1.corner.y.wrapping_add(frame1.hot_spot.y);
-                    return intersect_time;
-                }
-            }
-        }
     }
-    0
+    let (first, last) = time_window(x, y, max_time);
+    if first > last {
+        return 0;
+    }
+
+    let intersect_time = frame_intersect(
+        (control0, &frame0, &mut r0),
+        (control1, &frame1, &mut r1),
+        (first as u16, last as u16),
+        images_intersect,
+    );
+    if intersect_time != 0 {
+        stop_at(control0, &frame0, r0.corner);
+        stop_at(control1, &frame1, r1.corner);
+    }
+    intersect_time
 }
 
 /// A collision sweep holding its frame while the sweep updates its end
