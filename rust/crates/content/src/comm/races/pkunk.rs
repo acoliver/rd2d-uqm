@@ -60,24 +60,6 @@ impl<A: PkunkApi> Dialogue<'_, A> {
             );
         }
     }
-    /// Say the line for this visit and return the next count. The last line
-    /// repeats, and a count past it says nothing.
-    fn say_numbered(&mut self, visits: u8, lines: &[u16]) -> u8 {
-        let Some(&line) = lines.get(usize::from(visits)) else {
-            return visits.wrapping_add(1);
-        };
-        self.api.npc(i32::from(line));
-        if usize::from(visits) + 1 == lines.len() {
-            visits
-        } else {
-            visits + 1
-        }
-    }
-    fn say_next(&mut self, counter: StoryKey, lines: &[u16]) {
-        let visits = self.api.get(counter);
-        let next = self.say_numbered(visits, lines);
-        self.api.set(counter, next);
-    }
     pub(crate) fn exit_conversation(&mut self, r: u16) {
         self.api.segue(0_u32);
         if r == FRIENDLY_BYE_SPACE {

@@ -151,7 +151,7 @@ impl<A: PkunkApi> Dialogue<'_, A> {
         } else if ((r == WHERE_FLEET_1) || (r == WHERE_FLEET_2)) || (r == WHERE_FLEET_3) {
             self.tell_fleet_plans();
         } else if ((r == AM_WORRIED_1) || (r == AM_WORRIED_2)) || (r == AM_WORRIED_3) {
-            self.say_next(
+            self.api.say_next(
                 StoryKey::PKUNK_WORRY,
                 &[DONT_WORRY_1, DONT_WORRY_2, DONT_WORRY_3],
             );
@@ -206,12 +206,12 @@ impl<A: PkunkApi> Dialogue<'_, A> {
     fn tell_fleet_plans(&mut self) {
         self.api.set(StoryKey::PKUNK_SWITCH, 1_u8);
         if !((i32::from(self.api.get(StoryKey::PKUNK_MISSION)) & 1) != 0) {
-            self.say_next(
+            self.api.say_next(
                 StoryKey::PKUNK_RETURN,
                 &[RETURNING_FROM_YEHAT_1, RETURNING_FROM_YEHAT_2],
             );
         } else {
-            self.say_next(
+            self.api.say_next(
                 StoryKey::PKUNK_MIGRATE,
                 &[
                     MIGRATING_HOMEWORLD_1,

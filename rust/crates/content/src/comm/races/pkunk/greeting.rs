@@ -11,7 +11,7 @@ impl<A: PkunkApi> Dialogue<'_, A> {
         }
         let manner: u8 = self.api.get(StoryKey::PKUNK_MANNER);
         if i32::from(manner) == 2 {
-            self.say_next(
+            self.api.say_next(
                 StoryKey::PKUNK_VISITS,
                 &[
                     HATE_YOU_FOREVER_1,
@@ -22,7 +22,7 @@ impl<A: PkunkApi> Dialogue<'_, A> {
             );
             self.api.segue(1_u32);
         } else if i32::from(manner) == 1 {
-            self.say_next(
+            self.api.say_next(
                 StoryKey::PKUNK_VISITS,
                 &[
                     SPIRITUAL_PROBLEMS_1,
@@ -37,7 +37,7 @@ impl<A: PkunkApi> Dialogue<'_, A> {
         } else if (i32::from(self.api.get(StoryKey::PKUNK_MISSION)) & 1) == 0 {
             self.greet_in_space(manner);
         } else {
-            self.say_next(
+            self.api.say_next(
                 StoryKey::PKUNK_MIGRATE_VISITS,
                 &[
                     MIGRATING_SPACE_1,
@@ -67,7 +67,7 @@ impl<A: PkunkApi> Dialogue<'_, A> {
         }
         let mut visits = self.api.get(StoryKey::PKUNK_HOME_VISITS);
         if i32::from(manner) == 0 {
-            visits = self.say_numbered(
+            visits = self.api.say_numbered(
                 visits,
                 &[
                     NEUTRAL_HOMEWORLD_HELLO_1,
@@ -88,7 +88,7 @@ impl<A: PkunkApi> Dialogue<'_, A> {
                 self.prepare_ship();
             }
         } else {
-            visits = self.say_numbered(
+            visits = self.api.say_numbered(
                 visits,
                 &[
                     FRIENDLY_HOMEWORLD_HELLO_1,
@@ -108,7 +108,7 @@ impl<A: PkunkApi> Dialogue<'_, A> {
     fn greet_in_space(&mut self, manner: u8) {
         let mut visits = self.api.get(StoryKey::PKUNK_VISITS);
         if i32::from(manner) == 3 {
-            visits = self.say_numbered(
+            visits = self.api.say_numbered(
                 visits,
                 &[
                     FRIENDLY_SPACE_HELLO_1,
@@ -123,7 +123,7 @@ impl<A: PkunkApi> Dialogue<'_, A> {
             );
             self.pkunk_friendly_space(0_u16);
         } else {
-            visits = self.say_numbered(
+            visits = self.api.say_numbered(
                 visits,
                 &[
                     NEUTRAL_SPACE_HELLO_1,

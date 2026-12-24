@@ -8,7 +8,7 @@ impl<A: PkunkApi> Dialogue<'_, A> {
             if self.ships_ready() {
                 self.api.npc(i32::from(SHIPS_AT_HOME));
             } else {
-                self.say_next(
+                self.api.say_next(
                     StoryKey::PKUNK_INFO,
                     &[
                         GENERAL_INFO_SPACE_1,
@@ -27,7 +27,7 @@ impl<A: PkunkApi> Dialogue<'_, A> {
             self.tell_war_news();
             self.api.disable(HOW_GOES_WAR);
         } else if r == TELL_MY_FORTUNE {
-            self.say_next(
+            self.api.say_next(
                 StoryKey::PKUNK_FORTUNE,
                 &[
                     FORTUNE_IS_1,
@@ -59,7 +59,9 @@ impl<A: PkunkApi> Dialogue<'_, A> {
     }
     fn tell_war_news(&mut self) {
         let visits = self.api.get(StoryKey::PKUNK_WAR);
-        let next = self.say_numbered(visits, &[WAR_GOES_1, WAR_GOES_2, WAR_GOES_3, WAR_GOES_4]);
+        let next = self
+            .api
+            .say_numbered(visits, &[WAR_GOES_1, WAR_GOES_2, WAR_GOES_3, WAR_GOES_4]);
         if visits == 0 {
             self.api.set(StoryKey::KNOW_URQUAN_STORY, 1_u8);
             self.api.set(StoryKey::KNOW_KOHR_AH_STORY, 1_u8);
@@ -79,7 +81,7 @@ impl<A: PkunkApi> Dialogue<'_, A> {
             self.api.npc(i32::from(DONT_BE_HOSTILE));
             self.api.disable(HOSTILE_GREETING);
         } else if r == WHATS_UP_NEUTRAL {
-            self.say_next(
+            self.api.say_next(
                 StoryKey::PKUNK_INFO,
                 &[
                     GENERAL_INFO_SPACE_1,
