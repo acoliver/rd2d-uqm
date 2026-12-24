@@ -346,6 +346,65 @@ pub(crate) struct NativeScenarioLaunch<'a> {
     pub requested: Option<&'a str>,
 }
 
+/// What every scenario child of one suite run is given.
+#[cfg(feature = "native")]
+struct ScenarioInputs {
+    shared: uqm_rust::automation::native_artifacts::SharedSnapshot,
+    linked_length: String,
+    linked_sha256: String,
+    acceptance_policy: String,
+}
+
+#[cfg(feature = "native")]
+fn scenario_command(
+    launch: &NativeScenarioLaunch<'_>,
+    inputs: &ScenarioInputs,
+    suite: &native_suite::SuiteAccounting,
+    index: usize,
+    scenario: &native_config::Scenario,
+) -> Result<(Command, Duration), String> {
+    let script = launch.source.join(&scenario.path);
+    native_suite::admit_script(launch.source, scenario)?;
+    let contract = scenario.runtime_contract();
+    let runtime_contract = serde_json::to_string(&contract)
+        .map_err(|error| format!("serialize native acceptance runtime contract: {error}"))?;
+    let scenario_evidence = suite.directory(index)?;
+    inputs.shared.verify()?;
+    let names = native_shared_member_names(scenario)?;
+    let references = inputs.shared.references(&names)?;
+    let allowance = suite.scenario_allowance(index)?;
+    let mut command = Command::new(launch.controller);
+    native_inputs::bind_controller(&mut command, scenario, &allowance, &references)?;
+    command.current_dir(launch.source).args([
+        NATIVE_ACCEPTANCE_COMMAND,
+        "run",
+        &launch.linked_executable.display().to_string(),
+        &launch.content_root.display().to_string(),
+        &script.display().to_string(),
+        &scenario_evidence.display().to_string(),
+        &inputs.linked_length,
+        &inputs.linked_sha256,
+        &runtime_contract,
+        &inputs.acceptance_policy,
+        &launch
+            .linked_build_proof
+            .directory
+            .path()
+            .display()
+            .to_string(),
+        &native_config::runtime_contract()
+            .inventory_limits
+            .member_bytes
+            .to_string(),
+    ]);
+    if let Some(requested) = launch.requested {
+        command.env("UQM_NATIVE_SCENARIOS", requested);
+    }
+    // The controller bounds its game child; this is the last resort.
+    let timeout = Duration::from_millis(contract.outer_child_timeout_ms) + Duration::from_secs(120);
+    Ok((command, timeout))
+}
+
 #[cfg(feature = "native")]
 pub(crate) fn execute_native_scenarios(
     launch: &NativeScenarioLaunch<'_>,
@@ -356,14 +415,8 @@ pub(crate) fn execute_native_scenarios(
         launch.linked_executable,
         native_config::EXECUTABLE_LIMIT_BYTES,
     )?;
-    let linked_length = linked_bytes.len().to_string();
-    let linked_sha256 = hex_sha256(&linked_bytes);
     let acceptance_policy = serde_json::to_string(&native_config::ACCEPTANCE_POLICY)
         .map_err(|error| format!("serialize native acceptance policy: {error}"))?;
-    let member_bytes = native_config::runtime_contract()
-        .inventory_limits
-        .member_bytes;
-
     let shared = prepare_native_shared_inputs(
         launch.evidence_root,
         NativeSharedSources {
@@ -375,53 +428,19 @@ pub(crate) fn execute_native_scenarios(
         selected,
         suite.shared_budget(),
     )?;
+    let inputs = ScenarioInputs {
+        shared,
+        linked_length: linked_bytes.len().to_string(),
+        linked_sha256: hex_sha256(&linked_bytes),
+        acceptance_policy,
+    };
     for (index, scenario) in selected.iter().enumerate() {
         suite.begin(index)?;
         let label = format!("Direct linked native-window acceptance: {}", scenario.path);
         // Everything up to the spawn either produces the command or fails
         // without a child ever existing, which the receipt has to distinguish
         // from a child that ran and died.
-        let prepared = (|| -> Result<(Command, Duration), String> {
-            let script = launch.source.join(&scenario.path);
-            native_suite::admit_script(launch.source, scenario)?;
-            let contract = scenario.runtime_contract();
-            let runtime_contract = serde_json::to_string(&contract).map_err(|error| {
-                format!("serialize native acceptance runtime contract: {error}")
-            })?;
-            let scenario_evidence = suite.directory(index)?;
-            shared.verify()?;
-            let names = native_shared_member_names(scenario)?;
-            let references = shared.references(&names)?;
-            let allowance = suite.scenario_allowance(index)?;
-            let mut command = Command::new(launch.controller);
-            native_inputs::bind_controller(&mut command, scenario, &allowance, &references)?;
-            command.current_dir(launch.source).args([
-                NATIVE_ACCEPTANCE_COMMAND,
-                "run",
-                &launch.linked_executable.display().to_string(),
-                &launch.content_root.display().to_string(),
-                &script.display().to_string(),
-                &scenario_evidence.display().to_string(),
-                &linked_length,
-                &linked_sha256,
-                &runtime_contract,
-                &acceptance_policy,
-                &launch
-                    .linked_build_proof
-                    .directory
-                    .path()
-                    .display()
-                    .to_string(),
-                &member_bytes.to_string(),
-            ]);
-            if let Some(requested) = launch.requested {
-                command.env("UQM_NATIVE_SCENARIOS", requested);
-            }
-            // The controller bounds its game child; this is the last resort.
-            let timeout =
-                Duration::from_millis(contract.outer_child_timeout_ms) + Duration::from_secs(120);
-            Ok((command, timeout))
-        })();
+        let prepared = scenario_command(launch, &inputs, suite, index, scenario);
         let (mut command, timeout) = match prepared {
             Ok(prepared) => prepared,
             Err(error) => {
@@ -431,7 +450,7 @@ pub(crate) fn execute_native_scenarios(
             }
         };
         let outcome = native_gpu::run_scenario(&mut command, timeout, suite, index, &label);
-        let protection = shared.verify();
+        let protection = inputs.shared.verify();
         outcome.and(protection)?;
 
         // Each scenario adds evidence, so check the running total as the suite
@@ -614,17 +633,43 @@ fn parse_production_paths(root: &Path, messages: &[u8]) -> Result<ProductionPath
         .collect();
     let package_id = exactly_one(package_ids, "UQM Cargo package identity")?;
     let build_package = build_script_package(root, &messages, &package_id)?;
+    let (executables, rust_archives) =
+        uqm_artifacts(&messages, &package_id, &expected_main, &expected_lib);
+    let out_dirs = messages
+        .iter()
+        .filter(|m| {
+            m["reason"] == "build-script-executed"
+                && m["package_id"].as_str() == Some(build_package.as_str())
+        })
+        .filter_map(|m| m["out_dir"].as_str().map(PathBuf::from))
+        .collect();
+    let out_dir = exactly_one(out_dirs, "uqm OUT_DIR")?;
+    Ok(ProductionPaths {
+        executable: exactly_one(executables, "uqm executable")?,
+        rust_archive: exactly_one(rust_archives, "uqm Rust archive")?,
+        out_dir,
+    })
+}
+
+/// The `uqm` executables and Rust archives Cargo reported for `package_id`.
+#[cfg(feature = "native")]
+fn uqm_artifacts(
+    messages: &[serde_json::Value],
+    package_id: &str,
+    expected_main: &Path,
+    expected_lib: &Path,
+) -> (BTreeSet<PathBuf>, BTreeSet<PathBuf>) {
     let mut executables = BTreeSet::new();
     let mut rust_archives = BTreeSet::new();
-    for message in &messages {
-        if message["package_id"].as_str() != Some(package_id.as_str()) {
+    for message in messages {
+        if message["package_id"].as_str() != Some(package_id) {
             continue;
         }
         match message["reason"].as_str() {
             Some("compiler-artifact")
                 if message["target"]["name"] == "uqm"
                     && cargo_message_has_target_kind(message, "bin")
-                    && message_source_is(message, &expected_main) =>
+                    && message_source_is(message, expected_main) =>
             {
                 if let Some(path) = message["executable"].as_str() {
                     executables.insert(PathBuf::from(path));
@@ -633,7 +678,7 @@ fn parse_production_paths(root: &Path, messages: &[u8]) -> Result<ProductionPath
             Some("compiler-artifact")
                 if message["target"]["name"] == "uqm_rust"
                     && cargo_message_has_target_kind(message, "rlib")
-                    && message_source_is(message, &expected_lib) =>
+                    && message_source_is(message, expected_lib) =>
             {
                 for path in message["filenames"].as_array().into_iter().flatten() {
                     let Some(path) = path.as_str() else { continue };
@@ -649,20 +694,7 @@ fn parse_production_paths(root: &Path, messages: &[u8]) -> Result<ProductionPath
             _ => {}
         }
     }
-    let out_dirs = messages
-        .iter()
-        .filter(|m| {
-            m["reason"] == "build-script-executed"
-                && m["package_id"].as_str() == Some(build_package.as_str())
-        })
-        .filter_map(|m| m["out_dir"].as_str().map(PathBuf::from))
-        .collect();
-    let out_dir = exactly_one(out_dirs, "uqm OUT_DIR")?;
-    Ok(ProductionPaths {
-        executable: exactly_one(executables, "uqm executable")?,
-        rust_archive: exactly_one(rust_archives, "uqm Rust archive")?,
-        out_dir,
-    })
+    (executables, rust_archives)
 }
 
 #[cfg(feature = "native")]

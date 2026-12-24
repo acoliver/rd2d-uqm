@@ -119,6 +119,42 @@ fn require_digest(
     Ok(())
 }
 
+/// The scenario's own acceptance manifest, which must say that it passed.
+fn read_acceptance(
+    scenario_dir: &Path,
+    directory: &str,
+    record: &NativeRetainedInput,
+    scenario: &str,
+) -> Result<RecordedRun, String> {
+    let acceptance_bytes = crate::read_regular_file_bounded(
+        &scenario_dir.join(
+            record
+                .relative_path
+                .strip_prefix(&format!("{directory}/"))
+                .ok_or("scenario manifest is recorded outside its scenario directory")?,
+        ),
+        ACCEPTANCE_LIMIT,
+    )?;
+    require_digest(
+        "native-acceptance.json",
+        &acceptance_bytes,
+        &record.sha256,
+        Some(record.byte_length),
+    )?;
+    let recorded: RecordedRun = serde_json::from_slice(&acceptance_bytes)
+        .map_err(|error| format!("parse native-acceptance.json: {error}"))?;
+    if recorded.schema != NATIVE_ACCEPTANCE_SCHEMA {
+        return Err(format!(
+            "native-acceptance.json has schema {}, expected {NATIVE_ACCEPTANCE_SCHEMA}",
+            recorded.schema
+        ));
+    }
+    if !recorded.passed {
+        return Err(format!("the {scenario} scenario did not pass"));
+    }
+    Ok(recorded)
+}
+
 /// Establish that `artifacts` contains the requested passing scenario.
 fn verify_run(artifacts: &Path, scenario: &str) -> Result<ProducingRun, String> {
     let (suite, requested) = locate_suite(artifacts)?;
@@ -161,32 +197,7 @@ fn verify_run(artifacts: &Path, scenario: &str) -> Result<ProducingRun, String> 
         return Err(format!("the {scenario} scenario did not complete"));
     };
     let scenario_dir = suite.join(&row.directory);
-    let acceptance_bytes = crate::read_regular_file_bounded(
-        &scenario_dir.join(
-            record
-                .relative_path
-                .strip_prefix(&format!("{}/", row.directory))
-                .ok_or("scenario manifest is recorded outside its scenario directory")?,
-        ),
-        ACCEPTANCE_LIMIT,
-    )?;
-    require_digest(
-        "native-acceptance.json",
-        &acceptance_bytes,
-        &record.sha256,
-        Some(record.byte_length),
-    )?;
-    let recorded: RecordedRun = serde_json::from_slice(&acceptance_bytes)
-        .map_err(|error| format!("parse native-acceptance.json: {error}"))?;
-    if recorded.schema != NATIVE_ACCEPTANCE_SCHEMA {
-        return Err(format!(
-            "native-acceptance.json has schema {}, expected {NATIVE_ACCEPTANCE_SCHEMA}",
-            recorded.schema
-        ));
-    }
-    if !recorded.passed {
-        return Err(format!("the {scenario} scenario did not pass"));
-    }
+    let recorded = read_acceptance(&scenario_dir, &row.directory, record, scenario)?;
     let run_id = format!(
         "{}/{}",
         suite
@@ -222,16 +233,7 @@ fn terminal_reason(run: &ProducingRun) -> Result<String, String> {
         .ok_or_else(|| "run trace ends without a terminal_reason".to_string())
 }
 
-/// Copy a newly written slot out of a passing selected run and record its state.
-///
-/// `artifacts` is the suite bundle root or its `scenarios/NNNN` directory.
-pub fn extract_save(
-    root: &Path,
-    artifacts: &Path,
-    scenario: &str,
-    slot: u8,
-    out: &Path,
-) -> Result<(), String> {
+fn check_selection(scenario: &str, slot: u8) -> Result<(), String> {
     if scenario.is_empty()
         || !scenario
             .bytes()
@@ -242,6 +244,44 @@ pub fn extract_save(
     if slot >= 50 {
         return Err("--slot must be in 0..50".into());
     }
+    Ok(())
+}
+
+/// The installed parent save, which the extracted slot must differ from.
+fn parent_identity(
+    run: &ProducingRun,
+    parent: &StartSave,
+    slot: u8,
+    save_bytes: &[u8],
+) -> Result<SaveIdentity, String> {
+    const RELATIVE: &str = "inputs/start-save.sav";
+    let bytes = crate::read_regular_file_bounded(&run.scenario_dir.join(RELATIVE), SAVE_LIMIT)?;
+    let retained = recorded_file(run, RELATIVE, &bytes)?;
+    if slot == parent.slot && bytes == save_bytes {
+        return Err(
+            "selected slot is unchanged from the installed parent save; no new save was produced"
+                .into(),
+        );
+    }
+    Ok(SaveIdentity {
+        path: parent.path.clone(),
+        slot: parent.slot,
+        sha256: retained.sha256.clone(),
+        byte_length: retained.byte_length,
+    })
+}
+
+/// Copy a newly written slot out of a passing selected run and record its state.
+///
+/// `artifacts` is the suite bundle root or its `scenarios/NNNN` directory.
+pub fn extract_save(
+    root: &Path,
+    artifacts: &Path,
+    scenario: &str,
+    slot: u8,
+    out: &Path,
+) -> Result<(), String> {
+    check_selection(scenario, slot)?;
     let run = verify_run(artifacts, scenario)?;
     let reason = terminal_reason(&run)?;
     if reason != "success" {
@@ -268,17 +308,10 @@ pub fn extract_save(
     let save_bytes =
         crate::read_regular_file_bounded(&run.scenario_dir.join(&save_relative), SAVE_LIMIT)?;
     let save_identity = recorded_file(&run, &save_relative, &save_bytes)?;
-    let parent_save = script.start_save().map(|parent| -> Result<SaveIdentity, String> {
-        let bytes = crate::read_regular_file_bounded(&run.scenario_dir.join("inputs/start-save.sav"), SAVE_LIMIT)?;
-        let retained = recorded_file(&run, "inputs/start-save.sav", &bytes)?;
-        if slot == parent.slot && bytes == save_bytes {
-            return Err("selected slot is unchanged from the installed parent save; no new save was produced".into());
-        }
-        Ok(SaveIdentity {
-            path: parent.path.clone(), slot: parent.slot,
-            sha256: retained.sha256.clone(), byte_length: retained.byte_length,
-        })
-    }).transpose()?;
+    let parent_save = script
+        .start_save()
+        .map(|parent| parent_identity(&run, parent, slot, &save_bytes))
+        .transpose()?;
     let story_keys: Vec<&str> = script
         .steps()
         .iter()

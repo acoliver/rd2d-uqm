@@ -603,6 +603,16 @@ fn report_bundle(bundle: &Path, json: bool) -> Result<(), String> {
             failure.phase, failure.scenario, failure.detail
         );
     }
+    print_scenarios(&manifest, &gallery, &teardown);
+    print_teardown(&teardown);
+    suite_result(&manifest)
+}
+
+fn print_scenarios(
+    manifest: &crate::native_suite::SuiteManifest,
+    gallery: &crate::native_gallery::Gallery,
+    teardown: &crate::native_suite::SuiteTeardown,
+) {
     for ((scenario, row), teardown_row) in gallery
         .scenarios
         .iter()
@@ -630,6 +640,9 @@ fn report_bundle(bundle: &Path, json: bool) -> Result<(), String> {
         "renderer_readbacks\t{} (internal renderer captures, not OS screenshots)",
         gallery.totals.renderer_readbacks
     );
+}
+
+fn print_teardown(teardown: &crate::native_suite::SuiteTeardown) {
     println!(
         "process_state_clear\t{}\t{}",
         teardown.process_state_clear, teardown.scope
@@ -648,7 +661,6 @@ fn report_bundle(bundle: &Path, json: bool) -> Result<(), String> {
             );
         }
     }
-    suite_result(&manifest)
 }
 
 /// The suite's own outcome, as an exit result rather than a printed line.

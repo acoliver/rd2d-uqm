@@ -205,6 +205,13 @@ pub fn expr_attributes(expr: &syn::Expr) -> &[Attribute] {
         syn::Expr::If(e) => &e.attrs,
         syn::Expr::Index(e) => &e.attrs,
         syn::Expr::Infer(e) => &e.attrs,
+        _ => later_expr_attributes(expr),
+    }
+}
+
+/// The second half of the expression kinds, in alphabetical order.
+fn later_expr_attributes(expr: &syn::Expr) -> &[Attribute] {
+    match expr {
         syn::Expr::Let(e) => &e.attrs,
         syn::Expr::Lit(e) => &e.attrs,
         syn::Expr::Loop(e) => &e.attrs,

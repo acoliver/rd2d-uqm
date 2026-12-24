@@ -311,6 +311,26 @@ impl Complexity {
         self.cyclomatic += 1;
         self.cognitive += 1 + self.depth;
     }
+    fn match_arms(&mut self, e: &syn::ExprMatch) {
+        self.cognitive += 1 + self.depth;
+        self.visit_expr(&e.expr);
+        self.depth += 1;
+        for arm in &e.arms {
+            let arm_configs = self.configs.clone();
+            if !self.active(&arm.attrs) {
+                self.configs = arm_configs;
+                continue;
+            }
+            self.cyclomatic += 1;
+            if let Some((_, guard)) = &arm.guard {
+                self.branch();
+                self.visit_expr(guard);
+            }
+            self.visit_expr(&arm.body);
+            self.configs = arm_configs;
+        }
+        self.depth -= 1;
+    }
 }
 impl<'a> Visit<'a> for Complexity {
     fn visit_item(&mut self, _: &'a syn::Item) {}
@@ -345,26 +365,7 @@ impl<'a> Visit<'a> for Complexity {
                     }
                 }
             }
-            syn::Expr::Match(e) => {
-                self.cognitive += 1 + self.depth;
-                self.visit_expr(&e.expr);
-                self.depth += 1;
-                for arm in &e.arms {
-                    let arm_configs = self.configs.clone();
-                    if !self.active(&arm.attrs) {
-                        self.configs = arm_configs;
-                        continue;
-                    }
-                    self.cyclomatic += 1;
-                    if let Some((_, guard)) = &arm.guard {
-                        self.branch();
-                        self.visit_expr(guard);
-                    }
-                    self.visit_expr(&arm.body);
-                    self.configs = arm_configs;
-                }
-                self.depth -= 1;
-            }
+            syn::Expr::Match(e) => self.match_arms(e),
             syn::Expr::ForLoop(_) | syn::Expr::While(_) | syn::Expr::Loop(_) => {
                 self.branch();
                 self.depth += 1;

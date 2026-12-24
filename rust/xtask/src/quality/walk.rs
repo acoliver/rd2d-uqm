@@ -495,6 +495,22 @@ impl Walker {
         if self.names.is_some() {
             return;
         }
+        for meta in self.expanded_attributes(attrs).values() {
+            self.lint_exceptions(meta);
+            self.ffi_attribute(meta);
+        }
+        let lines = metrics::lines(tokens);
+        for key in &self.context.allows {
+            self.allow_lines
+                .entry(key.clone())
+                .or_default()
+                .entry(self.context.file.clone())
+                .or_default()
+                .extend(&lines);
+        }
+    }
+
+    fn expanded_attributes(&mut self, attrs: &[Attribute]) -> BTreeMap<String, Meta> {
         let mut metas = BTreeMap::new();
         for config in &self.context.configs {
             match cfg::attributes(attrs, config) {
@@ -508,75 +524,55 @@ impl Walker {
                 }
             }
         }
-        for meta in metas.values() {
-            let path = meta.path();
-            if path.is_ident("allow") || path.is_ident("expect") {
-                if let Meta::List(list) = meta {
-                    let parser =
-                        syn::punctuated::Punctuated::<Meta, syn::Token![,]>::parse_terminated;
-                    match list.parse_args_with(parser) {
-                        Ok(lints) => {
-                            for lint in lints {
-                                if matches!(lint, Meta::NameValue(_)) {
-                                    continue;
-                                }
-                                let lint = lint.to_token_stream().to_string().replace(' ', "");
-                                let identity = self.context.module.clone();
-                                let f = self.finding("allows", &lint, identity, 0);
-                                let key = f.key();
-                                if !self.allow_lines.contains_key(&key) {
-                                    self.measurement.findings.push(f);
-                                }
-                                self.allow_lines.entry(key.clone()).or_default();
-                                self.context.allows.push(key);
-                            }
-                        }
-                        Err(e) => self.error(e.to_string()),
-                    }
-                }
+        metas
+    }
+
+    fn lint_exceptions(&mut self, meta: &Meta) {
+        if !(meta.path().is_ident("allow") || meta.path().is_ident("expect")) {
+            return;
+        }
+        let Meta::List(list) = meta else { return };
+        let parser = syn::punctuated::Punctuated::<Meta, syn::Token![,]>::parse_terminated;
+        let lints = match list.parse_args_with(parser) {
+            Ok(lints) => lints,
+            Err(e) => return self.error(e.to_string()),
+        };
+        for lint in lints {
+            if matches!(lint, Meta::NameValue(_)) {
+                continue;
             }
-            for (name, metric) in [
-                ("no_mangle", "no_mangle"),
-                ("export_name", "export_name"),
-                ("link_name", "link_name"),
-            ] {
-                if path.is_ident(name) {
-                    self.add("ffi", metric, meta.span(), 1);
-                }
+            let lint = lint.to_token_stream().to_string().replace(' ', "");
+            let identity = self.context.module.clone();
+            let f = self.finding("allows", &lint, identity, 0);
+            let key = f.key();
+            if !self.allow_lines.contains_key(&key) {
+                self.measurement.findings.push(f);
             }
-            if path.is_ident("unsafe") {
-                if let Meta::List(list) = meta {
-                    if let Ok(nested) = syn::parse2::<Meta>(list.tokens.clone()) {
-                        if nested.path().is_ident("no_mangle") {
-                            self.add("ffi", "no_mangle", meta.span(), 1);
-                        }
-                        if nested.path().is_ident("export_name") {
-                            self.add("ffi", "export_name", meta.span(), 1);
-                        }
-                    }
-                }
+            self.allow_lines.entry(key.clone()).or_default();
+            self.context.allows.push(key);
+        }
+    }
+
+    fn ffi_attribute(&mut self, meta: &Meta) {
+        let path = meta.path();
+        for name in ["no_mangle", "export_name", "link_name"] {
+            if path.is_ident(name) {
+                self.add("ffi", name, meta.span(), 1);
             }
-            if path.is_ident("repr") {
-                if let Meta::List(list) = meta {
-                    if list
-                        .tokens
-                        .clone()
-                        .into_iter()
-                        .any(|t| matches!(t, TokenTree::Ident(i) if i == "C"))
-                    {
-                        self.add("ffi", "repr_c", meta.span(), 1);
+        }
+        let Meta::List(list) = meta else { return };
+        if path.is_ident("unsafe") {
+            if let Ok(nested) = syn::parse2::<Meta>(list.tokens.clone()) {
+                for name in ["no_mangle", "export_name"] {
+                    if nested.path().is_ident(name) {
+                        self.add("ffi", name, meta.span(), 1);
                     }
                 }
             }
         }
-        let lines = metrics::lines(tokens);
-        for key in &self.context.allows {
-            self.allow_lines
-                .entry(key.clone())
-                .or_default()
-                .entry(self.context.file.clone())
-                .or_default()
-                .extend(&lines);
+        let mut tokens = list.tokens.clone().into_iter();
+        if path.is_ident("repr") && tokens.any(|t| matches!(t, TokenTree::Ident(i) if i == "C")) {
+            self.add("ffi", "repr_c", meta.span(), 1);
         }
     }
 
@@ -731,6 +727,31 @@ impl Walker {
                 Ok(manifest_dir.to_string_lossy().into())
             }
             _ => Err("unsupported include path expression".into()),
+        }
+    }
+
+    /// The source file of `mod name;`, or `None` after reporting an ambiguous one.
+    fn module_path(&mut self, item: &syn::ItemMod) -> Option<PathBuf> {
+        if let Some(path) = symbol_name(&item.attrs, "path") {
+            if self.context.inline_depth != 0 {
+                return Some(self.context.directory.join(path));
+            }
+            let file = &self.context.path;
+            let directory = file
+                .parent()
+                .unwrap_or_else(|| panic!("source file {} has no directory", file.display()));
+            return Some(directory.join(path));
+        }
+        let name = item.ident.to_string();
+        let direct = self.context.directory.join(format!("{name}.rs"));
+        let nested = self.context.directory.join(&name).join("mod.rs");
+        match (direct.exists(), nested.exists()) {
+            (true, true) => {
+                self.error(format!("ambiguous module {name}"));
+                None
+            }
+            (true, false) => Some(direct),
+            _ => Some(nested),
         }
     }
 

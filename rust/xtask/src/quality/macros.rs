@@ -231,32 +231,7 @@ fn match_pattern(pattern: &[Pattern], input: ParseStream<'_>) -> syn::Result<Cap
                 captures.extend(parser.parse2(group.stream())?);
             }
             Pattern::Repeat(nested, separator, op) => {
-                let mut rows = Vec::new();
-                loop {
-                    let fork = input.fork();
-                    if !rows.is_empty() {
-                        if *op == '?' {
-                            break;
-                        }
-                        if let Some(separator) = separator {
-                            if match_token(separator, &fork).is_err() {
-                                break;
-                            }
-                        }
-                    }
-                    let before = fork.cursor();
-                    let Ok(row) = match_pattern(nested, &fork) else {
-                        break;
-                    };
-                    if before == fork.cursor() {
-                        return Err(input.error("empty macro repetition"));
-                    }
-                    input.advance_to(&fork);
-                    rows.push(row);
-                }
-                if *op == '+' && rows.is_empty() {
-                    return Err(input.error("expected macro repetition"));
-                }
+                let rows = match_repeat(nested, separator.as_ref(), *op, input)?;
                 for name in capture_names(nested) {
                     captures.insert(
                         name.clone(),
@@ -267,6 +242,39 @@ fn match_pattern(pattern: &[Pattern], input: ParseStream<'_>) -> syn::Result<Cap
         }
     }
     Ok(captures)
+}
+
+fn match_repeat(
+    nested: &[Pattern],
+    separator: Option<&TokenTree>,
+    op: char,
+    input: ParseStream<'_>,
+) -> syn::Result<Vec<Captures>> {
+    let mut rows = Vec::new();
+    loop {
+        let fork = input.fork();
+        if !rows.is_empty() {
+            if op == '?' {
+                break;
+            }
+            if separator.is_some_and(|separator| match_token(separator, &fork).is_err()) {
+                break;
+            }
+        }
+        let before = fork.cursor();
+        let Ok(row) = match_pattern(nested, &fork) else {
+            break;
+        };
+        if before == fork.cursor() {
+            return Err(input.error("empty macro repetition"));
+        }
+        input.advance_to(&fork);
+        rows.push(row);
+    }
+    if op == '+' && rows.is_empty() {
+        return Err(input.error("expected macro repetition"));
+    }
+    Ok(rows)
 }
 
 fn samples(pattern: &[Pattern]) -> Captures {
@@ -322,59 +330,9 @@ fn transcribe(stream: TokenStream, captures: &Captures) -> Result<TokenStream, S
     let mut tokens = stream.into_iter();
     while let Some(t) = tokens.next() {
         match t {
-            TokenTree::Punct(p) if p.as_char() == '$' => match tokens.next() {
-                Some(TokenTree::Ident(name)) if name == "crate" => output.extend(quote!(crate)),
-                Some(TokenTree::Ident(name)) => match captures.get(&name.to_string()) {
-                    Some(Capture::One(value)) => output.extend(value.clone()),
-                    _ => return Err(format!("unbound macro capture {name}")),
-                },
-                Some(TokenTree::Group(group)) => {
-                    let next = tokens.next().ok_or("missing macro repetition operator")?;
-                    let separator = if ['*', '+', '?'].iter().any(|c| punct(&next, *c)) {
-                        None
-                    } else {
-                        let op = tokens.next().ok_or("missing macro repetition operator")?;
-                        if !['*', '+', '?'].iter().any(|c| punct(&op, *c)) {
-                            return Err("unsupported transcriber repetition".into());
-                        }
-                        Some(next)
-                    };
-                    let lengths: BTreeSet<_> = referenced(group.stream())
-                        .iter()
-                        .filter_map(|name| match captures.get(name) {
-                            Some(Capture::Many(rows)) => Some(rows.len()),
-                            _ => None,
-                        })
-                        .collect();
-                    let mut lengths = lengths.into_iter();
-                    let (Some(length), None) = (lengths.next(), lengths.next()) else {
-                        return Err("macro repetition has inconsistent capture lengths".into());
-                    };
-                    for i in 0..length {
-                        if i != 0 {
-                            output.extend(separator.clone());
-                        }
-                        let row = captures
-                            .iter()
-                            .map(|(k, v)| {
-                                (
-                                    k.clone(),
-                                    match v {
-                                        Capture::Many(rows)
-                                            if referenced(group.stream()).contains(k) =>
-                                        {
-                                            rows[i].clone()
-                                        }
-                                        _ => v.clone(),
-                                    },
-                                )
-                            })
-                            .collect();
-                        output.extend(transcribe(group.stream(), &row)?);
-                    }
-                }
-                _ => return Err("unsupported macro transcriber".into()),
-            },
+            TokenTree::Punct(p) if p.as_char() == '$' => {
+                output.extend(substitute(&mut tokens, captures)?);
+            }
             TokenTree::Group(g) => {
                 let mut group = Group::new(g.delimiter(), transcribe(g.stream(), captures)?);
                 group.set_span(g.span());
@@ -382,6 +340,74 @@ fn transcribe(stream: TokenStream, captures: &Captures) -> Result<TokenStream, S
             }
             other => output.extend([other]),
         }
+    }
+    Ok(output)
+}
+
+/// Expands what follows a `$`: a capture, `$crate` or a repetition.
+fn substitute(
+    tokens: &mut impl Iterator<Item = TokenTree>,
+    captures: &Captures,
+) -> Result<TokenStream, String> {
+    match tokens.next() {
+        Some(TokenTree::Ident(name)) if name == "crate" => Ok(quote!(crate)),
+        Some(TokenTree::Ident(name)) => match captures.get(&name.to_string()) {
+            Some(Capture::One(value)) => Ok(value.clone()),
+            _ => Err(format!("unbound macro capture {name}")),
+        },
+        Some(TokenTree::Group(group)) => {
+            let separator = repetition_separator(tokens)?;
+            repeat(&group.stream(), separator, captures)
+        }
+        _ => Err("unsupported macro transcriber".into()),
+    }
+}
+
+fn repetition_separator(
+    tokens: &mut impl Iterator<Item = TokenTree>,
+) -> Result<Option<TokenTree>, String> {
+    let is_operator = |token: &TokenTree| ['*', '+', '?'].iter().any(|c| punct(token, *c));
+    let next = tokens.next().ok_or("missing macro repetition operator")?;
+    if is_operator(&next) {
+        return Ok(None);
+    }
+    let op = tokens.next().ok_or("missing macro repetition operator")?;
+    if !is_operator(&op) {
+        return Err("unsupported transcriber repetition".into());
+    }
+    Ok(Some(next))
+}
+
+fn repeat(
+    body: &TokenStream,
+    separator: Option<TokenTree>,
+    captures: &Captures,
+) -> Result<TokenStream, String> {
+    let names = referenced(body.clone());
+    let lengths: BTreeSet<_> = names
+        .iter()
+        .filter_map(|name| match captures.get(name) {
+            Some(Capture::Many(rows)) => Some(rows.len()),
+            _ => None,
+        })
+        .collect();
+    let mut lengths = lengths.into_iter();
+    let (Some(length), None) = (lengths.next(), lengths.next()) else {
+        return Err("macro repetition has inconsistent capture lengths".into());
+    };
+    let mut output = TokenStream::new();
+    for i in 0..length {
+        if i != 0 {
+            output.extend(separator.clone());
+        }
+        let row: Captures = captures
+            .iter()
+            .map(|(name, capture)| match capture {
+                Capture::Many(rows) if names.contains(name) => (name.clone(), rows[i].clone()),
+                _ => (name.clone(), capture.clone()),
+            })
+            .collect();
+        output.extend(transcribe(body.clone(), &row)?);
     }
     Ok(output)
 }

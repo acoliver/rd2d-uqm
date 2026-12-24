@@ -165,49 +165,8 @@ impl<'a> Visit<'a> for Walker {
             }
             self.context.directory = directory;
         } else {
-            let explicit = item.attrs.iter().find_map(|a| {
-                if a.path().is_ident("path") {
-                    match &a.meta {
-                        Meta::NameValue(v) => match &v.value {
-                            syn::Expr::Lit(l) => match &l.lit {
-                                syn::Lit::Str(s) => Some(s.value()),
-                                _ => None,
-                            },
-                            _ => None,
-                        },
-                        _ => None,
-                    }
-                } else {
-                    None
-                }
-            });
-            let path = if let Some(path) = explicit {
-                if self.context.inline_depth == 0 {
-                    let file = &self.context.path;
-                    file.parent()
-                        .unwrap_or_else(|| {
-                            panic!("source file {} has no directory", file.display())
-                        })
-                        .join(path)
-                } else {
-                    self.context.directory.join(path)
-                }
-            } else {
-                let direct = self.context.directory.join(format!("{}.rs", item.ident));
-                let nested = self
-                    .context
-                    .directory
-                    .join(item.ident.to_string())
-                    .join("mod.rs");
-                if direct.exists() && nested.exists() {
-                    self.error(format!("ambiguous module {}", item.ident));
-                    return;
-                }
-                if direct.exists() {
-                    direct
-                } else {
-                    nested
-                }
+            let Some(path) = self.module_path(item) else {
+                return;
             };
             if let Err(e) = self.load(&path, None) {
                 self.error(e);
