@@ -663,7 +663,7 @@
 
     #[test]
     fn ship_spin_script_uses_the_special_menu_control() {
-        let native = include_bytes!("../../tests/fixtures/native/ship-spin-3do-v1.json");
+        let native = include_bytes!("../../../../tests/fixtures/native/ship-spin-3do-v1.json");
         validate_script(parse_script(native, p()).unwrap(), p()).unwrap();
         let key = MenuKey::from_name("special").unwrap();
         assert_eq!(
@@ -677,7 +677,7 @@
     #[test]
     fn ship_spin_fixture_selects_arilou_melee_index_and_video_resource() {
         use uqm_modes::supermelee::types::MeleeShip;
-        let bytes = include_bytes!("../../tests/fixtures/native/ship-spin-3do-v1.json");
+        let bytes = include_bytes!("../../../../tests/fixtures/native/ship-spin-3do-v1.json");
         let script = validate_script(parse_script(bytes, p()).unwrap(), p()).unwrap();
         let picker = script.steps().iter().position(|action| {
             matches!(action, Action::Capture(CaptureStep { label, .. }) if label == "arilou-picker-before-video")
@@ -700,7 +700,7 @@
         let index = MeleeShip::Arilou as u8;
         let resource =
             format!("slides.spins.{index:02} = 3DOVID:addons/3dovideo/ships/ship{index:02}.duk:");
-        let map = include_str!("../../../sc2/content/addons/3dovideo/3dovideo.rmp");
+        let map = include_str!("../../../../../sc2/content/addons/3dovideo/3dovideo.rmp");
         assert!(map.lines().any(|line| line.starts_with(&resource)));
     }
 
@@ -713,7 +713,7 @@
         assert_eq!(key.index(), 3);
         assert_eq!(crate::automation::input::menu_key_to_index(key), 3);
         assert_eq!(MenuKey::from_index(3), Some(key));
-        let native = include_bytes!("../../tests/fixtures/native/debug-key-owned-v1.json");
+        let native = include_bytes!("../../../../tests/fixtures/native/debug-key-owned-v1.json");
         validate_script(parse_script(native, p()).unwrap(), p()).unwrap();
     }
 

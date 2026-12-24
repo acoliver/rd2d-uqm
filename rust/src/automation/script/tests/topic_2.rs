@@ -327,7 +327,7 @@
 
     #[test]
     fn linked_playable_script_uses_exact_menu_navigation_and_sustained_battle_input() {
-        let bytes = include_bytes!("../../scripts/linked-playable-v1.json");
+        let bytes = include_bytes!("../../../../scripts/linked-playable-v1.json");
         let document = parse_script(bytes, "rust/scripts/linked-playable-v1.json").unwrap();
         let script = validate_script(document, "rust/scripts/linked-playable-v1.json").unwrap();
 
@@ -416,7 +416,7 @@
     }
 
     fn load_save_script() -> ValidatedScript {
-        let bytes = include_bytes!("../../scripts/load-save-v1.json");
+        let bytes = include_bytes!("../../../../scripts/load-save-v1.json");
         let document = parse_script(bytes, "rust/scripts/load-save-v1.json").unwrap();
         validate_script(document, "rust/scripts/load-save-v1.json").unwrap()
     }
@@ -497,7 +497,7 @@
 
     #[test]
     fn load_save_navigates_the_flagship_menu_the_way_the_game_does() {
-        let bytes = include_bytes!("../../scripts/load-save-v1.json");
+        let bytes = include_bytes!("../../../../scripts/load-save-v1.json");
         let document = parse_script(bytes, "rust/scripts/load-save-v1.json").unwrap();
         let script = validate_script(document, "rust/scripts/load-save-v1.json").unwrap();
         let steps = script.steps();
@@ -571,7 +571,7 @@
 
     #[test]
     fn battle_proves_a_ship_was_destroyed_after_the_battle_started() {
-        let bytes = include_bytes!("../../scripts/battle-v1.json");
+        let bytes = include_bytes!("../../../../scripts/battle-v1.json");
         let document = parse_script(bytes, "rust/scripts/battle-v1.json").unwrap();
         let script = validate_script(document, "rust/scripts/battle-v1.json").unwrap();
 

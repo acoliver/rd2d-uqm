@@ -1,3 +1,4 @@
+use super::document::serialize_optional_scene;
 use super::*;
 use crate::automation::error::AutomationError;
 use crate::automation::scenario::AutomationScene;

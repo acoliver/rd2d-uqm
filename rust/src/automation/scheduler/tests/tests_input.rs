@@ -161,23 +161,6 @@ fn hyperspace_departure_counts_down_and_fails_when_exhausted() {
     );
 }
 
-fn cfg(actions: &[Action]) -> SchedulerConfig<'_> {
-    SchedulerConfig {
-        actions,
-        transitions: &[],
-    }
-}
-
-fn cfg_with_trans<'a>(
-    actions: &'a [Action],
-    transitions: &'a [MainMenuTransition],
-) -> SchedulerConfig<'a> {
-    SchedulerConfig {
-        actions,
-        transitions,
-    }
-}
-
 // --- Zero-wait chaining ---
 
 #[test]

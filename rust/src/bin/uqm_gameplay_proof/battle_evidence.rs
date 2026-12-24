@@ -1,8 +1,8 @@
 use super::*;
 
-#[serde(deny_unknown_fields)]
 #[derive(Debug, PartialEq, Eq, Serialize)]
-struct BattleEvidenceDigest {
+#[serde(deny_unknown_fields)]
+pub(super) struct BattleEvidenceDigest {
     semantic_trace_sha256: String,
     capture_paths: BTreeSet<String>,
 }

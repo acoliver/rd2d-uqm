@@ -27,15 +27,6 @@ use presentation::{reduce_committed_present, reduce_menu_transition};
 use crate::automation::script::{Action, MainMenuTransition, MenuKey, PlayerKey, PlayerSlot};
 
 // ===========================================================================
-//  Capture generation model (execution-contract §2.4)
-// ===========================================================================
-
-/// A nonzero capture generation. `0` means "no capture requested".
-///
-/// @plan PLAN-20260723-RUNTIME-AUTOMATION.P02
-/// @requirement REQ-SCHED-001
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
-// ===========================================================================
 //  Scheduler state
 // ===========================================================================
 
@@ -456,7 +447,6 @@ fn advance_to_next(
 // ===========================================================================
 
 #[cfg(test)]
-#[cfg(test)]
 mod tests {
     use super::*;
     use crate::automation::script::{
@@ -478,6 +468,23 @@ mod tests {
             path,
         )
         .unwrap()
+    }
+
+    fn cfg(actions: &[Action]) -> SchedulerConfig<'_> {
+        SchedulerConfig {
+            actions,
+            transitions: &[],
+        }
+    }
+
+    fn cfg_with_trans<'a>(
+        actions: &'a [Action],
+        transitions: &'a [MainMenuTransition],
+    ) -> SchedulerConfig<'a> {
+        SchedulerConfig {
+            actions,
+            transitions,
+        }
     }
 
     mod tests_capture;

@@ -282,42 +282,30 @@ mod tests;
 #[path = "uqm_gameplay_proof/trace.rs"]
 mod trace;
 
-use battle_evidence::run_deterministic_negative_fixtures;
-use battle_evidence::{
-    battle_evidence_digest, compare_battle_proofs, run_deterministic_negative_fixtures,
-};
+use battle_evidence::{compare_battle_proofs, run_deterministic_negative_fixtures};
 use config_evidence::{
-    classify_session_error, config_root_removed, finalize_config_evidence, finalize_config_with,
-    inspect_child_evidence, record_config_diagnostic, retain_final_config, unavailable_receipt,
-    write_config_snapshot_file,
+    classify_session_error, config_root_removed, finalize_config_evidence, inspect_child_evidence,
+    record_config_diagnostic, unavailable_receipt, ConfigFinalizationFailure,
 };
+#[cfg(test)]
+use config_evidence::{finalize_config_with, write_config_snapshot_file};
+#[cfg(test)]
+use manifest::{content_argument_is_valid, validate_command, validate_manifest_identity};
 use manifest::{
-    content_argument_is_valid, input_identity, read_validated_script, validate_command,
-    validate_failure_contract, validate_final_config_files, validate_inventory,
-    validate_loaded_manifest, validate_manifest, validate_manifest_identity, validate_provenance,
-    validate_result, validate_scenario_binding, validate_teardown, verify_content_unchanged,
+    input_identity, read_validated_script, validate_loaded_manifest, validate_manifest,
+    verify_content_unchanged,
 };
-use provenance::{
-    git_command, git_output, host_target, parse_production, required_string, supported_target,
-    validate_production, verify_source_binding,
-};
-use replay::{
-    record_interrupted_preparation, replay_bundle, replay_outcome, verify_replay_content,
-    verify_replay_copy, with_verified_replay,
-};
-use report::{
-    build_gallery, list_scenarios, report_bundle, report_terminal, run_dir, scenario_name,
-    select_scenarios,
-};
-use run::{
-    complete_run, complete_run_with, execute_prepared, prepare_evidence, run_proof, supervise_child,
-};
+use provenance::{parse_production, supported_target, validate_production, verify_source_binding};
+use replay::{record_interrupted_preparation, replay_bundle};
+#[cfg(test)]
+use replay::{replay_outcome, verify_replay_content, verify_replay_copy, with_verified_replay};
+use report::{build_gallery, list_scenarios, report_bundle, select_scenarios};
+#[cfg(test)]
+use run::{complete_run, complete_run_with};
+use run::{execute_prepared, prepare_evidence, run_proof};
 use snapshot::{
     allows_empty, artifact_path, collect_artifacts, collect_capture_paths, collect_relative_files,
-    is_hex, is_lcar_name, mandatory_roles, read_tree_snapshot, revalidate_snapshot_digest,
-    role_for_path, snapshot_tree, tree_digest, validate_tree_snapshot,
+    is_hex, mandatory_roles, read_tree_snapshot, revalidate_snapshot_digest, role_for_path,
+    snapshot_tree, tree_digest, validate_tree_snapshot,
 };
-use trace::{
-    capture_base, parse_trace, validate_captures_differ, validate_presentation,
-    validate_semantic_assertion, validate_trace_and_captures, validate_trace_failure,
-};
+use trace::{parse_trace, validate_trace_and_captures, validate_trace_failure};

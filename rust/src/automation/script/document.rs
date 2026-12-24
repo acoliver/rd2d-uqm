@@ -1,12 +1,13 @@
 //! The script document as written on disk, and its validated form.
 
 use super::*;
+use crate::automation::campaign_state::StatePredicate;
 use crate::automation::error::AutomationError;
 use crate::automation::scenario::AutomationScene;
 use crate::mainloop::restart_menu::types::RestartMenuItem;
 use serde::{Deserialize, Serialize};
 
-fn serialize_optional_scene<S: serde::Serializer>(
+pub(super) fn serialize_optional_scene<S: serde::Serializer>(
     scene: &Option<AutomationScene>,
     serializer: S,
 ) -> Result<S::Ok, S::Error> {
@@ -132,7 +133,7 @@ pub enum Action {
     AssertShipElement(ShipElementAssertion),
     WaitForBattleFrames(WaitForBattleFramesStep),
     WaitForBattleShipLoss(WaitForBattleShipLossStep),
-    WaitForPkunkRebirth(super::pkunk_rebirth::WaitStep),
+    WaitForPkunkRebirth(crate::automation::pkunk_rebirth::WaitStep),
     AssertPlanetSideCollisions(PlanetSideCollisionAssertion),
     SelectCommunicationResponse(SelectCommunicationResponseStep),
     SelectResponse(SelectResponseStep),

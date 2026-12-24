@@ -33,9 +33,9 @@ pub(super) fn record_config_diagnostic(
 }
 
 #[derive(Debug, Serialize)]
-struct ConfigFinalizationFailure {
-    contract: FailedContract,
-    detail: String,
+pub(super) struct ConfigFinalizationFailure {
+    pub(super) contract: FailedContract,
+    pub(super) detail: String,
 }
 
 pub(super) fn finalize_config_evidence(

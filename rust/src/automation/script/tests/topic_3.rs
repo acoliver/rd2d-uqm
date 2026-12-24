@@ -717,8 +717,8 @@
     #[test]
     fn native_sis_plans_wait_for_flight_readiness_before_menu_input() {
         for source in [
-            include_bytes!("../../native-scripts/sis-weapon-menu-cancel-v1.json").as_slice(),
-            include_bytes!("../../native-scripts/sis-cancel-starmap-cancel-v1.json").as_slice(),
+            include_bytes!("../../../../native-scripts/sis-weapon-menu-cancel-v1.json").as_slice(),
+            include_bytes!("../../../../native-scripts/sis-cancel-starmap-cancel-v1.json").as_slice(),
         ] {
             let script = validate_script(parse_script(source, p()).unwrap(), p()).unwrap();
             let stationary = script
@@ -760,7 +760,7 @@
 
     #[test]
     fn native_pkunk_plan_never_runs_a_lifecycle_fixture() {
-        let source = include_bytes!("../../native-scripts/native-pkunk-rebirth-v1.json");
+        let source = include_bytes!("../../../../native-scripts/native-pkunk-rebirth-v1.json");
         let script = validate_script(parse_script(source, p()).unwrap(), p()).unwrap();
         assert_eq!(script.seed(), 2);
         assert!(!script.steps().iter().any(|action| matches!(
