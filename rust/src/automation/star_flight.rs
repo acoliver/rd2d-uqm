@@ -203,55 +203,16 @@ impl StarFlight {
         self.ticks += 1;
         if ticks == 0 {
             self.initial_fuel = obs.fuel;
-            let wrong_space = if step.target == StarTarget::QUASISPACE_ENTRANCE {
-                obs.space_side > 1
-            } else if step.target.is_portal() {
-                obs.space_side <= 1
-            } else {
-                false
-            };
-            if obs.activity & 0xff != 3 || obs.instant_move || wrong_space {
+            if obs.activity & 0xff != 3 || obs.instant_move || in_wrong_space(step.target, &obs) {
                 return Progress::Failed(format!(
                     "fly_to_star_requires_hyperspace_without_instant_move:{obs:?}"
                 ));
             }
         }
-        if self.phase == Phase::Fly && step.target.is_portal() {
-            let reached = if step.target.is_arilou_home() {
-                obs.space_side == 3
-                    && obs.current_star == Some(step.target.index())
-                    && obs.conversation_active
-            } else if step.target.is_exit() {
-                obs.space_side == 0
-            } else {
-                obs.space_side == 3
-            };
-            if reached {
-                return self.arrived(&obs, "portal", |fuel_before, fuel_after| format!(
-                    "portal_arrived:target={}:x={}:y={}:space_side={}:star={}:conversation={}:fuel_before={}:fuel_after={}",
-                    step.target.index(), step.target.coordinates().0, step.target.coordinates().1,
-                    obs.space_side, obs.current_star.map_or(-1, i32::from), u8::from(obs.conversation_active),
-                    fuel_before, fuel_after
-                ));
+        if self.phase == Phase::Fly {
+            if let Some(arrival) = self.arrival(step, &obs) {
+                return arrival;
             }
-        }
-        if self.phase == Phase::Fly && obs.activity & 0xff == 4 && obs.solar_active {
-            if obs.current_star != Some(step.target.index()) {
-                return Progress::Failed(format!(
-                    "fly_to_star_wrong_star:target={}:observed={obs:?}",
-                    step.target.index()
-                ));
-            }
-            return self.arrived(&obs, "star", |fuel_before, fuel_after| {
-                format!(
-                "star_arrived:target={}:star={}:x={}:y={}:activity={}:fuel_before={fuel_before}:fuel_after={fuel_after}",
-                step.target.index(),
-                step.target.index(),
-                step.target.coordinates().0,
-                step.target.coordinates().1,
-                obs.activity,
-            )
-            });
         }
         if ticks >= step.max_ticks.saturating_sub(1) {
             return Progress::Failed(format!(
@@ -276,63 +237,124 @@ impl StarFlight {
         }
         let pulse = ticks % 4 < 2;
         match self.phase {
-            Phase::Open => {
-                if obs.cursor.is_some() {
-                    self.phase = Phase::Steer;
-                    return Progress::Input(None);
-                }
-                Progress::Input(if ticks.is_multiple_of(40) {
-                    Some(MenuKey::Cancel)
-                } else if ticks % 40 == 12 {
-                    Some(MenuKey::Select)
-                } else {
-                    None
-                })
-            }
-            Phase::Steer => {
-                if obs.cursor == Some(step.target.coordinates()) {
-                    self.phase = Phase::Select;
-                    return Progress::Input(None);
-                }
-                let (dx, dy) = obs.cursor_delta;
-                let key = if dx < 0 {
-                    Some(MenuKey::Left)
-                } else if dx > 0 {
-                    Some(MenuKey::Right)
-                } else if dy < 0 {
-                    Some(MenuKey::Up)
-                } else if dy > 0 {
-                    Some(MenuKey::Down)
-                } else {
-                    return Progress::Failed(format!("fly_to_star_cursor_not_target:{obs:?}"));
-                };
-                Progress::Input(if pulse { key } else { None })
-            }
-            Phase::Select => {
-                if obs.autopilot == Some(step.target.coordinates()) {
-                    self.phase = Phase::Close;
-                    Progress::Selected(format!(
-                        "star_autopilot_selected:target={}:cursor={},{}:autopilot={},{}",
-                        step.target.index(),
-                        step.target.coordinates().0,
-                        step.target.coordinates().1,
-                        step.target.coordinates().0,
-                        step.target.coordinates().1
-                    ))
-                } else {
-                    Progress::Input(pulse.then_some(MenuKey::Select))
-                }
-            }
-            Phase::Close => {
-                if obs.cursor.is_none() {
-                    self.phase = Phase::Fly;
-                    Progress::Input(None)
-                } else {
-                    Progress::Input(pulse.then_some(MenuKey::Cancel))
-                }
-            }
+            Phase::Open => self.open_map(&obs, ticks),
+            Phase::Steer => self.steer_cursor(step, &obs, pulse),
+            Phase::Select => self.select_star(step, &obs, pulse),
+            Phase::Close => self.close_map(&obs, pulse),
             Phase::Fly => Progress::Input(None),
         }
+    }
+
+    /// How the flight ended, if it reached a portal or a star.
+    fn arrival(&self, step: &FlyToStarStep, obs: &Observation) -> Option<Progress> {
+        if step.target.is_portal() {
+            let reached = if step.target.is_arilou_home() {
+                obs.space_side == 3
+                    && obs.current_star == Some(step.target.index())
+                    && obs.conversation_active
+            } else if step.target.is_exit() {
+                obs.space_side == 0
+            } else {
+                obs.space_side == 3
+            };
+            if reached {
+                return Some(self.arrived(obs, "portal", |fuel_before, fuel_after| format!(
+                    "portal_arrived:target={}:x={}:y={}:space_side={}:star={}:conversation={}:fuel_before={}:fuel_after={}",
+                    step.target.index(), step.target.coordinates().0, step.target.coordinates().1,
+                    obs.space_side, obs.current_star.map_or(-1, i32::from), u8::from(obs.conversation_active),
+                    fuel_before, fuel_after
+                )));
+            }
+        }
+        if obs.activity & 0xff == 4 && obs.solar_active {
+            if obs.current_star != Some(step.target.index()) {
+                return Some(Progress::Failed(format!(
+                    "fly_to_star_wrong_star:target={}:observed={obs:?}",
+                    step.target.index()
+                )));
+            }
+            return Some(self.arrived(obs, "star", |fuel_before, fuel_after| {
+                format!(
+                "star_arrived:target={}:star={}:x={}:y={}:activity={}:fuel_before={fuel_before}:fuel_after={fuel_after}",
+                step.target.index(),
+                step.target.index(),
+                step.target.coordinates().0,
+                step.target.coordinates().1,
+                obs.activity,
+            )
+            }));
+        }
+        None
+    }
+
+    fn open_map(&mut self, obs: &Observation, ticks: u64) -> Progress {
+        if obs.cursor.is_some() {
+            self.phase = Phase::Steer;
+            return Progress::Input(None);
+        }
+        Progress::Input(if ticks.is_multiple_of(40) {
+            Some(MenuKey::Cancel)
+        } else if ticks % 40 == 12 {
+            Some(MenuKey::Select)
+        } else {
+            None
+        })
+    }
+
+    fn steer_cursor(&mut self, step: &FlyToStarStep, obs: &Observation, pulse: bool) -> Progress {
+        if obs.cursor == Some(step.target.coordinates()) {
+            self.phase = Phase::Select;
+            return Progress::Input(None);
+        }
+        let (dx, dy) = obs.cursor_delta;
+        let key = if dx < 0 {
+            Some(MenuKey::Left)
+        } else if dx > 0 {
+            Some(MenuKey::Right)
+        } else if dy < 0 {
+            Some(MenuKey::Up)
+        } else if dy > 0 {
+            Some(MenuKey::Down)
+        } else {
+            return Progress::Failed(format!("fly_to_star_cursor_not_target:{obs:?}"));
+        };
+        Progress::Input(if pulse { key } else { None })
+    }
+
+    fn select_star(&mut self, step: &FlyToStarStep, obs: &Observation, pulse: bool) -> Progress {
+        if obs.autopilot == Some(step.target.coordinates()) {
+            self.phase = Phase::Close;
+            Progress::Selected(format!(
+                "star_autopilot_selected:target={}:cursor={},{}:autopilot={},{}",
+                step.target.index(),
+                step.target.coordinates().0,
+                step.target.coordinates().1,
+                step.target.coordinates().0,
+                step.target.coordinates().1
+            ))
+        } else {
+            Progress::Input(pulse.then_some(MenuKey::Select))
+        }
+    }
+
+    fn close_map(&mut self, obs: &Observation, pulse: bool) -> Progress {
+        if obs.cursor.is_none() {
+            self.phase = Phase::Fly;
+            Progress::Input(None)
+        } else {
+            Progress::Input(pulse.then_some(MenuKey::Cancel))
+        }
+    }
+}
+
+/// Whether the ship is on the wrong side of the portals to fly to `target`.
+fn in_wrong_space(target: StarTarget, obs: &Observation) -> bool {
+    if target == StarTarget::QUASISPACE_ENTRANCE {
+        obs.space_side > 1
+    } else if target.is_portal() {
+        obs.space_side <= 1
+    } else {
+        false
     }
 }
 
