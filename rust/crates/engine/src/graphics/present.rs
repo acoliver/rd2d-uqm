@@ -676,13 +676,13 @@ mod tests {
                 }),
             );
             renderer.with(|g| {
-                let image = g.images.insert(Image::true_color(1, 1, false));
+                let image = g.images.insert(Image::true_color(1, 1, true));
                 let (x, y, mode) = (3, 4, DrawMode::REPLACE);
                 let (scale, scale_mode) = (0, 0);
                 g.images
                     .get_mut(&image)
                     .canvas_mut()
-                    .set_pixel(0, 0, 0x1f43_6300);
+                    .set_pixel(0, 0, 0x1f43_63ff);
                 g.enqueue(if filled {
                     DrawCommand::FilledImage {
                         image,
