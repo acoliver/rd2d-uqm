@@ -2,8 +2,10 @@
 
 use super::flags::*;
 use super::{Cx, Subject};
+use crate::graphics::geometry::Point;
+use crate::graphics::intersection::IntersectControl;
 use crate::math::battle_types::ONE_SHIFT;
-use crate::math::velocity::VELOCITY_SHIFT;
+use crate::math::velocity::{VelocityDesc, VELOCITY_SHIFT};
 
 fn c_size(v: i32) -> i16 {
     v as i16
@@ -11,6 +13,47 @@ fn c_size(v: i32) -> i16 {
 
 fn velocity_to_world(v: i64) -> i16 {
     (v >> VELOCITY_SHIFT) as i16
+}
+
+/// The part of a sweep during which two spans overlap on one axis, measured in
+/// distance travelled toward each other.
+struct AxisWindow {
+    begin: i32,
+    end: i32,
+    speed: i32,
+}
+
+impl AxisWindow {
+    /// `None` when the spans never meet at this speed.
+    fn new(positions: [i16; 2], extents: [i16; 2], travel: [i16; 2]) -> Option<Self> {
+        let distance = i32::from(c_size(i32::from(positions[1]) - i32::from(positions[0])));
+        let mut begin = i32::from(c_size(distance - i32::from(extents[0]) + 1));
+        let mut end = i32::from(c_size(distance + i32::from(extents[1]) - 1));
+        let mut speed = i32::from(c_size(i32::from(travel[0]) - i32::from(travel[1])));
+        if !axis_possible(begin, end, speed) {
+            return None;
+        }
+        if end < 0 {
+            (begin, end) = (i32::from(c_size(-end)), i32::from(c_size(-begin)));
+        } else if begin <= 0 {
+            if speed < 0 {
+                end = i32::from(c_size(-begin));
+            }
+            begin = 0;
+        }
+        if speed < 0 {
+            speed = i32::from(c_size(-speed));
+        }
+        Some(Self {
+            begin,
+            end: end.min(speed),
+            speed,
+        })
+    }
+
+    fn widened(&self) -> (i64, i64, i64) {
+        (self.begin.into(), self.end.into(), self.speed.into())
+    }
 }
 
 /// Return the first turn at which the two swept rectangles can overlap.
@@ -25,99 +68,42 @@ pub fn intercept_window(
     max_turns: u16,
     extents: [(i16, i16); 2],
 ) -> Option<(i16, i16)> {
-    let (mut dx0, mut dy0) = v0;
-    let (mut dx1, mut dy1) = v1;
-    dx0 = velocity_to_world(i64::from(dx0) * i64::from(max_turns));
-    dy0 = velocity_to_world(i64::from(dy0) * i64::from(max_turns));
-    dx1 = velocity_to_world(i64::from(dx1) * i64::from(max_turns));
-    dy1 = velocity_to_world(i64::from(dy1) * i64::from(max_turns));
-
-    let x0 = i32::from(p0.0);
-    let y0 = i32::from(p0.1);
-    let x1 = i32::from(p1.0);
-    let y1 = i32::from(p1.1);
-    let mut t0y = i32::from(extents[0].1);
-    let mut t1y = i32::from(extents[1].1);
-    let diff_y = i32::from(c_size(y1 - y0));
-    t0y = i32::from(c_size(diff_y - t0y + 1));
-    t1y = i32::from(c_size(diff_y + t1y - 1));
-    let mut rel_y = i32::from(c_size(i32::from(dy0) - i32::from(dy1)));
-
-    if !axis_possible(t0y, t1y, rel_y) {
-        return None;
-    }
-    let mut t0x = i32::from(extents[0].0);
-    let mut t1x = i32::from(extents[1].0);
-    let diff_x = i32::from(c_size(x1 - x0));
-    t0x = i32::from(c_size(diff_x - t0x + 1));
-    t1x = i32::from(c_size(diff_x + t1x - 1));
-    let mut rel_x = i32::from(c_size(i32::from(dx0) - i32::from(dx1)));
-    if !axis_possible(t0x, t1x, rel_x) {
-        return None;
-    }
-    if rel_x == 0 && rel_y == 0 {
-        return Some((0, 0));
-    }
-
-    if t1y < 0 {
-        (t0y, t1y) = (i32::from(c_size(-t1y)), i32::from(c_size(-t0y)));
-    } else if t0y <= 0 {
-        if rel_y < 0 {
-            t1y = i32::from(c_size(-t0y));
+    let travel = |speed: i16| velocity_to_world(i64::from(speed) * i64::from(max_turns));
+    let y = AxisWindow::new(
+        [p0.1, p1.1],
+        [extents[0].1, extents[1].1],
+        [travel(v0.1), travel(v1.1)],
+    )?;
+    let x = AxisWindow::new(
+        [p0.0, p1.0],
+        [extents[0].0, extents[1].0],
+        [travel(v0.0), travel(v1.0)],
+    )?;
+    let (begin, end, fract) = match (x.speed, y.speed) {
+        (0, 0) => return Some((0, 0)),
+        (0, _) => y.widened(),
+        (_, 0) => x.widened(),
+        _ => {
+            let (x_begin, x_end, x_speed) = x.widened();
+            let (y_begin, y_end, y_speed) = y.widened();
+            (
+                (x_begin * y_speed).max(y_begin * x_speed),
+                (x_end * y_speed).min(y_end * x_speed),
+                x_speed * y_speed,
+            )
         }
-        t0y = 0;
-    }
-    if rel_y < 0 {
-        rel_y = i32::from(c_size(-rel_y));
-    }
-    if rel_y < t1y {
-        t1y = rel_y;
-    }
-    if t1x < 0 {
-        (t0x, t1x) = (i32::from(c_size(-t1x)), i32::from(c_size(-t0x)));
-    } else if t0x <= 0 {
-        if rel_x < 0 {
-            t1x = i32::from(c_size(-t0x));
-        }
-        t0x = 0;
-    }
-    if rel_x < 0 {
-        rel_x = i32::from(c_size(-rel_x));
-    }
-    if rel_x < t1x {
-        t1x = rel_x;
-    }
-
-    let (begin, end, fract): (i64, i64, i64) = if rel_x == 0 {
-        (i64::from(t0y), i64::from(t1y), i64::from(rel_y))
-    } else if rel_y == 0 {
-        (i64::from(t0x), i64::from(t1x), i64::from(rel_x))
-    } else {
-        let tx0 = i64::from(t0x) * i64::from(rel_y);
-        let ty0 = i64::from(t0y) * i64::from(rel_x);
-        let tx1 = i64::from(t1x) * i64::from(rel_y);
-        let ty1 = i64::from(t1y) * i64::from(rel_x);
-        (
-            tx0.max(ty0),
-            tx1.min(ty1),
-            i64::from(rel_x) * i64::from(rel_y),
-        )
     };
     let first = if begin * i64::from(max_turns) < fract {
         0
     } else {
-        ((begin * i64::from(max_turns)) / fract) as i32
-    } as i16;
+        ((begin * i64::from(max_turns)) / fract) as i16
+    };
     let last = if end >= fract {
-        i32::from(max_turns) - 1
+        (i32::from(max_turns) - 1) as i16
     } else {
-        ((end * i64::from(max_turns)) / fract) as i32
-    } as i16;
-    if first <= last {
-        Some((first, last))
-    } else {
-        None
-    }
+        ((end * i64::from(max_turns)) / fract) as i16
+    };
+    (first <= last).then_some((first, last))
 }
 
 fn axis_possible(t0: i32, t1: i32, velocity: i32) -> bool {
@@ -129,119 +115,118 @@ fn current_velocity(v: &crate::math::velocity::VelocityDesc) -> (i16, i16) {
     (x as i16, y as i16)
 }
 
-pub fn plot_intercept(
-    cx: &mut Cx<'_>,
-    a: &Subject,
-    b: &Subject,
-    mut turns: u16,
-    margin: u16,
-) -> u16 {
-    if (a.flags | b.flags) & FINITE_LIFE as u16 != 0 {
-        if a.flags & FINITE_LIFE as u16 == 0 {
-            turns = turns.min(b.life);
-        } else if b.flags & FINITE_LIFE as u16 == 0 {
-            turns = turns.min(a.life);
-        } else {
-            turns = turns.min(a.life).min(b.life);
+/// The turns to look ahead, cut short by whichever subject expires first.
+fn turns_alive(a: &Subject, b: &Subject, turns: u16) -> u16 {
+    [a, b]
+        .into_iter()
+        .filter(|subject| subject.flags & FINITE_LIFE as u16 != 0)
+        .fold(turns, |turns, subject| turns.min(subject.life))
+}
+
+/// The world position and size of a subject's collision frame.
+fn frame_bounds(cx: &Cx<'_>, subject: &Subject) -> ((i16, i16), (i16, i16)) {
+    let rect = cx.frame_rect(cx.subject_intersect_frame(subject));
+    let world = |pixels: i32| pixels.wrapping_shl(ONE_SHIFT) as i16;
+    let at = subject.current.location;
+    (
+        (
+            at.x.wrapping_add(world(rect.corner.x.into())),
+            at.y.wrapping_add(world(rect.corner.y.into())),
+        ),
+        (
+            world(rect.extent.width.into()),
+            world(rect.extent.height.into()),
+        ),
+    )
+}
+
+/// A subject moved ahead of the live battle for collision tests.
+struct Projection {
+    control: IntersectControl,
+    position: Point,
+    velocity: VelocityDesc,
+}
+
+impl Projection {
+    fn new(subject: &Subject) -> Self {
+        Self {
+            control: subject.intersection(),
+            position: subject.current.location,
+            velocity: subject.velocity,
         }
     }
-    let (avx, avy) = current_velocity(&a.velocity);
-    let (bvx, bvy) = current_velocity(&b.velocity);
-    let (ha, hb, pos_a, pos_b) = if margin != 0 {
-        let m = i32::from(margin);
+
+    fn advance(&mut self, turns: u16) {
+        let (x, y) = next_velocity(&mut self.velocity, turns);
+        self.position.x = self.position.x.wrapping_add(x);
+        self.position.y = self.position.y.wrapping_add(y);
+        self.end_at_position();
+    }
+
+    fn step(&mut self) {
+        self.control.intersect_stamp.origin = self.control.end_point;
+        self.advance(1);
+    }
+
+    fn end_at_position(&mut self) {
+        self.control.end_point.x = self.position.x >> ONE_SHIFT;
+        self.control.end_point.y = self.position.y >> ONE_SHIFT;
+    }
+}
+
+pub fn plot_intercept(cx: &mut Cx<'_>, a: &Subject, b: &Subject, turns: u16, margin: u16) -> u16 {
+    let turns = turns_alive(a, b, turns);
+    let ((pos_a, size_a), (pos_b, size_b)) = if margin != 0 {
+        let (from, to) = (a.current.location, b.current.location);
+        let size = (i32::from(margin) << 1) as i16;
+        let reach = margin as i16;
         (
-            (1, 1),
-            ((m << 1) as i16, (m << 1) as i16),
-            (a.current.location.x, a.current.location.y),
+            ((from.x, from.y), (1, 1)),
             (
-                b.current.location.x.wrapping_sub(m as i16),
-                b.current.location.y.wrapping_sub(m as i16),
+                (to.x.wrapping_sub(reach), to.y.wrapping_sub(reach)),
+                (size, size),
             ),
         )
     } else {
-        let ar = cx.frame_rect(cx.subject_intersect_frame(a));
-        let br = cx.frame_rect(cx.subject_intersect_frame(b));
-        let ax = (ar.corner.x as i32).wrapping_shl(ONE_SHIFT) as i16;
-        let ay = (ar.corner.y as i32).wrapping_shl(ONE_SHIFT) as i16;
-        let bx = (br.corner.x as i32).wrapping_shl(ONE_SHIFT) as i16;
-        let by = (br.corner.y as i32).wrapping_shl(ONE_SHIFT) as i16;
-        (
-            (
-                (i32::from(ar.extent.width) << ONE_SHIFT) as i16,
-                (i32::from(ar.extent.height) << ONE_SHIFT) as i16,
-            ),
-            (
-                (i32::from(br.extent.width) << ONE_SHIFT) as i16,
-                (i32::from(br.extent.height) << ONE_SHIFT) as i16,
-            ),
-            (
-                a.current.location.x.wrapping_add(ax),
-                a.current.location.y.wrapping_add(ay),
-            ),
-            (
-                b.current.location.x.wrapping_add(bx),
-                b.current.location.y.wrapping_add(by),
-            ),
-        )
+        (frame_bounds(cx, a), frame_bounds(cx, b))
     };
-    let Some((first, last)) =
-        intercept_window(pos_a, (avx, avy), pos_b, (bvx, bvy), turns, [ha, hb])
-    else {
+    let Some((first, last)) = intercept_window(
+        pos_a,
+        current_velocity(&a.velocity),
+        pos_b,
+        current_velocity(&b.velocity),
+        turns,
+        [size_a, size_b],
+    ) else {
         return 0;
     };
     if margin != 0 {
         return (first as u16).wrapping_add(1);
     }
 
-    let mut ca = a.intersection();
-    let mut cb = b.intersection();
-    let mut pa = a.current.location;
-    let mut pb = b.current.location;
-    let mut va = a.velocity;
-    let mut vb = b.velocity;
+    let appearing = (a.flags | b.flags) & APPEARING as u16 != 0;
+    let (mut a, mut b) = (Projection::new(a), Projection::new(b));
     if first != 0 {
-        let (x, y) = next_velocity(&mut va, first as u16);
-        pa.x = pa.x.wrapping_add(x);
-        pa.y = pa.y.wrapping_add(y);
-        ca.end_point.x = pa.x >> ONE_SHIFT;
-        ca.end_point.y = pa.y >> ONE_SHIFT;
-        let (x, y) = next_velocity(&mut vb, first as u16);
-        pb.x = pb.x.wrapping_add(x);
-        pb.y = pb.y.wrapping_add(y);
-        cb.end_point.x = pb.x >> ONE_SHIFT;
-        cb.end_point.y = pb.y >> ONE_SHIFT;
+        a.advance(first as u16);
+        b.advance(first as u16);
     }
     let mut turn = first;
     loop {
         turn = turn.wrapping_add(1);
-        let (x, y) = next_velocity(&mut va, 1);
-        pa.x = pa.x.wrapping_add(x);
-        pa.y = pa.y.wrapping_add(y);
-        let (x, y) = next_velocity(&mut vb, 1);
-        pb.x = pb.x.wrapping_add(x);
-        pb.y = pb.y.wrapping_add(y);
-        ca.intersect_stamp.origin = ca.end_point;
-        ca.end_point.x = pa.x >> ONE_SHIFT;
-        ca.end_point.y = pa.y >> ONE_SHIFT;
-        cb.intersect_stamp.origin = cb.end_point;
-        cb.end_point.x = pb.x >> ONE_SHIFT;
-        cb.end_point.y = pb.y >> ONE_SHIFT;
-        let hit = cx.projected_intersect(&mut ca, &mut cb, MAX_TIME_VALUE as u16);
-        if hit != 0 {
-            if hit == 1 && turn == 1 && (a.flags | b.flags) & APPEARING as u16 != 0 {
-                ca.end_point.x = pa.x >> ONE_SHIFT;
-                ca.end_point.y = pa.y >> ONE_SHIFT;
-                cb.end_point.x = pb.x >> ONE_SHIFT;
-                cb.end_point.y = pb.y >> ONE_SHIFT;
-            } else {
-                return turn as u16;
-            }
+        a.step();
+        b.step();
+        let hit = cx.projected_intersect(&mut a.control, &mut b.control, MAX_TIME_VALUE as u16);
+        if hit == 1 && turn == 1 && appearing {
+            // Already touching when it appeared: undo the collision's cut.
+            a.end_at_position();
+            b.end_at_position();
+        } else if hit != 0 {
+            return turn as u16;
         }
         if turn >= last {
-            break;
+            return 0;
         }
     }
-    0
 }
 
 #[cfg(test)]
