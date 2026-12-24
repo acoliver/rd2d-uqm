@@ -80,21 +80,10 @@ pub(super) fn clean_child_outcome(
     )
 }
 
-pub(super) struct AcceptanceManifestInputs<'a> {
-    pub(super) command: &'a [String],
-    pub(super) executable: &'a NativeRetainedInput,
-    pub(super) script: &'a NativeRetainedInput,
-    pub(super) content_package: &'a NativeRetainedInput,
-    pub(super) runtime_contract: NativeWindowRuntimeContract,
-    pub(super) acceptance_policy: NativeAcceptancePolicy,
-    pub(super) child: &'a NativeChildCleanupReceipt,
-}
-
 pub(super) fn build_acceptance_manifest(
-    root: &Path,
+    context: &ManifestContext<'_>,
     automation: &Path,
     observation: NativeObservationSession,
-    inputs: AcceptanceManifestInputs<'_>,
 ) -> Result<NativeAcceptanceManifest, String> {
     let trace_path = automation.join("trace.jsonl");
     for name in LIVE_PUBLISHED_FILES {
@@ -102,31 +91,34 @@ pub(super) fn build_acceptance_manifest(
     }
     let (input_events, battle_frames) = trace_semantics(
         &trace_path,
-        inputs.runtime_contract.inventory_limits.member_bytes,
+        context.runtime_contract.inventory_limits.member_bytes,
     )?;
     if input_events != observation.recorded_input_events
         || battle_frames != observation.recorded_battle_frames
     {
         return Err("final semantic evidence contradicts the final observed snapshot".to_string());
     }
-    let trace_input = retained_input(root, &trace_path)?;
+    let trace_input = retained_input(context.root, &trace_path)?;
     let manifest = NativeAcceptanceManifest {
         schema: NATIVE_ACCEPTANCE_SCHEMA.to_string(),
-        command: inputs.command.to_vec(),
+        command: context.command.to_vec(),
         // The child runs with a cleared environment: nothing is set for it.
         environment: BTreeMap::new(),
         execution_identity: native_execution_identity()?,
-        executable: inputs.executable.clone(),
-        script: inputs.script.clone(),
-        content_package: inputs.content_package.clone(),
-        runtime_contract: inputs.runtime_contract,
-        acceptance_policy: inputs.acceptance_policy,
-        retained_files: native_acceptance_inventory(root, inputs.runtime_contract.inventory_limits)
-            .map_err(|error| format!("inventory native acceptance evidence: {error:?}"))?,
+        executable: context.executable.clone(),
+        script: context.script.clone(),
+        content_package: context.content_package.clone(),
+        runtime_contract: context.runtime_contract,
+        acceptance_policy: context.acceptance_policy,
+        retained_files: native_acceptance_inventory(
+            context.root,
+            context.runtime_contract.inventory_limits,
+        )
+        .map_err(|error| format!("inventory native acceptance evidence: {error:?}"))?,
         trace_path: trace_input.relative_path,
         trace_byte_length: trace_input.byte_length,
         trace_sha256: trace_input.sha256,
-        child: inputs.child.clone(),
+        child: context.child.clone(),
         window: observation
             .proof
             .finish()
@@ -134,7 +126,7 @@ pub(super) fn build_acceptance_manifest(
         publications: observation.publications,
         passed: true,
     };
-    validate_native_acceptance_bundle(root, &manifest)
+    validate_native_acceptance_bundle(context.root, &manifest)
         .map_err(|error| format!("self-validate native acceptance: {error:?}"))?;
     Ok(manifest)
 }
@@ -237,12 +229,42 @@ fn retain_run_output(
 }
 
 fn publish_run_failure(
-    context: &FailureManifestContext<'_>,
+    context: &ManifestContext<'_>,
     contract: NativeAcceptanceFailureContract,
     error: &str,
 ) -> Result<(), String> {
     let manifest_path = publish_failure_manifest(context, contract, error)?;
     Err(format!("{error}; evidence: {}", manifest_path.display()))
+}
+
+fn terminal_outcome(receipt: &ChildSessionReceipt) -> ChildTerminalOutcome {
+    ChildTerminalOutcome {
+        exit_code: receipt.exit_code,
+        signal: receipt.signal,
+        term_sent: receipt.term_sent,
+        kill_sent: receipt.kill_sent,
+    }
+}
+
+fn child_cleanup_receipt(
+    receipt: &ChildSessionReceipt,
+    nonce: &str,
+    config_root_removed: bool,
+    materialized_content_removed: bool,
+) -> NativeChildCleanupReceipt {
+    NativeChildCleanupReceipt {
+        process: native_identity(&receipt.identity, nonce),
+        exit_code: receipt.exit_code,
+        signal: receipt.signal,
+        term_sent: receipt.term_sent,
+        kill_sent: receipt.kill_sent,
+        stdout_bytes: receipt.stdout_bytes,
+        stderr_bytes: receipt.stderr_bytes,
+        output_drained: receipt.output_drained,
+        initial_process_group_empty: receipt.orphan_check_passed,
+        config_root_removed,
+        materialized_content_removed,
+    }
 }
 
 pub(super) fn finalize_run(inputs: FinalizeRun<'_>) -> Result<(), String> {
@@ -281,20 +303,13 @@ pub(super) fn finalize_run(inputs: FinalizeRun<'_>) -> Result<(), String> {
             (*failure.receipt, Some((failure.error, error)))
         }
     };
-    let child_cleanup = NativeChildCleanupReceipt {
-        process: native_identity(&session_receipt.identity, &observation.nonce),
-        exit_code: session_receipt.exit_code,
-        signal: session_receipt.signal,
-        term_sent: session_receipt.term_sent,
-        kill_sent: session_receipt.kill_sent,
-        stdout_bytes: session_receipt.stdout_bytes,
-        stderr_bytes: session_receipt.stderr_bytes,
-        output_drained: session_receipt.output_drained,
-        initial_process_group_empty: session_receipt.orphan_check_passed,
+    let child_cleanup = child_cleanup_receipt(
+        &session_receipt,
+        &observation.nonce,
         config_root_removed,
         materialized_content_removed,
-    };
-    let failure_context = FailureManifestContext {
+    );
+    let context = ManifestContext {
         root,
         command,
         executable,
@@ -308,40 +323,20 @@ pub(super) fn finalize_run(inputs: FinalizeRun<'_>) -> Result<(), String> {
         session_error
             .as_ref()
             .map(|(error_kind, error)| (error_kind, error.clone())),
-        ChildTerminalOutcome {
-            exit_code: session_receipt.exit_code,
-            signal: session_receipt.signal,
-            term_sent: session_receipt.term_sent,
-            kill_sent: session_receipt.kill_sent,
-        },
+        terminal_outcome(&session_receipt),
         observer_result,
         config_root_removed,
         materialized_content_removed,
     )?;
     if let Some((contract, error)) = failure {
-        return publish_run_failure(&failure_context, contract, &error);
+        return publish_run_failure(&context, contract, &error);
     }
-    let acceptance_result = build_acceptance_manifest(
-        root,
-        automation,
-        observation,
-        AcceptanceManifestInputs {
-            command,
-            executable,
-            script,
-            content_package,
-            runtime_contract,
-            acceptance_policy,
-            child: &child_cleanup,
-        },
-    );
+    let acceptance_result = build_acceptance_manifest(&context, automation, observation);
     match acceptance_result {
         Ok(manifest) => write_json_atomic(&root.join("native-acceptance.json"), &manifest),
-        Err(error) => publish_run_failure(
-            &failure_context,
-            NativeAcceptanceFailureContract::Semantic,
-            &error,
-        ),
+        Err(error) => {
+            publish_run_failure(&context, NativeAcceptanceFailureContract::Semantic, &error)
+        }
     }
 }
 
@@ -472,7 +467,7 @@ pub(super) fn child_exit_failure(
     }
 }
 
-pub(super) struct FailureManifestContext<'a> {
+pub(super) struct ManifestContext<'a> {
     pub(super) root: &'a Path,
     pub(super) command: &'a [String],
     pub(super) executable: &'a NativeRetainedInput,
@@ -484,7 +479,7 @@ pub(super) struct FailureManifestContext<'a> {
 }
 
 pub(super) fn publish_failure_manifest(
-    context: &FailureManifestContext<'_>,
+    context: &ManifestContext<'_>,
     contract: NativeAcceptanceFailureContract,
     error: &str,
 ) -> Result<PathBuf, String> {
@@ -509,7 +504,7 @@ pub(super) fn publish_failure_manifest(
 }
 
 pub(super) fn publish_failure_without_crash(
-    context: &FailureManifestContext<'_>,
+    context: &ManifestContext<'_>,
     contract: NativeAcceptanceFailureContract,
     error: &str,
 ) -> Result<PathBuf, String> {
