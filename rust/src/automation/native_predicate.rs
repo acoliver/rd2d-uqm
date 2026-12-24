@@ -266,6 +266,7 @@ fn collision_satisfied(label: &str, value: &super::script::PlanetSideCollisionAs
         && at_least(label, "seam=", value.seam_hits)
 }
 
+/// Waits on battle, campaign state and communication.
 fn wait_or_navigation_satisfied(action: &Action, label: &str) -> bool {
     match action {
         Action::WaitForBattleFrames(value) => {
@@ -311,6 +312,13 @@ fn wait_or_navigation_satisfied(action: &Action, label: &str) -> bool {
             shape(label, "communication_replay_active", &["generation="])
                 && at_least(label, "generation=", 1)
         }
+        _ => planet_side_satisfied(action, label),
+    }
+}
+
+/// Lander trips, what they collect, and device use.
+fn planet_side_satisfied(action: &Action, label: &str) -> bool {
+    match action {
         Action::WaitForPlanetSideStart(_) => {
             shape(
                 label,
@@ -329,15 +337,6 @@ fn wait_or_navigation_satisfied(action: &Action, label: &str) -> bool {
                 && number(label, "minerals=").is_some()
                 && label.contains(&format!(":outcome={:?}:", value.outcome))
         }
-        Action::NavigateToContact(value) => label == format!("contact_reached:race={}", value.race),
-        Action::NavigateToPlanet(value) => {
-            label == format!("navigation_reached:planet={}", value.planet)
-        }
-        Action::NavigateToOrbit(value) => {
-            label == format!("orbit_reached:planet={}", value.planet)
-                || (value.stop_at_encounter
-                    && label == format!("contact_reached:planet={}", value.planet))
-        }
         Action::UseDevice(step) => {
             shape(
                 label,
@@ -350,38 +349,80 @@ fn wait_or_navigation_satisfied(action: &Action, label: &str) -> bool {
                     super::story_actions::device_evidence_holds(step.device, state)
                 })
         }
-        Action::CollectEnergyNode(_) => {
-            if label.starts_with("energy_vault_unlocked:") {
-                return shape(
-                    label,
-                    "energy_vault_unlocked",
-                    &[
-                        "generation=",
-                        "node=",
-                        "vault_before=",
-                        "vault_after=",
-                        "shuttle_before=",
-                        "shuttle_after=",
-                    ],
-                ) && at_least(label, "generation=", 1)
-                    && number(label, "node=") == Some(0)
-                    && number(label, "vault_before=") == Some(0)
-                    && number(label, "vault_after=") == Some(1)
-                    && number(label, "shuttle_before=") == Some(1)
-                    && number(label, "shuttle_after=") == Some(0);
-            }
+        Action::CollectPlanetMinerals(value) => {
             shape(
                 label,
-                "energy_node_collected",
-                &["generation=", "node=", "retrieved=", "flag=", "value="],
-            ) && at_least(label, "generation=", 1)
-                && number(label, "node=")
-                    .zip(number(label, "retrieved="))
-                    .is_some_and(|(node, retrieved)| node < 32 && retrieved & (1 << node) != 0)
-                && crate::automation::story_actions::ARTIFACT_FLAGS
-                    .iter()
-                    .any(|(_, flag)| label.contains(&format!(":flag={flag}:")))
-                && number(label, "value=") == Some(1)
+                "planet_minerals_collected",
+                &["category=", "units=", "minimum="],
+            ) && has_category(label, value.category)
+                && number(label, "minimum=") == Some(u64::from(value.minimum_units))
+                && at_least(label, "units=", u64::from(value.minimum_units))
+        }
+        Action::CollectEnergyNode(_) => energy_node_satisfied(label),
+        _ => navigation_satisfied(action, label),
+    }
+}
+
+/// Opening the energy vault counts as collecting its node.
+fn energy_node_satisfied(label: &str) -> bool {
+    if label.starts_with("energy_vault_unlocked:") {
+        return energy_vault_unlocked(label);
+    }
+    shape(
+        label,
+        "energy_node_collected",
+        &["generation=", "node=", "retrieved=", "flag=", "value="],
+    ) && at_least(label, "generation=", 1)
+        && number(label, "node=")
+            .zip(number(label, "retrieved="))
+            .is_some_and(|(node, retrieved)| node < 32 && retrieved & (1 << node) != 0)
+        && crate::automation::story_actions::ARTIFACT_FLAGS
+            .iter()
+            .any(|(_, flag)| label.contains(&format!(":flag={flag}:")))
+        && number(label, "value=") == Some(1)
+}
+
+fn energy_vault_unlocked(label: &str) -> bool {
+    shape(
+        label,
+        "energy_vault_unlocked",
+        &[
+            "generation=",
+            "node=",
+            "vault_before=",
+            "vault_after=",
+            "shuttle_before=",
+            "shuttle_after=",
+        ],
+    ) && at_least(label, "generation=", 1)
+        && number(label, "node=") == Some(0)
+        && number(label, "vault_before=") == Some(0)
+        && number(label, "vault_after=") == Some(1)
+        && number(label, "shuttle_before=") == Some(1)
+        && number(label, "shuttle_after=") == Some(0)
+}
+
+/// Travel to a contact, planet, moon or star, and flagship turns.
+fn navigation_satisfied(action: &Action, label: &str) -> bool {
+    match action {
+        Action::NavigateToContact(value) => label == format!("contact_reached:race={}", value.race),
+        Action::NavigateToPlanet(value) => {
+            label == format!("navigation_reached:planet={}", value.planet)
+        }
+        Action::NavigateToOrbit(value) => {
+            label == format!("orbit_reached:planet={}", value.planet)
+                || (value.stop_at_encounter
+                    && label == format!("contact_reached:planet={}", value.planet))
+        }
+        Action::NavigateToMoon(value) => {
+            shape(
+                label,
+                "navigation_reached",
+                &["planet=", "moon=", "orbital_data=", "target_data="],
+            ) && number(label, "planet=") == Some(u64::from(value.planet))
+                && number(label, "moon=") == Some(u64::from(value.moon))
+                && number(label, "orbital_data=").is_some()
+                && number(label, "orbital_data=") == number(label, "target_data=")
         }
         Action::FlyToStar(flight) => super::star_flight::arrival_satisfies(label, flight.target),
         Action::NavigateToHyperspace(_) => label == HYPERSPACE_REACHED_LABEL,
@@ -393,49 +434,13 @@ fn wait_or_navigation_satisfied(action: &Action, label: &str) -> bool {
             ) && label.contains(&format!(":direction={}:", value.direction.name()))
                 && number(label, "facings=") == Some(u64::from(value.facings))
         }
-        Action::CollectPlanetMinerals(value) => {
-            shape(
-                label,
-                "planet_minerals_collected",
-                &["category=", "units=", "minimum="],
-            ) && has_category(label, value.category)
-                && number(label, "minimum=") == Some(u64::from(value.minimum_units))
-                && at_least(label, "units=", u64::from(value.minimum_units))
-        }
-        Action::FightSamatra(value) if value.until == super::samatra::Until::Ready => {
-            shape(label, "samatra_ready", &["generators=", "generation="])
-                && number(label, "generators=") == Some(8)
-                && at_least(label, "generation=", 1)
-        }
-        Action::FightSamatra(value) if value.until == super::samatra::Until::GateOpen => {
-            shape(
-                label,
-                "samatra_gate_open",
-                &["generators_destroyed=", "gate_open=", "generation="],
-            ) && number(label, "generators_destroyed=") == Some(8)
-                && number(label, "gate_open=") == Some(1)
-                && at_least(label, "generation=", 1)
-        }
-        Action::FightSamatra(value) => {
-            shape(
-                label,
-                "samatra_won",
-                &[
-                    "generators_destroyed=",
-                    "gate_entered=",
-                    "escort=",
-                    "bomb=",
-                    "generation=",
-                    "ticks=",
-                ],
-            ) && number(label, "generators_destroyed=") == Some(8)
-                && number(label, "gate_entered=") == Some(1)
-                && number(label, "escort=") == Some(1)
-                && number(label, "bomb=") == Some(1)
-                && at_least(label, "generation=", 1)
-                && number(label, "ticks=")
-                    .is_some_and(|ticks| ticks > 0 && ticks <= value.max_ticks)
-        }
+        _ => fight_satisfied(action, label),
+    }
+}
+
+/// Fights and retreats played to their end.
+fn fight_satisfied(action: &Action, label: &str) -> bool {
+    match action {
         Action::RetreatEncounter(value) => {
             shape(
                 label,
@@ -479,16 +484,54 @@ fn wait_or_navigation_satisfied(action: &Action, label: &str) -> bool {
                 && at_least(label, "ticks=", 1)
                 && number(label, "ticks=").is_some_and(|ticks| ticks <= value.max_ticks)
         }
-        Action::NavigateToMoon(value) => {
+        Action::FightSamatra(value) => samatra_satisfied(value, label),
+        _ => selection_or_setup_satisfied(action, label),
+    }
+}
+
+/// Each Sa-Matra stage has its own label.
+fn samatra_satisfied(value: &super::samatra::FightSamatraStep, label: &str) -> bool {
+    match value.until {
+        super::samatra::Until::Ready => {
+            shape(label, "samatra_ready", &["generators=", "generation="])
+                && number(label, "generators=") == Some(8)
+                && at_least(label, "generation=", 1)
+        }
+        super::samatra::Until::GateOpen => {
             shape(
                 label,
-                "navigation_reached",
-                &["planet=", "moon=", "orbital_data=", "target_data="],
-            ) && number(label, "planet=") == Some(u64::from(value.planet))
-                && number(label, "moon=") == Some(u64::from(value.moon))
-                && number(label, "orbital_data=").is_some()
-                && number(label, "orbital_data=") == number(label, "target_data=")
+                "samatra_gate_open",
+                &["generators_destroyed=", "gate_open=", "generation="],
+            ) && number(label, "generators_destroyed=") == Some(8)
+                && number(label, "gate_open=") == Some(1)
+                && at_least(label, "generation=", 1)
         }
+        super::samatra::Until::GateEntered => {
+            shape(
+                label,
+                "samatra_won",
+                &[
+                    "generators_destroyed=",
+                    "gate_entered=",
+                    "escort=",
+                    "bomb=",
+                    "generation=",
+                    "ticks=",
+                ],
+            ) && number(label, "generators_destroyed=") == Some(8)
+                && number(label, "gate_entered=") == Some(1)
+                && number(label, "escort=") == Some(1)
+                && number(label, "bomb=") == Some(1)
+                && at_least(label, "generation=", 1)
+                && number(label, "ticks=")
+                    .is_some_and(|ticks| ticks > 0 && ticks <= value.max_ticks)
+        }
+    }
+}
+
+/// Menu and response choices, and fixture setup.
+fn selection_or_setup_satisfied(action: &Action, label: &str) -> bool {
+    match action {
         Action::SelectPlanetMenu(value) => {
             shape(label, "planet_menu_selected", &["generation=", "phase="])
                 && at_least(label, "generation=", 1)
