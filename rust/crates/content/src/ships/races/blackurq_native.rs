@@ -311,50 +311,59 @@ pub mod engine {
         }
         let enemy = ENEMY_SHIP_INDEX as usize;
         if let Some(target) = concerns.objects[enemy].object {
-            let mut h = if cx.ship_state(ss).old_status & WEAPON as u16 != 0 {
-                cx.elements().succ(cx.ship_element(ss))
-            } else {
-                None
-            };
-            while let Some(saw) = h {
-                let next = cx.elements().succ(saw);
-                if cx.element(saw).flags & NONSOLID as u16 == 0
-                    && cx.element(saw).next.image.frames == cx.ship_frame_set(ss, 1)
-                    && cx.element(saw).life > 64 * 3 / 4
-                    && cx.element(saw).player == concerns.subject.player
+            if let Some(saw) = flying_saw(cx, ss, concerns) {
+                if cx.plot_intercept(
+                    &cx.weapon_origin(saw),
+                    &cx.weapon_origin(target),
+                    cx.element(saw).life,
+                    640 / 2,
+                ) == 0
                 {
-                    if cx.plot_intercept(
-                        &cx.weapon_origin(saw),
-                        &cx.weapon_origin(target),
-                        cx.element(saw).life,
-                        640 / 2,
-                    ) == 0
-                    {
-                        cx.ship_state_mut(ss).input &= !(WEAPON as u8);
-                    } else if cx.ship_state(ss).weapon_counter == 0 {
-                        cx.ship_state_mut(ss).input |= WEAPON as u8;
-                    }
-                    break;
-                }
-                h = next;
-            }
-            if h.is_none() {
-                if cx.ship_state(ss).old_status & WEAPON as u16 != 0 {
                     cx.ship_state_mut(ss).input &= !(WEAPON as u8);
-                } else if cx.ship_state(ss).weapon_counter == 0
-                    && cx.ship_weapons(&concerns.subject, &cx.weapon_origin(target), 640 / 2) != 0
-                {
+                } else if cx.ship_state(ss).weapon_counter == 0 {
                     cx.ship_state_mut(ss).input |= WEAPON as u8;
                 }
-                if cx.ship_state(ss).special_counter == 0
-                    && cx.ship_state(ss).input & WEAPON as u8 == 0
-                    && concerns.objects[enemy].which_turn <= 8
-                    && cx.ship_state(ss).input & (LEFT | RIGHT) as u8 != 0
-                    && cx.race_stats(ss).ship_info.energy_level >= (MAX_ENERGY_SIZE / 2) as u8
-                {
-                    cx.ship_state_mut(ss).input |= SPECIAL as u8;
-                }
+            } else {
+                attack_without_saw(cx, ss, concerns, target);
             }
+        }
+    }
+
+    /// The first young saw this ship is still holding the fire button for.
+    fn flying_saw(cx: &Cx<'_>, ss: ShipId, concerns: &Concerns) -> Option<ElementId> {
+        if cx.ship_state(ss).old_status & WEAPON as u16 == 0 {
+            return None;
+        }
+        let mut h = cx.elements().succ(cx.ship_element(ss));
+        while let Some(saw) = h {
+            if cx.element(saw).flags & NONSOLID as u16 == 0
+                && cx.element(saw).next.image.frames == cx.ship_frame_set(ss, 1)
+                && cx.element(saw).life > 64 * 3 / 4
+                && cx.element(saw).player == concerns.subject.player
+            {
+                return Some(saw);
+            }
+            h = cx.elements().succ(saw);
+        }
+        None
+    }
+
+    /// Launches a saw at the target, or fires the ring when turning close to it.
+    fn attack_without_saw(cx: &mut Cx<'_>, ss: ShipId, concerns: &Concerns, target: ElementId) {
+        if cx.ship_state(ss).old_status & WEAPON as u16 != 0 {
+            cx.ship_state_mut(ss).input &= !(WEAPON as u8);
+        } else if cx.ship_state(ss).weapon_counter == 0
+            && cx.ship_weapons(&concerns.subject, &cx.weapon_origin(target), 640 / 2) != 0
+        {
+            cx.ship_state_mut(ss).input |= WEAPON as u8;
+        }
+        if cx.ship_state(ss).special_counter == 0
+            && cx.ship_state(ss).input & WEAPON as u8 == 0
+            && concerns.objects[ENEMY_SHIP_INDEX as usize].which_turn <= 8
+            && cx.ship_state(ss).input & (LEFT | RIGHT) as u8 != 0
+            && cx.race_stats(ss).ship_info.energy_level >= (MAX_ENERGY_SIZE / 2) as u8
+        {
+            cx.ship_state_mut(ss).input |= SPECIAL as u8;
         }
     }
     pub fn gas_cloud_preprocess(cx: &mut Cx<'_>, e: ElementId) {

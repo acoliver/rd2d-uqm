@@ -250,54 +250,7 @@ pub mod engine {
                 let other = cx
                     .target(e)
                     .unwrap_or_else(|| panic!("{}", "track_ship found no target"));
-                const ENTRY: i32 = ((150 + 12 + 46) * 2) << ONE_SHIFT;
-                loop {
-                    cx.element_mut(e).current.location.x =
-                        (i32::from(cx.element(other).current.location.x) - (ENTRY >> 1)
-                            + i32::from(cx.random() as u16) % ENTRY) as i16;
-                    cx.element_mut(e).current.location.y =
-                        (i32::from(cx.element(other).current.location.y) - (ENTRY >> 1)
-                            + i32::from(cx.random() as u16) % ENTRY) as i16;
-                    let dx = cx
-                        .element(other)
-                        .current
-                        .location
-                        .x
-                        .wrapping_sub(cx.element(e).current.location.x);
-                    let dy = cx
-                        .element(other)
-                        .current
-                        .location
-                        .y
-                        .wrapping_sub(cx.element(e).current.location.y);
-                    face = normalize_facing(angle_to_facing(i32::from(uqm_engine::math::arctan(
-                        dx, dy,
-                    ))));
-                    let frame = cx.absolute_frame(cx.element(e).current.image.frame.view(), face);
-                    cx.set_frame(e, false, frame);
-                    let x = i32::from(cx.element(e).current.location.x) & !((1 << ONE_SHIFT) - 1);
-                    let y = i32::from(cx.element(e).current.location.y) & !((1 << ONE_SHIFT) - 1);
-                    let (pixel_width, pixel_height) = cx.screen_dimensions();
-                    let width = (pixel_width - 64) << (ONE_SHIFT + 3);
-                    let height = pixel_height << (ONE_SHIFT + 3);
-                    cx.element_mut(e).current.location.x = (if x < 0 {
-                        x + width
-                    } else if x >= width {
-                        x - width
-                    } else {
-                        x
-                    }) as u16 as i16;
-                    cx.element_mut(e).current.location.y = (if y < 0 {
-                        y + height
-                    } else if y >= height {
-                        y - height
-                    } else {
-                        y
-                    }) as u16 as i16;
-                    if !cx.gravity(e) && !cx.matter_conflict(e) {
-                        break;
-                    }
-                }
+                face = enter_near(cx, e, other);
                 cx.set_target(e, None);
                 let current = cx.element(e).current;
                 cx.copy_visual_to_next(e, current);
@@ -311,5 +264,56 @@ pub mod engine {
             }
             cx.set_preprocess(ss, uqm_engine::battle::Selection::Disabled);
         }
+    }
+
+    /// Moves the ship to a clear random spot near `other`, facing it.
+    fn enter_near(cx: &mut Cx<'_>, e: ElementId, other: ElementId) -> u16 {
+        const ENTRY: i32 = ((150 + 12 + 46) * 2) << ONE_SHIFT;
+        loop {
+            cx.element_mut(e).current.location.x =
+                (i32::from(cx.element(other).current.location.x) - (ENTRY >> 1)
+                    + i32::from(cx.random() as u16) % ENTRY) as i16;
+            cx.element_mut(e).current.location.y =
+                (i32::from(cx.element(other).current.location.y) - (ENTRY >> 1)
+                    + i32::from(cx.random() as u16) % ENTRY) as i16;
+            let dx = cx
+                .element(other)
+                .current
+                .location
+                .x
+                .wrapping_sub(cx.element(e).current.location.x);
+            let dy = cx
+                .element(other)
+                .current
+                .location
+                .y
+                .wrapping_sub(cx.element(e).current.location.y);
+            let face =
+                normalize_facing(angle_to_facing(i32::from(uqm_engine::math::arctan(dx, dy))));
+            let frame = cx.absolute_frame(cx.element(e).current.image.frame.view(), face);
+            cx.set_frame(e, false, frame);
+            let (pixel_width, pixel_height) = cx.screen_dimensions();
+            let location = cx.element(e).current.location;
+            cx.element_mut(e).current.location.x =
+                wrap_aligned(location.x, (pixel_width - 64) << (ONE_SHIFT + 3));
+            cx.element_mut(e).current.location.y =
+                wrap_aligned(location.y, pixel_height << (ONE_SHIFT + 3));
+            if !cx.gravity(e) && !cx.matter_conflict(e) {
+                return face;
+            }
+        }
+    }
+
+    /// Drops the sub-pixel part and wraps once around the arena.
+    fn wrap_aligned(position: i16, extent: i32) -> i16 {
+        let position = i32::from(position) & !((1 << ONE_SHIFT) - 1);
+        let wrapped = if position < 0 {
+            position + extent
+        } else if position >= extent {
+            position - extent
+        } else {
+            position
+        };
+        wrapped as u16 as i16
     }
 }

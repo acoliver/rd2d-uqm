@@ -345,17 +345,8 @@ pub mod engine {
         let enemy = ENEMY_SHIP_INDEX as usize;
         let weapon = ENEMY_WEAPON_INDEX as usize;
         let mut eval = enemy;
-        if let Some(other) = concerns.objects[enemy].object {
-            let enemy_ss = cx.owner(other);
-            let control = cx.race_stats(enemy_ss).intelligence;
-            if (concerns.objects[enemy].which_turn <= 16
-                && u32::from(control.maneuverability) >= MEDIUM_SHIP)
-                || (u32::from(control.maneuverability) <= SLOW_SHIP
-                    && u32::from(control.weapon_range) >= LONG_RANGE_WEAPON * 3 / 4
-                    && cx.race_stats(enemy_ss).ship_info.ship_flags & SEEKING_WEAPON as u16 != 0)
-            {
-                concerns.objects[enemy].movement = MOVEMENT_STATE_PURSUE;
-            }
+        if should_chase(cx, concerns) {
+            concerns.objects[enemy].movement = MOVEMENT_STATE_PURSUE;
         }
         if cx.ship_state(ss).special_counter == 1
             && concerns.objects[weapon].object.is_some()
@@ -366,48 +357,27 @@ pub mod engine {
         }
         cx.ship_intelligence(ss, concerns);
         if let Some(selected) = concerns.objects[eval].object {
-            let mut h = if cx.ship_state(ss).old_status & WEAPON as u16 != 0 {
-                cx.elements().tail()
-            } else {
-                None
-            };
-            while let Some(crystal) = h {
-                let mut next = cx.elements().pred(crystal);
-                let state = cx.element(crystal);
-                if state.flags & NONSOLID as u16 == 0
-                    && state.next.image.frames == cx.ship_frame_set(ss, 1)
-                    && state.pre.is_some()
-                    && state.life > 0
-                    && state.player == concerns.subject.player
-                {
-                    if let Some(target) = concerns.objects[enemy].object {
-                        if crystal_misses(cx, crystal, target) {
-                            cx.ship_state_mut(ss).input &= !(WEAPON as u8);
-                        } else if cx.ship_state(ss).weapon_counter == 0 {
-                            cx.ship_state_mut(ss).input |= WEAPON as u8;
-                            eval = enemy;
-                        }
-                        break;
-                    }
-                    next = None;
-                }
-                h = next;
-            }
-            if h.is_none() {
-                if cx.ship_state(ss).old_status & WEAPON as u16 != 0 {
+            let crystal = flying_crystal(cx, ss, concerns);
+            if let Some((crystal, target)) = crystal.zip(concerns.objects[enemy].object) {
+                if crystal_misses(cx, crystal, target) {
                     cx.ship_state_mut(ss).input &= !(WEAPON as u8);
-                    if eval == weapon {
-                        cx.ship_state_mut(ss).weapon_counter = 3;
-                    }
-                } else if cx.ship_state(ss).weapon_counter == 0
-                    && cx.ship_weapons(
-                        &concerns.subject,
-                        &cx.weapon_origin(selected),
-                        (FRAGMENT_RANGE / 2) as u16,
-                    ) != 0
-                {
+                } else if cx.ship_state(ss).weapon_counter == 0 {
                     cx.ship_state_mut(ss).input |= WEAPON as u8;
+                    eval = enemy;
                 }
+            } else if cx.ship_state(ss).old_status & WEAPON as u16 != 0 {
+                cx.ship_state_mut(ss).input &= !(WEAPON as u8);
+                if eval == weapon {
+                    cx.ship_state_mut(ss).weapon_counter = 3;
+                }
+            } else if cx.ship_state(ss).weapon_counter == 0
+                && cx.ship_weapons(
+                    &concerns.subject,
+                    &cx.weapon_origin(selected),
+                    (FRAGMENT_RANGE / 2) as u16,
+                ) != 0
+            {
+                cx.ship_state_mut(ss).input |= WEAPON as u8;
             }
         }
         if cx.ship_state(ss).special_counter < MAX_DOGGIES
@@ -417,6 +387,40 @@ pub mod engine {
         {
             cx.ship_state_mut(ss).input |= SPECIAL as u8;
         }
+    }
+
+    /// Whether the enemy is nimble and near, or slow with long-range seekers.
+    fn should_chase(cx: &Cx<'_>, concerns: &Concerns) -> bool {
+        let enemy = &concerns.objects[ENEMY_SHIP_INDEX as usize];
+        enemy.object.is_some_and(|other| {
+            let stats = cx.race_stats(cx.owner(other));
+            let control = stats.intelligence;
+            (enemy.which_turn <= 16 && u32::from(control.maneuverability) >= MEDIUM_SHIP)
+                || (u32::from(control.maneuverability) <= SLOW_SHIP
+                    && u32::from(control.weapon_range) >= LONG_RANGE_WEAPON * 3 / 4
+                    && stats.ship_info.ship_flags & SEEKING_WEAPON as u16 != 0)
+        })
+    }
+
+    /// The newest crystal this ship is still holding the fire button for.
+    fn flying_crystal(cx: &Cx<'_>, ss: ShipId, concerns: &Concerns) -> Option<ElementId> {
+        if cx.ship_state(ss).old_status & WEAPON as u16 == 0 {
+            return None;
+        }
+        let mut h = cx.elements().tail();
+        while let Some(crystal) = h {
+            let state = cx.element(crystal);
+            if state.flags & NONSOLID as u16 == 0
+                && state.next.image.frames == cx.ship_frame_set(ss, 1)
+                && state.pre.is_some()
+                && state.life > 0
+                && state.player == concerns.subject.player
+            {
+                return Some(crystal);
+            }
+            h = cx.elements().pred(crystal);
+        }
+        None
     }
 
     pub fn initialize_crystal(cx: &mut Cx<'_>, ss: ShipId, origin: WeaponOrigin) -> WeaponSpawn {
