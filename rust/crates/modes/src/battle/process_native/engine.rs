@@ -9,6 +9,58 @@ fn damage(cx: &mut Cx<'_>, id: ElementId) {
     cx.damage(id, amount);
 }
 
+/// Place a new element. Returns its flags for the rest of the frame.
+fn element_appears(cx: &mut Cx<'_>, e: ElementId, flags: u16) -> u16 {
+    cx.copy_current_to_next(e);
+    if colliding(cx.element(e).flags) {
+        cx.init_intersect_start(e);
+        cx.init_intersect_end(e);
+        cx.refresh_intersect_frame(e);
+    }
+    if flags & PLAYER_SHIP as u16 != 0 {
+        flags & !(APPEARING as u16)
+    } else {
+        flags
+    }
+}
+
+/// Move an element by its velocity. Returns whether it moved.
+fn apply_velocity(cx: &mut Cx<'_>, e: ElementId) -> bool {
+    let (velocity_x, velocity_y) = (cx.element_mut(e).velocity).get_next_components(1);
+    let (dx, dy) = (velocity_x as i16, velocity_y as i16);
+    if dx == 0 && dy == 0 {
+        return false;
+    }
+    cx.element_mut(e).next.location.x = cx.elements()[e].state.next.location.x.wrapping_add(dx);
+    cx.element_mut(e).next.location.y = cx.elements()[e].state.next.location.y.wrapping_add(dy);
+    true
+}
+
+fn update_element(cx: &mut Cx<'_>, e: ElementId, mut flags: u16) -> u16 {
+    if flags & APPEARING as u16 != 0 {
+        flags = element_appears(cx, e, flags);
+    }
+    if let Some(pre) = cx.elements()[e].state.pre {
+        if flags & APPEARING as u16 == 0 {
+            invoke_element(cx, pre, e);
+            flags = cx.elements()[e].state.flags;
+            if flags & CHANGING as u16 != 0 && colliding(cx.element(e).flags) {
+                cx.refresh_intersect_frame(e);
+            }
+        }
+    }
+    if flags & IGNORE_VELOCITY as u16 == 0 && apply_velocity(cx, e) {
+        flags |= CHANGING as u16;
+    }
+    if colliding(cx.element(e).flags) {
+        cx.init_intersect_end(e);
+    }
+    if flags & FINITE_LIFE as u16 != 0 {
+        cx.element_mut(e).life = cx.elements()[e].state.life.wrapping_sub(1);
+    }
+    flags
+}
+
 fn preprocess(cx: &mut Cx<'_>, e: ElementId) {
     if cx.elements()[e].state.life == 0 {
         if cx.elements()[e].parent != uqm_engine::battle::Parent::None {
@@ -21,43 +73,7 @@ fn preprocess(cx: &mut Cx<'_>, e: ElementId) {
     }
     let mut flags = cx.elements()[e].state.flags;
     if flags & DISAPPEARING as u16 == 0 {
-        if flags & APPEARING as u16 != 0 {
-            cx.copy_current_to_next(e);
-            if colliding(cx.element(e).flags) {
-                cx.init_intersect_start(e);
-                cx.init_intersect_end(e);
-                cx.refresh_intersect_frame(e);
-            }
-            if flags & PLAYER_SHIP as u16 != 0 {
-                flags &= !(APPEARING as u16);
-            }
-        }
-        if let Some(pre) = cx.elements()[e].state.pre {
-            if flags & APPEARING as u16 == 0 {
-                invoke_element(cx, pre, e);
-                flags = cx.elements()[e].state.flags;
-                if flags & CHANGING as u16 != 0 && colliding(cx.element(e).flags) {
-                    cx.refresh_intersect_frame(e);
-                }
-            }
-        }
-        if flags & IGNORE_VELOCITY as u16 == 0 {
-            let (velocity_x, velocity_y) = (cx.element_mut(e).velocity).get_next_components(1);
-            let (dx, dy) = (velocity_x as i16, velocity_y as i16);
-            if dx != 0 || dy != 0 {
-                flags |= CHANGING as u16;
-                cx.element_mut(e).next.location.x =
-                    cx.elements()[e].state.next.location.x.wrapping_add(dx);
-                cx.element_mut(e).next.location.y =
-                    cx.elements()[e].state.next.location.y.wrapping_add(dy);
-            }
-        }
-        if colliding(cx.element(e).flags) {
-            cx.init_intersect_end(e);
-        }
-        if flags & FINITE_LIFE as u16 != 0 {
-            cx.element_mut(e).life = cx.elements()[e].state.life.wrapping_sub(1);
-        }
+        flags = update_element(cx, e, flags);
     }
     cx.element_mut(e).flags = (flags & !((POST_PROCESS | COLLISION) as u16)) | PRE_PROCESS as u16;
 }

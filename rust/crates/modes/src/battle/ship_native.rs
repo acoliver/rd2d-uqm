@@ -87,44 +87,38 @@ pub(crate) mod engine {
 
     pub use uqm_engine::battle::hooks::animation_preprocess;
 
-    pub fn ship_preprocess(cx: &mut Cx<'_>, e: ElementId) {
-        let ship = cx.owner(e);
-        let mut flags = input_flags(
-            cx.ship(ship).state.status,
-            cx.ship(ship).state.input,
-            cx.element(e).flags & APPEARING as u16 != 0,
-        );
-        if cx.element(e).flags & APPEARING as u16 != 0 {
-            let crew = cx.desc(ship).stats.ship_info.crew_level;
-            cx.element_mut(e).set_hit_points(crew);
-            let activity = cx.world.activity() as u8;
-            let player = cx.element(e).player;
-            if player == NPC_PLAYER_NUM as i16 && activity == IN_LAST_BATTLE as u8 {
-                cx.draw_final_battle_captain(ship);
-            } else if activity <= IN_ENCOUNTER as u8 {
-                cx.init_ship_status(ship, None);
-                cx.invoke_ship_process(ship, false);
-                if cx.target(e).is_none() {
-                    ship_transition(cx, e);
-                } else {
-                    cx.set_target(e, None);
-                    cx.start_battle_song_if_ready(ship);
-                }
-                return;
+    /// Set up a ship on its first frame. Returns whether that was all of its
+    /// preprocessing.
+    fn ship_appears(cx: &mut Cx<'_>, e: ElementId, ship: ShipId) -> bool {
+        let crew = cx.desc(ship).stats.ship_info.crew_level;
+        cx.element_mut(e).set_hit_points(crew);
+        let activity = cx.world.activity() as u8;
+        let player = cx.element(e).player;
+        if player == NPC_PLAYER_NUM as i16 && activity == IN_LAST_BATTLE as u8 {
+            cx.draw_final_battle_captain(ship);
+            false
+        } else if activity <= IN_ENCOUNTER as u8 {
+            cx.init_ship_status(ship, None);
+            cx.invoke_ship_process(ship, false);
+            if cx.target(e).is_none() {
+                ship_transition(cx, e);
             } else {
-                let (w, h) = cx.screen_dimensions();
-                cx.element_mut(e).current.location.x =
-                    (((w - STATUS_WIDTH) << (ONE_SHIFT + MAX_REDUCTION)) >> 1) as i16;
-                cx.element_mut(e).current.location.y =
-                    ((h << (ONE_SHIFT + MAX_REDUCTION)) >> 1) as i16;
-                cx.element_mut(e).next.location = cx.element(e).current.location;
-                cx.init_intersect(e);
-                if cx.hyper_transition(e) {
-                    return;
-                }
+                cx.set_target(e, None);
+                cx.start_battle_song_if_ready(ship);
             }
+            true
+        } else {
+            let (w, h) = cx.screen_dimensions();
+            cx.element_mut(e).current.location.x =
+                (((w - STATUS_WIDTH) << (ONE_SHIFT + MAX_REDUCTION)) >> 1) as i16;
+            cx.element_mut(e).current.location.y = ((h << (ONE_SHIFT + MAX_REDUCTION)) >> 1) as i16;
+            cx.element_mut(e).next.location = cx.element(e).current.location;
+            cx.init_intersect(e);
+            cx.hyper_transition(e)
         }
-        cx.ship_state_mut(ship).status = flags;
+    }
+
+    fn regenerate_energy(cx: &mut Cx<'_>, e: ElementId, ship: ShipId) {
         let stats = cx.race_stats(ship);
         let regeneration = i16::from(stats.characteristics.energy_regeneration as i8);
         if cx.ship(ship).state.energy_counter != 0 {
@@ -132,9 +126,9 @@ pub(crate) mod engine {
         } else if stats.ship_info.energy_level < stats.ship_info.max_energy || regeneration < 0 {
             cx.delta_energy(e, regeneration);
         }
-        if cx.invoke_ship_process(ship, false) {
-            flags = cx.ship(ship).state.status;
-        }
+    }
+
+    fn turn(cx: &mut Cx<'_>, e: ElementId, ship: ShipId, flags: u16) {
         if cx.element(e).turn_wait() != 0 {
             let wait = cx.element(e).turn_wait() - 1;
             cx.element_mut(e).set_turn_wait(wait);
@@ -150,6 +144,9 @@ pub(crate) mod engine {
             let wait = cx.desc(ship).stats.characteristics.turn_wait;
             cx.element_mut(e).set_turn_wait(wait);
         }
+    }
+
+    fn accelerate(cx: &mut Cx<'_>, e: ElementId, ship: ShipId, flags: u16) {
         if cx.element(e).thrust_wait() != 0 {
             let wait = cx.element(e).thrust_wait() - 1;
             cx.element_mut(e).set_thrust_wait(wait);
@@ -172,6 +169,26 @@ pub(crate) mod engine {
                 cx.spawn_ion_trail(e);
             }
         }
+    }
+
+    pub fn ship_preprocess(cx: &mut Cx<'_>, e: ElementId) {
+        let ship = cx.owner(e);
+        let appearing = cx.element(e).flags & APPEARING as u16 != 0;
+        let mut flags = input_flags(
+            cx.ship(ship).state.status,
+            cx.ship(ship).state.input,
+            appearing,
+        );
+        if appearing && ship_appears(cx, e, ship) {
+            return;
+        }
+        cx.ship_state_mut(ship).status = flags;
+        regenerate_energy(cx, e, ship);
+        if cx.invoke_ship_process(ship, false) {
+            flags = cx.ship(ship).state.status;
+        }
+        turn(cx, e, ship, flags);
+        accelerate(cx, e, ship, flags);
         if cx.world.activity() as u8 <= IN_ENCOUNTER as u8 {
             cx.preprocess_status(e);
         }
