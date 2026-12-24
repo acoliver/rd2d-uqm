@@ -1,4 +1,8 @@
 use super::*;
+use crate::automation::error::AutomationError;
+use crate::automation::scenario::AutomationScene;
+use serde::Deserialize;
+use serde::Serialize;
 
 /// Schema identifier for the resolved scenario recorded in a proof bundle.
 pub const RESOLVED_SCENARIO_SCHEMA: &str = "uqm-resolved-scenario-v2";
