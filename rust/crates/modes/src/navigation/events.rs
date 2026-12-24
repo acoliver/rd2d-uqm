@@ -286,55 +286,65 @@ pub fn dispatch_event(world: &mut World, services: &mut EventServices, selector:
         }
         ADVANCE_PKUNK_MISSION => pkunk(world, services),
         ADVANCE_THRADD_MISSION => thradd(world, services),
-        ZOQFOT_DISTRESS_EVENT => {
-            if at_star(world, ZOQFOT_DEFINED) {
-                relative(world, services, 0, 7, 0, ZOQFOT_DISTRESS_EVENT);
-            } else {
-                set(world, StoryKey::ZOQFOT_DISTRESS, 1);
-                relative(world, services, 6, 0, 0, ZOQFOT_DEATH_EVENT);
-            }
-        }
-        ZOQFOT_DEATH_EVENT => {
-            if at_star(world, ZOQFOT_DEFINED) {
-                relative(world, services, 0, 7, 0, ZOQFOT_DEATH_EVENT);
-            } else if get(world, StoryKey::ZOQFOT_DISTRESS) != 0 {
-                let race = fleet(world, ZOQFOTPIK_SHIP);
-                world.avail_races().get_mut(race).actual_strength = 0;
-                world.avail_races().get_mut(race).allied_state = DEAD_GUY;
-                set(world, StoryKey::ZOQFOT_DISTRESS, 2);
-            }
-        }
-        SHOFIXTI_RETURN_EVENT => {
-            set_race_allied(world, u16::from(SHOFIXTI_SHIP), 1);
-            world.data.game.crew_cost = world.data.game.crew_cost.wrapping_sub(2);
-            set(world, StoryKey::CREW_PURCHASED0, 0);
-            set(world, StoryKey::CREW_PURCHASED1, 0);
-        }
+        ZOQFOT_DISTRESS_EVENT => zoqfot_distress(world, services),
+        ZOQFOT_DEATH_EVENT => zoqfot_death(world, services),
+        SHOFIXTI_RETURN_EVENT => shofixti_return(world),
         ADVANCE_UTWIG_SUPOX_MISSION => utwig_supox(world, services),
-        SPATHI_SHIELD_EVENT => {
-            if at_star(world, SPATHI_DEFINED) {
-                relative(world, services, 0, 7, 0, SPATHI_SHIELD_EVENT);
-            } else {
-                let race = fleet(world, SPATHI_SHIP);
-                if world.avail_races_ref().get(race).actual_strength != 0 {
-                    set_race_allied(world, u16::from(SPATHI_SHIP), 0);
-                    set(world, StoryKey::SPATHI_SHIELDED_SELVES, 1);
-                    world.avail_races().get_mut(race).actual_strength = 0;
-                }
-            }
-        }
+        SPATHI_SHIELD_EVENT => spathi_shield(world, services),
         ADVANCE_ILWRATH_MISSION => ilwrath(world),
         ADVANCE_MYCON_MISSION => mycon(world, services),
         YEHAT_REBEL_EVENT => yehat_rebellion(world),
-        SLYLANDRO_RAMP_DOWN => {
-            let factor = get(world, StoryKey::SLYLANDRO_MULTIPLIER).wrapping_sub(1);
-            if factor != 0 {
-                relative(world, services, 0, 23, 0, SLYLANDRO_RAMP_DOWN);
-            }
-            set(world, StoryKey::SLYLANDRO_MULTIPLIER, factor);
-        }
+        SLYLANDRO_RAMP_DOWN => slylandro_ramp_down(world, services),
         _ => {}
     }
+}
+
+fn zoqfot_distress(world: &mut World, services: &mut EventServices) {
+    if at_star(world, ZOQFOT_DEFINED) {
+        relative(world, services, 0, 7, 0, ZOQFOT_DISTRESS_EVENT);
+    } else {
+        set(world, StoryKey::ZOQFOT_DISTRESS, 1);
+        relative(world, services, 6, 0, 0, ZOQFOT_DEATH_EVENT);
+    }
+}
+
+fn zoqfot_death(world: &mut World, services: &mut EventServices) {
+    if at_star(world, ZOQFOT_DEFINED) {
+        relative(world, services, 0, 7, 0, ZOQFOT_DEATH_EVENT);
+    } else if get(world, StoryKey::ZOQFOT_DISTRESS) != 0 {
+        let race = fleet(world, ZOQFOTPIK_SHIP);
+        world.avail_races().get_mut(race).actual_strength = 0;
+        world.avail_races().get_mut(race).allied_state = DEAD_GUY;
+        set(world, StoryKey::ZOQFOT_DISTRESS, 2);
+    }
+}
+
+fn shofixti_return(world: &mut World) {
+    set_race_allied(world, u16::from(SHOFIXTI_SHIP), 1);
+    world.data.game.crew_cost = world.data.game.crew_cost.wrapping_sub(2);
+    set(world, StoryKey::CREW_PURCHASED0, 0);
+    set(world, StoryKey::CREW_PURCHASED1, 0);
+}
+
+fn spathi_shield(world: &mut World, services: &mut EventServices) {
+    if at_star(world, SPATHI_DEFINED) {
+        relative(world, services, 0, 7, 0, SPATHI_SHIELD_EVENT);
+    } else {
+        let race = fleet(world, SPATHI_SHIP);
+        if world.avail_races_ref().get(race).actual_strength != 0 {
+            set_race_allied(world, u16::from(SPATHI_SHIP), 0);
+            set(world, StoryKey::SPATHI_SHIELDED_SELVES, 1);
+            world.avail_races().get_mut(race).actual_strength = 0;
+        }
+    }
+}
+
+fn slylandro_ramp_down(world: &mut World, services: &mut EventServices) {
+    let factor = get(world, StoryKey::SLYLANDRO_MULTIPLIER).wrapping_sub(1);
+    if factor != 0 {
+        relative(world, services, 0, 23, 0, SLYLANDRO_RAMP_DOWN);
+    }
+    set(world, StoryKey::SLYLANDRO_MULTIPLIER, factor);
 }
 
 fn yehat_rebellion(world: &mut World) {

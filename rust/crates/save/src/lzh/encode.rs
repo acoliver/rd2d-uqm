@@ -9,6 +9,18 @@ pub(super) struct Tree {
     match_length: usize,
 }
 
+/// Length of the match between the strings at `r` and `p`, at most `F`, and the
+/// difference of the first bytes that differ. The first byte is known to match.
+fn compare(text: &[u8; N + F - 1], r: usize, p: usize) -> (usize, i32) {
+    for i in 1..F {
+        let difference = i32::from(text[r + i]) - i32::from(text[p + i]);
+        if difference != 0 {
+            return (i, difference);
+        }
+    }
+    (F, 0)
+}
+
 impl Tree {
     fn new() -> Box<Self> {
         let mut result = Box::new(Self {
@@ -45,14 +57,8 @@ impl Tree {
                 self.dad[r] = p;
                 return;
             }
-            let mut i = 1;
-            while i < F {
-                cmp = i32::from(text[r + i]) - i32::from(text[p + i]);
-                if cmp != 0 {
-                    break;
-                }
-                i += 1;
-            }
+            let (i, difference) = compare(text, r, p);
+            cmp = difference;
             if i > THRESHOLD {
                 let position = ((r.wrapping_sub(p) & (N - 1)) as u16).wrapping_sub(1);
                 if i > self.match_length {
@@ -66,6 +72,11 @@ impl Tree {
                 }
             }
         }
+        self.replace(p, r);
+    }
+
+    /// Puts node `r` in the place of node `p` and removes `p`.
+    fn replace(&mut self, p: usize, r: usize) {
         self.dad[r] = self.dad[p];
         self.lson[r] = self.lson[p];
         self.rson[r] = self.rson[p];
