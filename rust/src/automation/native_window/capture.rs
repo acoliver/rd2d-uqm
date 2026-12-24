@@ -47,6 +47,21 @@ pub fn capture_native_window(
         .arg(format!("-l{window_id}"))
         .arg(path);
     sys::process::limit_file_size_before_exec(&mut command, contract.capture_budget_bytes);
+    let supervised = supervise_screencapture(command, executable_digest, &scratch, contract);
+    let _ = fs::remove_dir_all(&scratch);
+    supervised?;
+    let bytes = read_regular_nofollow_bounded(path, contract.capture_budget_bytes)
+        .map_err(|error| NativeWindowObserverError::Os(format!("read screenshot: {error}")))?;
+    decode_png_bounded(&bytes, contract.capture_budget_bytes).map(|_| ())
+}
+
+#[cfg(target_os = "macos")]
+fn supervise_screencapture(
+    command: std::process::Command,
+    executable_digest: String,
+    scratch: &Path,
+    contract: NativeWindowRuntimeContract,
+) -> Result<(), NativeWindowObserverError> {
     let session = ChildSession::spawn(
         command,
         ChildSessionConfig {
@@ -58,47 +73,27 @@ pub fn capture_native_window(
             grace: contract.capture_kill_grace(),
             executable_digest,
         },
-    );
-    let outcome = match session {
-        Ok(session) => session.finish(),
-        Err(error) => {
-            let _ = fs::remove_dir_all(&scratch);
-            return Err(NativeWindowObserverError::Os(format!(
-                "launch screencapture: {error}"
-            )));
-        }
-    };
-    let _ = fs::remove_dir_all(&scratch);
-    match outcome {
-        Ok(receipt) if receipt.exit_code == Some(0) && receipt.signal.is_none() => {}
-        Ok(receipt) => {
-            return Err(NativeWindowObserverError::Os(format!(
-                "screencapture exited with code {:?}, signal {:?}",
-                receipt.exit_code, receipt.signal
-            )));
-        }
-        Err(failure) => {
-            return match failure.error {
-                ChildSessionError::BudgetExceeded { stream } => {
-                    Err(NativeWindowObserverError::OutputLimit {
-                        stream: format!("{stream:?}").to_ascii_lowercase(),
-                        limit_bytes: contract.observer_response_budget_bytes,
-                    })
+    )
+    .map_err(|error| NativeWindowObserverError::Os(format!("launch screencapture: {error}")))?;
+    match session.finish() {
+        Ok(receipt) if receipt.exit_code == Some(0) && receipt.signal.is_none() => Ok(()),
+        Ok(receipt) => Err(NativeWindowObserverError::Os(format!(
+            "screencapture exited with code {:?}, signal {:?}",
+            receipt.exit_code, receipt.signal
+        ))),
+        Err(failure) => Err(match failure.error {
+            ChildSessionError::BudgetExceeded { stream } => {
+                NativeWindowObserverError::OutputLimit {
+                    stream: format!("{stream:?}").to_ascii_lowercase(),
+                    limit_bytes: contract.observer_response_budget_bytes,
                 }
-                ChildSessionError::Timeout { .. } => {
-                    Err(NativeWindowObserverError::CaptureTimedOut(format!(
-                        "supervise screencapture: {failure}"
-                    )))
-                }
-                _ => Err(NativeWindowObserverError::Os(format!(
-                    "supervise screencapture: {failure}"
-                ))),
-            };
-        }
+            }
+            ChildSessionError::Timeout { .. } => NativeWindowObserverError::CaptureTimedOut(
+                format!("supervise screencapture: {failure}"),
+            ),
+            _ => NativeWindowObserverError::Os(format!("supervise screencapture: {failure}")),
+        }),
     }
-    let bytes = read_regular_nofollow_bounded(path, contract.capture_budget_bytes)
-        .map_err(|error| NativeWindowObserverError::Os(format!("read screenshot: {error}")))?;
-    decode_png_bounded(&bytes, contract.capture_budget_bytes).map(|_| ())
 }
 
 pub(crate) fn decode_png_bounded(
