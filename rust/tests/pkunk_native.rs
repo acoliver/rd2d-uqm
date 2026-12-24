@@ -1,12 +1,9 @@
 //! Exercise the Pkunk descriptor and callbacks against the linked engine.
 #![forbid(unsafe_code)]
 
-#[path = "support/battle.rs"]
-mod battle;
-#[path = "support/battle_context.rs"]
-mod battle_context;
-#[path = "support/special_hooks.rs"]
-mod special_hooks;
+use uqm_modes::fixtures::battle;
+use uqm_modes::fixtures::battle_context;
+use uqm_modes::fixtures::special_hooks;
 
 use crate::battle_context::random;
 use crate::battle_context::seed_random;
@@ -1682,5 +1679,4 @@ fn ai_finishes_with_the_shared_pass_after_deciding_on_the_taunt() {
     })
 }
 
-#[path = "support/hooks.rs"]
-mod hooks;
+use uqm_modes::fixtures::hooks;

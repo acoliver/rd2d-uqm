@@ -1,10 +1,6 @@
 //! Live Umgah callbacks, private cone state, collision cleanup and AI RNG order.
 #![forbid(unsafe_code)]
 
-#[path = "support/battle.rs"]
-mod battle;
-#[path = "support/battle_context.rs"]
-mod battle_context;
 use crate::battle_context::random;
 use crate::battle_context::seed_random;
 use battle::{Battle, PoolElement, Ship};
@@ -39,8 +35,9 @@ use uqm_engine::graphics::geometry::Point;
 use uqm_engine::math::arctan;
 use uqm_engine::math::velocity::VelocityDesc;
 use uqm_engine::species::species_id::SPECIES_ID_UMGAH_ID;
-#[path = "support/special_hooks.rs"]
-mod special_hooks;
+use uqm_modes::fixtures::battle;
+use uqm_modes::fixtures::battle_context;
+use uqm_modes::fixtures::special_hooks;
 
 use uqm_content::ships::native::{cosine, facing_to_angle, sine};
 
@@ -1069,5 +1066,4 @@ fn previous_facing(ship: &mut Ship<'_>) -> Option<u16> {
     previous_facing
 }
 
-#[path = "support/hooks.rs"]
-mod hooks;
+use uqm_modes::fixtures::hooks;

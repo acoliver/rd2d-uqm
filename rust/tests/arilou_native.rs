@@ -1,12 +1,6 @@
 //! Exercise the Arilou live descriptor and registered callbacks against the linked engine.
 #![forbid(unsafe_code)]
 
-#[path = "support/battle.rs"]
-mod battle;
-#[path = "support/battle_context.rs"]
-mod battle_context;
-#[path = "support/special_hooks.rs"]
-mod special_hooks;
 use crate::battle_context::random;
 use crate::battle_context::seed_random;
 use battle::FrameSet;
@@ -27,6 +21,9 @@ use uqm_engine::battle::STAMP_PRIMITIVE;
 use uqm_engine::graphics::drawable::FrameId;
 use uqm_engine::graphics::geometry::Point;
 use uqm_engine::species::species_id::SPECIES_ID_ARILOU_ID;
+use uqm_modes::fixtures::battle;
+use uqm_modes::fixtures::battle_context;
+use uqm_modes::fixtures::special_hooks;
 
 fn index_of(frame: FrameId) -> u16 {
     frame.index()

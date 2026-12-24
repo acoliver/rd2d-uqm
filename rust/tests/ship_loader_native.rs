@@ -3,16 +3,14 @@ use uqm_content::ships::load_descriptor;
 use uqm_engine::collections::observation::{Event, Sink};
 use uqm_engine::species::species_id::SPECIES_ID_NUM_SPECIES_ID;
 use uqm_engine::species::Species;
-#[path = "support/battle_context.rs"]
-mod battle_context;
+use uqm_modes::fixtures::battle_context;
 
-#[path = "support/battle.rs"]
-mod battle;
 use battle::Battle;
 use std::{
     ffi::CString,
     sync::atomic::{AtomicUsize, Ordering},
 };
+use uqm_modes::fixtures::battle;
 
 static UNINIT: AtomicUsize = AtomicUsize::new(0);
 thread_local! {

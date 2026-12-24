@@ -13,6 +13,11 @@ use super::{OutputReadback, WindowToken};
 use super::{RestoreArmed, RestoreDeliveryStatus, WindowSurfaceChange};
 use crate::observe_port::ShipSpinInvocation;
 
+/// The native-window evidence triple: the window's owned token, its OS
+/// window number and client bounds `(x, y, width, height)`.
+#[cfg(feature = "debug-process")]
+pub type NativeWindowInfo = (WindowToken, u32, (i32, i32, u32, u32));
+
 /// One layer of a presented frame, drawn in order.
 pub enum Layer<'a> {
     /// A screen canvas at `alpha`, whole or clipped to `rect`.
@@ -123,7 +128,7 @@ pub trait Display {
     /// window first. The OS window number is the platform's native evidence
     /// identity (for example the macOS NSWindow number), not a token.
     #[cfg(feature = "debug-process")]
-    fn native_window(&mut self, show: bool) -> (WindowToken, u32, (i32, i32, u32, u32));
+    fn native_window(&mut self, show: bool) -> NativeWindowInfo;
 
     /// The output-sized pixels of the last successful final pass, bound to
     /// the committed generation, for proof builds. Unsupported displays

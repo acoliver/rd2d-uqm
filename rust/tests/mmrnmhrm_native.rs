@@ -1,14 +1,10 @@
 //! Exercise the Mmrnmhrm callbacks through the linked engine ABI.
 #![forbid(unsafe_code)]
 
-#[path = "support/battle.rs"]
-mod battle;
-#[path = "support/battle_context.rs"]
-mod battle_context;
 use battle::*;
+use uqm_modes::fixtures::battle;
+use uqm_modes::fixtures::battle_context;
 
-#[path = "support/special_hooks.rs"]
-mod special_hooks;
 use uqm_engine::battle::ai_constants::{
     FIRES_FORE, IGNORE_SIMILAR, IMMEDIATE_WEAPON, SEEKING_WEAPON, SPECIAL,
 };
@@ -19,6 +15,7 @@ use uqm_engine::battle::record::{CharacteristicRecord, RaceDescriptor};
 use uqm_engine::battle::RaceState;
 use uqm_engine::graphics::geometry::Point;
 use uqm_engine::species::species_id::SPECIES_ID_MMRNMHRM_ID;
+use uqm_modes::fixtures::special_hooks;
 
 use battle::Battle as Battlefield;
 
@@ -386,5 +383,4 @@ fn alternate(desc: &RaceDescriptor) -> CharacteristicRecord {
     alternate
 }
 
-#[path = "support/hooks.rs"]
-mod hooks;
+use uqm_modes::fixtures::hooks;

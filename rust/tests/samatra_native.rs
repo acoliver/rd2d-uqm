@@ -314,13 +314,11 @@ fn assigned_races_use_native_dispatch() {
     }
 }
 
-#[path = "support/battle_context.rs"]
-mod battle_context;
+use uqm_modes::fixtures::battle_context;
 
-#[path = "support/battle.rs"]
-mod battle;
 use battle::*;
 use uqm_engine::state::game_state_keys::set_game_state;
+use uqm_modes::fixtures::battle;
 
 fn boss(battle: &Battle) -> Ship<'_> {
     let mut ship = Ship::with_frames(
@@ -589,5 +587,4 @@ fn sentinel_recoil_stuns_live_player_caps_velocity_and_preserves_sentinel() {
     })
 }
 
-#[path = "support/hooks.rs"]
-mod hooks;
+use uqm_modes::fixtures::hooks;

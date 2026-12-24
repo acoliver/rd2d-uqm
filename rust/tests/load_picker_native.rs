@@ -1,9 +1,8 @@
 //! Real virtual controls, restart dispatch, input reset and save enumeration.
 #![forbid(unsafe_code)]
-#[path = "support/battle_context.rs"]
-mod battle_context;
 use uqm_engine::input_port::frames::Target;
 use uqm_engine::save::slots::SlotPreview;
+use uqm_modes::fixtures::battle_context;
 use uqm_modes::front_end::gameopt::{picker_action, PickerAction};
 use uqm_modes::input::{flush_input, update_input_state};
 use uqm_rust::{

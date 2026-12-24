@@ -1,16 +1,15 @@
-#![allow(
-    dead_code,
-    reason = "shared fixture API used by independent race test binaries"
-)]
 //! Battle fixtures addressed by element and ship ids.
 //!
 //! `get` copies a record out of the fixture, so reads never hold a borrow.
 //! `get_mut`, `prim_mut` and the `Ship`/`Object` record accessors lend the live
 //! record until the returned guard drops; holding one across an engine call
 //! panics with "fixture context is already lent".
-use crate::battle_context::random;
-use crate::battle_context::seed_random;
+use super::battle_context::random;
+use super::battle_context::seed_random;
+use crate::battle::process_native::init_display_list;
+use crate::battle::AiOps;
 use std::cell::RefMut;
+use std::marker::PhantomData;
 use std::rc::Rc;
 use uqm_engine::battle::flags::NORMAL_LIFE;
 use uqm_engine::battle::flags::PLAYER_SHIP;
@@ -25,8 +24,6 @@ use uqm_engine::graphics::drawable::FrameId;
 use uqm_engine::graphics::geometry::Point;
 use uqm_engine::math::velocity::VelocityDesc;
 use uqm_engine::species::species_id::SPECIES_ID_VUX_ID;
-use uqm_modes::battle::process_native::init_display_list;
-use uqm_modes::battle::AiOps;
 
 /// A copy of a fixture record. It cannot be written, so a write meant for the
 /// live record fails to compile instead of being lost.
@@ -47,7 +44,7 @@ pub fn get(id: ElementId) -> Snapshot<ElementRecord> {
 /// Lend a live element record until the guard drops.
 #[track_caller]
 pub fn get_mut(id: ElementId) -> RefMut<'static, ElementRecord> {
-    RefMut::map(crate::battle_context::kernel(), |kernel| {
+    RefMut::map(super::battle_context::kernel(), |kernel| {
         kernel.fixture_elements().fixture_record_mut(id)
     })
 }
@@ -61,54 +58,54 @@ pub fn prim(id: ElementId) -> Snapshot<DisplayPrimitive> {
 /// Lend an element's display primitive until the guard drops.
 #[track_caller]
 pub fn prim_mut(id: ElementId) -> RefMut<'static, DisplayPrimitive> {
-    RefMut::map(crate::battle_context::kernel(), |kernel| {
+    RefMut::map(super::battle_context::kernel(), |kernel| {
         let index = kernel.fixture_elements().fixture_record_mut(id).prim_index;
         kernel.display.get_mut(index)
     })
 }
 
 #[track_caller]
-fn ship_record(id: ShipId) -> RefMut<'static, ShipRecord> {
-    RefMut::map(crate::battle_context::kernel(), |kernel| {
+pub(super) fn ship_record(id: ShipId) -> RefMut<'static, ShipRecord> {
+    RefMut::map(super::battle_context::kernel(), |kernel| {
         kernel.fixture_ship_mut(id)
     })
 }
 
 pub fn plot_intercept(a: ElementId, b: ElementId, turns: u16, margin: u16) -> u16 {
-    crate::battle_context::with(|cx| {
+    super::battle_context::with(|cx| {
         cx.plot_intercept(&cx.weapon_origin(a), &cx.weapon_origin(b), turns, margin)
     })
 }
 
 pub fn head() -> Option<ElementId> {
-    crate::battle_context::with(|cx| cx.elements().head())
+    super::battle_context::with(|cx| cx.elements().head())
 }
 
 pub fn tail() -> Option<ElementId> {
-    crate::battle_context::with(|cx| cx.elements().tail())
+    super::battle_context::with(|cx| cx.elements().tail())
 }
 
 pub fn succ(id: ElementId) -> Option<ElementId> {
-    crate::battle_context::with(|cx| cx.elements().succ(id))
+    super::battle_context::with(|cx| cx.elements().succ(id))
 }
 
 pub fn pred(id: ElementId) -> Option<ElementId> {
-    crate::battle_context::with(|cx| cx.elements().pred(id))
+    super::battle_context::with(|cx| cx.elements().pred(id))
 }
 
 pub struct Battle;
 impl Battle {
     pub fn new(capacity: u16) -> Self {
-        crate::battle_context::with(|cx| {
+        super::battle_context::with(|cx| {
             cx.kernel_mut()
                 .reset_element_capacity(usize::from(capacity));
         });
-        crate::battle_context::with(|cx| {
+        super::battle_context::with(|cx| {
             for side in 0..2 {
                 cx.kernel_mut().reset_ship_capacity(side, 32);
             }
         });
-        crate::battle_context::with(|cx| {
+        super::battle_context::with(|cx| {
             let scaled = cx.kernel_mut().configuration.preferences().melee_scale == 0;
             init_display_list(cx, scaled);
         });
@@ -117,8 +114,8 @@ impl Battle {
 }
 impl Drop for Battle {
     fn drop(&mut self) {
-        crate::battle_context::with(|cx| cx.kernel_mut().reset_element_capacity(0));
-        crate::battle_context::with(|cx| {
+        super::battle_context::with(|cx| cx.kernel_mut().reset_element_capacity(0));
+        super::battle_context::with(|cx| {
             for side in 0..2 {
                 cx.kernel_mut().reset_ship_capacity(side, 0);
             }
@@ -127,15 +124,15 @@ impl Drop for Battle {
 }
 
 fn alloc_element() -> ElementId {
-    crate::battle_context::with(|cx| cx.alloc_element())
+    super::battle_context::with(|cx| cx.alloc_element())
         .unwrap_or_else(|| panic!("fixture element pool exhausted"))
 }
 
 fn release_element(id: ElementId) {
-    crate::battle_context::with(|cx| {
+    super::battle_context::with(|cx| {
         if cx.elements().contains(id) {
             if cx.elements().linked(id) {
-                uqm_modes::battle::sounds::engine::unlink(cx, id);
+                crate::battle::sounds::engine::unlink(cx, id);
             }
             cx.dispose(id);
         }
@@ -143,16 +140,16 @@ fn release_element(id: ElementId) {
 }
 
 pub struct Ship<'a> {
-    battle: &'a Battle,
+    battle: PhantomData<&'a Battle>,
     pub id: ElementId,
     pub ship_id: ShipId,
     frames: Option<[FrameSet; 3]>,
     queued: bool,
 }
 impl<'a> Ship<'a> {
-    pub fn bare(battle: &'a Battle, species: u32, player: i16) -> Self {
+    pub fn bare(_: &'a Battle, species: u32, player: i16) -> Self {
         let descriptor = Box::new(descriptor(species));
-        let ship_id = crate::battle_context::with(|cx| {
+        let ship_id = super::battle_context::with(|cx| {
             let mut ships = cx.kernel.ships(player as usize);
             let link = ships
                 .alloc()
@@ -174,7 +171,7 @@ impl<'a> Ship<'a> {
         }
         ship_record(ship_id).ship_element = Some(id);
         Self {
-            battle,
+            battle: PhantomData,
             id,
             ship_id,
             frames: None,
@@ -188,7 +185,7 @@ impl<'a> Ship<'a> {
     ) -> Self {
         let mut ship = Self::bare(battle, SPECIES_ID_VUX_ID, player);
         let descriptor =
-            crate::battle_context::with(|cx| (race.descriptor)(cx.world).into_legacy());
+            super::battle_context::with(|cx| (race.descriptor)(cx.world).into_legacy());
         *ship.descriptor_mut() = descriptor;
         ship
     }
@@ -249,7 +246,7 @@ impl<'a> Ship<'a> {
     }
     pub fn set_frame_bounds(&mut self, role: usize, index: usize, bounds: [i16; 2]) {
         self.raw_frame(role, index).set_bounds(
-            &crate::battle_context::renderer(),
+            &super::battle_context::renderer(),
             uqm_engine::graphics::geometry::Extent::new(bounds[0], bounds[1]),
         );
     }
@@ -259,13 +256,13 @@ impl<'a> Ship<'a> {
     }
     /// Run the ship's AI on `subject` and write the evaluated subject back to it.
     pub fn think(&mut self, subject: ElementId, concerns: &mut [Concern], count: u16) {
-        let mut value = crate::battle_context::with(|cx| cx.weapon_origin(subject));
+        let mut value = super::battle_context::with(|cx| cx.weapon_origin(subject));
         self.intelligence_subject(&mut value, concerns, count);
         *get_mut(subject) = value.into();
     }
     pub fn set_hot_spot(&mut self, role: usize, index: usize, hot_spot: [i16; 2]) {
         self.raw_frame(role, index).set_hot_spot(
-            &crate::battle_context::renderer(),
+            &super::battle_context::renderer(),
             uqm_engine::graphics::geometry::Point {
                 x: hot_spot[0],
                 y: hot_spot[1],
@@ -274,7 +271,7 @@ impl<'a> Ship<'a> {
     }
     /// Spawn this ship's weapons from `source` without adopting them.
     pub fn initialize_from(&self, source: ElementId, expected: u16) -> Vec<Option<ElementId>> {
-        crate::battle_context::with(|cx| {
+        super::battle_context::with(|cx| {
             let origin = cx.weapon_origin(source);
             let out = cx.spawn_weapons(self.ship_id, origin);
             assert_eq!(out.len(), usize::from(expected));
@@ -283,13 +280,13 @@ impl<'a> Ship<'a> {
     }
     pub fn frame(&self, role: usize, index: u16) -> uqm_engine::battle::views::FrameSelection {
         self.assert_live();
-        crate::battle_context::with(|cx| {
+        super::battle_context::with(|cx| {
             cx.absolute_frame(cx.ship_frame(self.ship_id, role), index)
         })
     }
     pub fn frame_set(&self, role: usize) -> uqm_engine::battle::views::Frames {
         self.assert_live();
-        crate::battle_context::with(|cx| cx.ship_frame_set(self.ship_id, role))
+        super::battle_context::with(|cx| cx.ship_frame_set(self.ship_id, role))
     }
     pub fn queue(&mut self) {
         assert!(!self.queued);
@@ -298,7 +295,7 @@ impl<'a> Ship<'a> {
     }
     #[track_caller]
     fn assert_live(&self) {
-        crate::battle_context::with(|cx| {
+        super::battle_context::with(|cx| {
             assert!(cx.elements().contains(self.id), "retired fixture record")
         });
     }
@@ -325,7 +322,7 @@ impl<'a> Ship<'a> {
         })
     }
     pub fn snapshot(&self) -> uqm_engine::battle::views::ElementState {
-        crate::battle_context::with(|cx| cx.element(self.id))
+        super::battle_context::with(|cx| cx.element(self.id))
     }
     pub fn ship_frames(&self) -> uqm_engine::battle::views::Frames {
         self.frame_set(0)
@@ -350,13 +347,13 @@ impl<'a> Ship<'a> {
         self.process(true);
     }
     fn process(&mut self, post: bool) {
-        crate::battle_context::with(|cx| {
+        super::battle_context::with(|cx| {
             uqm_engine::battle::Cx::invoke_ship_process(cx, self.ship_id, post);
         });
     }
     /// Spawn this ship's weapons and adopt them as its own.
     pub fn weapon(&mut self, expected: u16) -> Vec<Option<ElementId>> {
-        crate::battle_context::with(|cx| {
+        super::battle_context::with(|cx| {
             let origin = cx.weapon_origin(self.id);
             let out = uqm_engine::battle::Cx::spawn_weapons(cx, self.ship_id, origin);
             assert_eq!(out.len(), usize::from(expected));
@@ -371,7 +368,7 @@ impl<'a> Ship<'a> {
     }
     pub fn subject(&self) -> uqm_engine::battle::Subject {
         self.assert_live();
-        crate::battle_context::with(|cx| cx.weapon_origin(self.id))
+        super::battle_context::with(|cx| cx.weapon_origin(self.id))
     }
     pub fn intelligence_subject(
         &mut self,
@@ -379,7 +376,7 @@ impl<'a> Ship<'a> {
         concerns: &mut [Concern],
         count: u16,
     ) {
-        crate::battle_context::with(|cx| {
+        super::battle_context::with(|cx| {
             cx.invoke_intelligence(self.ship_id, subject, concerns, count);
         });
     }
@@ -390,7 +387,7 @@ impl<'a> Ship<'a> {
             .as_deref()
             .and_then(|descriptor| descriptor.race);
         if let Some(uninit) = race.and_then(|race| race.uninit) {
-            crate::battle_context::with(|cx| {
+            super::battle_context::with(|cx| {
                 let mut stats = cx.race_stats(self.ship_id);
                 (uninit.call)(cx.world, &mut stats);
                 *cx.race_stats_mut(self.ship_id) = stats;
@@ -413,7 +410,7 @@ impl Drop for Ship<'_> {
     fn drop(&mut self) {
         self.uninit();
         release_element(self.id);
-        crate::battle_context::with(|cx| {
+        super::battle_context::with(|cx| {
             let mut ships = cx.kernel.ships(self.ship_id.side() as usize);
             let link = ships.link(self.ship_id);
             if ships.linked(link) {
@@ -426,33 +423,31 @@ impl Drop for Ship<'_> {
 pub fn descriptor(species: u32) -> RaceDescriptor {
     let species = uqm_engine::species::Species::from_id(species)
         .unwrap_or_else(|| panic!("fixture species {species} has no definition"));
-    crate::battle_context::with(|cx| {
+    super::battle_context::with(|cx| {
         uqm_content::ships::races::descriptor(cx.world, species).into_legacy()
     })
 }
 
 pub fn call_element(name: &str, id: ElementId) {
-    crate::battle_context::with(|cx| {
+    super::battle_context::with(|cx| {
         let e = &cx.elements()[id];
         let callback = [e.state.pre, e.state.post, e.state.death]
             .into_iter()
             .flatten()
             .find(|h| h.id == name)
             .unwrap_or_else(|| panic!("{}", "named hook installed on element"));
-        uqm_modes::battle::process_native::invoke_element::invoke_element(cx, callback, id);
+        crate::battle::process_native::invoke_element::invoke_element(cx, callback, id);
     });
 }
 
 pub fn call_collision(name: &str, a: ElementId, pa: &mut Point, b: ElementId, pb: &mut Point) {
-    crate::battle_context::with(|cx| {
+    super::battle_context::with(|cx| {
         let hook = cx
             .element(a)
             .collide
             .unwrap_or_else(|| panic!("{}", "installed collision hook"));
         assert_eq!(hook.id, name, "named collision installed on element");
-        uqm_modes::battle::process_native::invoke_collision::invoke_collision(
-            cx, hook, a, pa, b, pb,
-        );
+        crate::battle::process_native::invoke_collision::invoke_collision(cx, hook, a, pa, b, pb);
     })
 }
 
@@ -493,7 +488,7 @@ impl FrameSet {
 }
 /// The display queue from head to tail.
 pub fn queued() -> Vec<ElementId> {
-    crate::battle_context::with(|cx| queued_in(cx))
+    super::battle_context::with(|cx| queued_in(cx))
 }
 pub fn queued_in(cx: &uqm_engine::battle::Cx<'_>) -> Vec<ElementId> {
     let mut all = Vec::new();
@@ -519,8 +514,8 @@ pub fn velocity(v: &VelocityDesc) -> [i32; 9] {
     ]
 }
 pub fn toward(speed: i16, face: u16) -> [i32; 9] {
-    let mut v = uqm_modes::battle::velocity::VelocityDesc::new();
-    uqm_modes::battle::velocity::set_velocity_vector(&mut v, speed, face);
+    let mut v = crate::battle::velocity::VelocityDesc::new();
+    crate::battle::velocity::set_velocity_vector(&mut v, speed, face);
     velocity(&v)
 }
 pub fn with_rng<T>(seed: u32, draws: usize, run: impl FnOnce() -> T) -> T {
@@ -537,13 +532,13 @@ pub fn with_rng<T>(seed: u32, draws: usize, run: impl FnOnce() -> T) -> T {
 
 /// An element allocated for the fixture; it is disposed when the owner drops.
 pub struct Object<'a> {
-    battle: &'a Battle,
+    battle: PhantomData<&'a Battle>,
     pub id: ElementId,
 }
 impl<'a> Object<'a> {
-    pub fn new(battle: &'a Battle) -> Self {
+    pub fn new(_: &'a Battle) -> Self {
         Self {
-            battle,
+            battle: PhantomData,
             id: alloc_element(),
         }
     }
@@ -559,9 +554,7 @@ impl Drop for Object<'_> {
     }
 }
 
-#[path = "ship_pool.rs"]
-mod ship_pool;
-pub type PoolShip = ship_pool::PoolShip;
+pub use super::ship_pool::PoolShip;
 
 /// An unlinked element slot owned outside any battle fixture value.
 pub struct PoolElement {
@@ -574,6 +567,11 @@ impl PoolElement {
         }
     }
 }
+impl Default for PoolElement {
+    fn default() -> Self {
+        Self::new()
+    }
+}
 impl Drop for PoolElement {
     fn drop(&mut self) {
         release_element(self.id);
@@ -581,7 +579,7 @@ impl Drop for PoolElement {
 }
 
 pub fn put(id: ElementId) {
-    crate::battle_context::with(|cx| cx.put(id));
+    super::battle_context::with(|cx| cx.put(id));
 }
 
 pub struct NativeFrameSet(uqm_engine::graphics::drawable::LoadedDrawable);
@@ -589,7 +587,7 @@ impl NativeFrameSet {
     pub fn new(count: u16) -> Self {
         Self(
             uqm_engine::graphics::drawable::LoadedDrawable::create(
-                &crate::battle_context::renderer(),
+                &super::battle_context::renderer(),
                 0,
                 4,
                 4,

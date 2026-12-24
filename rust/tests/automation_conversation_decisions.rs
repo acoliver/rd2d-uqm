@@ -109,5 +109,4 @@ fn conversation_decisions_follow_the_script_step_in_hand() {
     });
 }
 
-#[path = "support/battle_context.rs"]
-mod battle_context;
+use uqm_modes::fixtures::battle_context;

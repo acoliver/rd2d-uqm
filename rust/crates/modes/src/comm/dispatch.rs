@@ -396,7 +396,6 @@ pub(crate) fn clone_npc_fragment(
 ///
 /// The normal game-loop state machine performs the subsequent encounter and
 /// communication dispatch; this helper only constructs the race-23 queue.
-#[cfg_attr(test, allow(dead_code))]
 pub fn prepare_automation_sol_probe_encounter(world: &mut World) -> Result<(), &'static str> {
     world.npc_built_ships().reinit();
     if clone_npc_fragment(world, ship::URQUAN_DRONE_SHIP, 0).is_none() {
@@ -440,7 +439,6 @@ pub fn prepare_samatra_dev_fixture(
 ///
 /// # Safety
 /// The star map must be initialized.
-#[cfg_attr(test, allow(dead_code))]
 pub fn place_flagship_at_star(world: &mut World, location: (i16, i16)) -> Result<(), &'static str> {
     let universe = CPoint {
         x: location.0,

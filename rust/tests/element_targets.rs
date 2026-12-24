@@ -1,8 +1,6 @@
 #![forbid(unsafe_code)]
-#[path = "support/battle.rs"]
-mod battle;
-#[path = "support/battle_context.rs"]
-mod battle_context;
+use uqm_modes::fixtures::battle;
+use uqm_modes::fixtures::battle_context;
 
 #[test]
 fn target_identity_does_not_rebind_when_its_slot_is_reused() {

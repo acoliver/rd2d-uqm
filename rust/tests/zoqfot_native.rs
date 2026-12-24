@@ -1,9 +1,6 @@
 #![forbid(unsafe_code)]
-#[path = "support/battle_context.rs"]
-mod battle_context;
+use uqm_modes::fixtures::battle_context;
 
-#[path = "support/battle.rs"]
-mod battle;
 use crate::battle_context::random;
 use crate::battle_context::seed_random;
 use battle::*;
@@ -22,6 +19,7 @@ use uqm_engine::math::battle_types::ONE_SHIFT;
 use uqm_engine::math::velocity::VelocityDesc;
 use uqm_engine::math::velocity::VELOCITY_SHIFT;
 use uqm_engine::species::species_id::SPECIES_ID_ZOQFOTPIK_ID;
+use uqm_modes::fixtures::battle;
 #[test]
 fn descriptor_and_spit_animation_preserve_jitter_rng_and_speed() {
     battle_context::run(|_| {
@@ -228,5 +226,4 @@ fn ai_tongue_range_and_facing_suppress_spit_without_energy_gate() {
     })
 }
 
-#[path = "support/hooks.rs"]
-mod hooks;
+use uqm_modes::fixtures::hooks;

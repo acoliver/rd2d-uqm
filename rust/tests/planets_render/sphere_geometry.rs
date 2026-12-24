@@ -25,7 +25,7 @@ impl<'a> SavedState<'a> {
 
 pub fn rust_matches_fixture_without_rng_effects(rng: &RandomContext) {
     let saved = SavedState::snapshot(rng);
-    assert_eq!(super::ScreenWidth, 320, "native runtime logical width");
+    assert_eq!(super::SCREEN_WIDTH, 320, "native runtime logical width");
     saved.check();
     cases::check_fixture(&cases::rust_output());
     saved.check();

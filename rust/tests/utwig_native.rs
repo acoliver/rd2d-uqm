@@ -1,11 +1,6 @@
 #![forbid(unsafe_code)]
-#[path = "support/battle_context.rs"]
-mod battle_context;
+use uqm_modes::fixtures::battle_context;
 
-#[path = "support/battle.rs"]
-mod battle;
-#[path = "support/special_hooks.rs"]
-mod special_hooks;
 use crate::battle_context::random;
 use crate::battle_context::seed_random;
 use battle::*;
@@ -28,6 +23,8 @@ use uqm_engine::math::battle_types::ONE_SHIFT;
 use uqm_engine::math::battle_types::QUADRANT;
 use uqm_engine::math::velocity::VELOCITY_SHIFT;
 use uqm_engine::species::species_id::SPECIES_ID_UTWIG_ID;
+use uqm_modes::fixtures::battle;
+use uqm_modes::fixtures::special_hooks;
 
 #[test]
 fn descriptor_and_six_lance_order_and_coordinates() {
@@ -261,5 +258,4 @@ fn lance_allocation_failure_still_returns_six_slots() {
     })
 }
 
-#[path = "support/hooks.rs"]
-mod hooks;
+use uqm_modes::fixtures::hooks;

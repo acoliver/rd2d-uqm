@@ -1,9 +1,6 @@
 #![forbid(unsafe_code)]
-#[path = "support/battle_context.rs"]
-mod battle_context;
+use uqm_modes::fixtures::battle_context;
 
-#[path = "support/battle.rs"]
-mod battle;
 use crate::battle_context::random;
 use crate::battle_context::seed_random;
 use battle::*;
@@ -31,6 +28,7 @@ use uqm_engine::math::battle_types::ONE_SHIFT;
 use uqm_engine::math::velocity::VELOCITY_SHIFT;
 use uqm_engine::species::species_id::SPECIES_ID_VUX_ID;
 use uqm_engine::world::activity::activity_kinds::IN_ENCOUNTER;
+use uqm_modes::fixtures::battle;
 #[test]
 fn descriptor_laser_and_limpet_launch() {
     battle_context::run(|_| {
@@ -261,5 +259,4 @@ fn ai_changes_threat_state_and_uses_turning_energy_threshold() {
     })
 }
 
-#[path = "support/hooks.rs"]
-mod hooks;
+use uqm_modes::fixtures::hooks;

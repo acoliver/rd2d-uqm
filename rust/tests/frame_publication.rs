@@ -1,9 +1,8 @@
 //! Publication order through the production typed frame driver, without a window.
 #![forbid(unsafe_code)]
-#[path = "support/battle_context.rs"]
-mod battle_context;
 use std::cell::RefCell;
 use uqm_engine::observe::{CheckpointView, Injected, InputView, Io, Observer, Presented};
+use uqm_modes::fixtures::battle_context;
 use uqm_modes::input::frame::PresentationBoundary;
 
 thread_local! { static EVENTS: RefCell<Vec<&'static str>> = const { RefCell::new(Vec::new()) }; }

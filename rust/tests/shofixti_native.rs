@@ -27,11 +27,9 @@ use uqm_engine::world::activity::activity_flags::CHECK_ABORT;
 use uqm_engine::world::activity::activity_flags::IN_BATTLE;
 use uqm_engine::world::activity::activity_kinds::IN_ENCOUNTER;
 use uqm_engine::world::activity::activity_kinds::SUPER_MELEE;
+use uqm_modes::fixtures::battle;
+use uqm_modes::fixtures::battle_context;
 use uqm_modes::supermelee::native::battle_picker::live::FleetSelection;
-#[path = "support/battle.rs"]
-mod battle;
-#[path = "support/battle_context.rs"]
-mod battle_context;
 
 use uqm_content::ships::native::{cosine, facing_to_angle, sine};
 use uqm_modes::battle::tactrans_native::reset_winner;
@@ -1022,5 +1020,4 @@ fn glory_mutual_loss_applies_both_rosters_and_selects_both_replacements() {
     })
 }
 
-#[path = "support/hooks.rs"]
-mod hooks;
+use uqm_modes::fixtures::hooks;

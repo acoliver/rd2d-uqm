@@ -63,9 +63,8 @@ enum Phase {
 impl InvocationState {
     pub(super) fn begin() -> (RestoreInvocation, Self) {
         static NEXT: AtomicU64 = AtomicU64::new(1);
-        #[allow(deprecated)] // fetch_update also supports the older toolchains.
         let id = RestoreInvocation(RestoreIdentity::Scratch(
-            NEXT.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |id| id.checked_add(1))
+            NEXT.try_update(Ordering::Relaxed, Ordering::Relaxed, |id| id.checked_add(1))
                 .unwrap_or_else(|_| panic!("restore invocation IDs exhausted")),
         ));
         Self::with_id(id)

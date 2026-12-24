@@ -1,11 +1,9 @@
 //! Mycon native entry point and callbacks linked against the engine archive.
 #![forbid(unsafe_code)]
 
-#[path = "support/battle.rs"]
-mod battle;
-#[path = "support/battle_context.rs"]
-mod battle_context;
 use battle::*;
+use uqm_modes::fixtures::battle;
+use uqm_modes::fixtures::battle_context;
 
 use uqm_engine::battle::ai_constants::{FIRES_FORE, SEEKING_WEAPON, SPECIAL};
 use uqm_engine::battle::ElementId;
@@ -118,5 +116,4 @@ fn plasma_launch_and_postprocess_boundaries_match_c() {
     })
 }
 
-#[path = "support/hooks.rs"]
-mod hooks;
+use uqm_modes::fixtures::hooks;

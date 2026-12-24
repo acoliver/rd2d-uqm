@@ -1,8 +1,9 @@
 //! Invoke the production Rust Sol orbital slot, using the existing DEBUG
 //! universe traversal exit in `LoadPlanet`. No surface/display interposition.
 
-use super::{Harness, ScreenWidth};
+use super::Harness;
 use crate::planets_common::sol_orbital::{self, Case, Ops};
+use uqm_engine::graphics::state::SCREEN_WIDTH;
 use uqm_engine::world::planet::{PlanetFrame, SystemInfo};
 
 use uqm_engine::kernel::diagnostics::DiagnosticGuard;
@@ -102,7 +103,7 @@ impl Drop for DebugTraversal {
 
 pub fn check(c: &mut Harness, table: &[PlanetFrame]) {
     let _traversal = DebugTraversal::enter();
-    assert_eq!(ScreenWidth, 320);
+    assert_eq!(SCREEN_WIDTH, 320);
     let actual = sol_orbital::render(c, table);
     assert_eq!(actual.lines().count(), 3_168);
     crate::check_fixture("sol_orbital.txt", &actual);

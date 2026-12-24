@@ -1,15 +1,12 @@
 //! Exercise the Supox entry point and registered callbacks against the linked engine.
 #![forbid(unsafe_code)]
 
-#[path = "support/battle.rs"]
-mod battle;
-#[path = "support/battle_context.rs"]
-mod battle_context;
-#[path = "support/special_hooks.rs"]
-mod special_hooks;
 use crate::battle_context::seed_random;
 use battle::*;
 use uqm_engine::battle::ElementId;
+use uqm_modes::fixtures::battle;
+use uqm_modes::fixtures::battle_context;
+use uqm_modes::fixtures::special_hooks;
 
 use crate::battle_context::random;
 use std::ffi::CStr;

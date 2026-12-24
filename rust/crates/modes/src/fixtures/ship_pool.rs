@@ -14,7 +14,7 @@ pub struct PoolShip {
 impl PoolShip {
     pub fn new(player: i16) -> Self {
         let side = player as usize;
-        let (link, ship_id) = crate::battle_context::with(|cx| {
+        let (link, ship_id) = super::battle_context::with(|cx| {
             let mut ships = cx.kernel.ships(side);
             let link = ships
                 .alloc()
@@ -32,7 +32,7 @@ impl PoolShip {
         &mut self,
         resources: uqm_engine::battle::link_queue::ShipPickerResources,
     ) {
-        crate::battle_context::with(|cx| {
+        super::battle_context::with(|cx| {
             cx.kernel
                 .ships(self.side)
                 .set_picker_resources(self.link, resources);
@@ -41,12 +41,12 @@ impl PoolShip {
     /// Lend the pool record until the guard drops.
     #[track_caller]
     pub fn record(&mut self) -> RefMut<'static, ShipRecord> {
-        super::ship_record(self.ship_id)
+        super::battle::ship_record(self.ship_id)
     }
 }
 impl Drop for PoolShip {
     fn drop(&mut self) {
-        crate::battle_context::with(|cx| {
+        super::battle_context::with(|cx| {
             let mut ships = cx.kernel.ships(self.side);
             if ships.contains(self.link) {
                 if ships.linked(self.link) {

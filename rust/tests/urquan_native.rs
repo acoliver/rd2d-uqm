@@ -1,9 +1,6 @@
 #![forbid(unsafe_code)]
-#[path = "support/battle_context.rs"]
-mod battle_context;
+use uqm_modes::fixtures::battle_context;
 
-#[path = "support/battle.rs"]
-mod battle;
 use battle::*;
 use uqm_engine::battle::ai_constants::ENEMY_SHIP_INDEX;
 use uqm_engine::battle::ai_constants::FIRES_FORE;
@@ -25,6 +22,7 @@ use uqm_engine::battle::ElementId;
 use uqm_engine::graphics::geometry::Point;
 use uqm_engine::math::battle_types::ONE_SHIFT;
 use uqm_engine::species::species_id::SPECIES_ID_UR_QUAN_ID;
+use uqm_modes::fixtures::battle;
 
 #[test]
 fn descriptor_and_fusion_match_c() {
@@ -286,5 +284,4 @@ fn ai_fighter_budget_point_defense_and_crew_boundaries() {
     })
 }
 
-#[path = "support/hooks.rs"]
-mod hooks;
+use uqm_modes::fixtures::hooks;

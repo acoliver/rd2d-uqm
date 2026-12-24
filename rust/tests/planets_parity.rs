@@ -12,8 +12,7 @@ mod planets_common;
 #[path = "planets_special/mod.rs"]
 mod planets_special;
 
-#[path = "support/battle_context.rs"]
-mod battle_context;
+use uqm_modes::fixtures::battle_context;
 #[path = "planets_render/sphere_geometry.rs"]
 mod sphere_geometry_parity;
 #[path = "planets_render/topography.rs"]
@@ -31,15 +30,12 @@ use planets_common::{
 use std::fmt::Write as _;
 use std::path::PathBuf;
 use uqm_engine::graphics::geometry::Point;
+use uqm_engine::graphics::state::SCREEN_WIDTH;
 use uqm_engine::math::RandomContext;
 use uqm_engine::world::generation::Body;
 use uqm_modes::planets::generate::{calc, orbits, surface};
 use uqm_modes::planets::solar_system::SolarSystem;
 use uqm_rust::savegame::runtime::star::{CStarDesc, CATALOG_LEN};
-
-/// The fixed screen width (C: `ScreenWidth`).
-#[allow(non_upper_case_globals)]
-const ScreenWidth: i32 = uqm_engine::graphics::state::SCREEN_WIDTH;
 
 /// Cells past the map the C side gets, so an overrun reads as a mismatch
 /// instead of corrupting memory.
@@ -95,7 +91,7 @@ struct SuppliedGenerators {
 impl SuppliedGenerators {
     fn new() -> Self {
         assert_eq!(
-            ScreenWidth, 320,
+            SCREEN_WIDTH, 320,
             "`MAP_WIDTH` derives from the screen width"
         );
         let previous_catalog = crate::battle_context::with(|cx| *cx.world.catalog());

@@ -1,13 +1,7 @@
 //! Exercise the Ilwrath live descriptor and registered callbacks against the linked engine.
 #![forbid(unsafe_code)]
 
-#[path = "support/battle.rs"]
-mod battle;
-#[path = "support/battle_context.rs"]
-mod battle_context;
 use battle::{Battle, FrameSet, Ship};
-#[path = "support/special_hooks.rs"]
-mod special_hooks;
 use uqm_engine::battle::ai_constants::{
     ENEMY_SHIP_INDEX, ENEMY_WEAPON_INDEX, FIRES_FORE, FIRST_EMPTY_INDEX, IGNORE_SIMILAR, LEFT,
     MOVEMENT_STATE_AVOID, MOVEMENT_STATE_PURSUE, RIGHT, SPECIAL, THRUST, WEAPON,
@@ -20,6 +14,9 @@ use uqm_engine::battle::ElementId;
 use uqm_engine::battle::{EMPTY_PRIMITIVE, STAMP_PRIMITIVE};
 use uqm_engine::graphics::geometry::Color;
 use uqm_engine::graphics::geometry::Point;
+use uqm_modes::fixtures::battle;
+use uqm_modes::fixtures::battle_context;
+use uqm_modes::fixtures::special_hooks;
 fn index_of(frame: uqm_engine::graphics::drawable::FrameId) -> u16 {
     frame.index()
 }
@@ -822,5 +819,4 @@ fn intelligence_runs_the_engine_pursuit_when_the_enemy_is_known() {
     })
 }
 
-#[path = "support/hooks.rs"]
-mod hooks;
+use uqm_modes::fixtures::hooks;

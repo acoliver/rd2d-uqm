@@ -77,5 +77,4 @@ fn waiting_for_the_conversation_to_end_skips_the_closing_speech() {
     });
 }
 
-#[path = "support/battle_context.rs"]
-mod battle_context;
+use uqm_modes::fixtures::battle_context;

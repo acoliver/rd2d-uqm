@@ -4,6 +4,8 @@
 
 pub mod battle;
 pub mod comm;
+#[cfg(feature = "test-support")]
+pub mod fixtures;
 pub mod front_end;
 pub mod input;
 

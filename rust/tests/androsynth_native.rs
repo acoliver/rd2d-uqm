@@ -1,11 +1,8 @@
 //! Exercise the Androsynth entry point and registered callbacks against the linked engine.
 #![forbid(unsafe_code)]
 
-#[path = "support/battle_context.rs"]
-mod battle_context;
+use uqm_modes::fixtures::battle_context;
 
-#[path = "support/battle.rs"]
-mod battle;
 use crate::battle_context::random;
 use crate::battle_context::seed_random;
 use battle::{Battle, Object, Ship};
@@ -26,6 +23,7 @@ use uqm_engine::math::arctan;
 use uqm_engine::math::battle_types::HALF_CIRCLE;
 use uqm_engine::math::velocity::VelocityDesc;
 use uqm_engine::species::species_id::SPECIES_ID_ANDROSYNTH_ID;
+use uqm_modes::fixtures::battle;
 
 fn original_collision(_: &mut Cx<'_>, _: ElementId, _: &mut Point, _: ElementId, _: &mut Point) {}
 
@@ -796,8 +794,7 @@ fn guardian_ai_fires_when_close_or_when_the_target_is_ahead_of_the_drift() {
     })
 }
 
-#[path = "support/hooks.rs"]
-mod hooks;
+use uqm_modes::fixtures::hooks;
 
 #[test]
 fn guardian_preprocess_keeps_an_absent_optional_image_set() {

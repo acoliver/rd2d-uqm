@@ -4,7 +4,6 @@
 //! `kernel` lends the fixture kernel to one record access. Both borrow the fixture
 //! dynamically, so a record borrow held across an engine call panics instead of
 //! aliasing the engine's own borrow.
-#![allow(dead_code)]
 
 use std::cell::{RefCell, RefMut};
 use std::sync::Mutex;
@@ -32,17 +31,17 @@ impl Drop for Installed {
 }
 
 type Present =
-    fn(&uqm_engine::graphics::renderer::Renderer, uqm_modes::input::frame::PresentationBoundary);
+    fn(&uqm_engine::graphics::renderer::Renderer, crate::input::frame::PresentationBoundary);
 
 fn game(present: Present) -> Game {
     let mut game = Game::new();
-    uqm_modes::battle::services::install(&mut game.kernel);
+    crate::battle::services::install(&mut game.kernel);
     game.world.set_catalog(std::borrow::Cow::Borrowed(
-        &uqm_modes::planets::tables::STARMAP_ARRAY,
+        &crate::planets::tables::STARMAP_ARRAY,
     ));
     let configuration = game.kernel.configuration.clone();
     game.kernel.install_input_runtime(std::rc::Rc::new(
-        uqm_modes::input::NativeInputRuntime::new(None, Default::default(), configuration)
+        crate::input::NativeInputRuntime::new(None, Default::default(), configuration)
             .with_presentation(present),
     ));
     game
@@ -50,7 +49,7 @@ fn game(present: Present) -> Game {
 
 /// Run a test body against a fresh fixture game, serialized with every other body.
 pub fn run<R>(body: impl FnOnce(&uqm_engine::input::InputSession) -> R) -> R {
-    run_with_presentation(uqm_modes::input::frame::notify_present, body)
+    run_with_presentation(crate::input::frame::notify_present, body)
 }
 
 pub fn run_with_presentation<R>(
@@ -124,5 +123,5 @@ pub fn dispose(id: uqm_engine::battle::ElementId) {
 }
 
 pub fn unlink(id: uqm_engine::battle::ElementId) {
-    with(|cx| uqm_modes::battle::sounds::engine::unlink(cx, id));
+    with(|cx| crate::battle::sounds::engine::unlink(cx, id));
 }

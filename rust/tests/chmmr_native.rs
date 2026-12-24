@@ -1,12 +1,6 @@
 //! Linked callback checks against the Chmmr C rules, without a running renderer.
 #![forbid(unsafe_code)]
 
-#[path = "support/battle.rs"]
-mod battle;
-#[path = "support/battle_context.rs"]
-mod battle_context;
-#[path = "support/special_hooks.rs"]
-mod special_hooks;
 use crate::battle_context::random;
 use crate::battle_context::seed_random;
 use battle::Battle as Battlefield;
@@ -42,6 +36,9 @@ use uqm_engine::math::square_root;
 use uqm_engine::math::velocity::VelocityDesc;
 use uqm_engine::math::velocity::VELOCITY_SHIFT;
 use uqm_engine::species::species_id::SPECIES_ID_CHMMR_ID;
+use uqm_modes::fixtures::battle;
+use uqm_modes::fixtures::battle_context;
+use uqm_modes::fixtures::special_hooks;
 
 // Layouts from libs/graphics/drawable.h. These are real frame arrays and parent
 // descriptors, so SetAbsFrameIndex and GetFrameRect exercise the engine ABI.
@@ -1164,5 +1161,4 @@ fn satellites(ship: &mut Ship<'_>) -> Vec<ElementId> {
     out
 }
 
-#[path = "support/hooks.rs"]
-mod hooks;
+use uqm_modes::fixtures::hooks;

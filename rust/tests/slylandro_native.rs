@@ -1,10 +1,6 @@
 //! Exercise Slylandro's live callbacks, target selection, and RNG order.
 #![forbid(unsafe_code)]
 
-#[path = "support/battle.rs"]
-mod battle;
-#[path = "support/battle_context.rs"]
-mod battle_context;
 use crate::battle_context::random;
 use crate::battle_context::seed_random;
 use battle::{Battle as PoolBattle, PoolElement, Ship};
@@ -40,10 +36,11 @@ use uqm_engine::math::velocity::VelocityDesc;
 use uqm_engine::math::velocity::VELOCITY_SHIFT;
 use uqm_engine::species::species_id::SPECIES_ID_SLYLANDRO_ID;
 use uqm_engine::world::activity::activity_kinds::IN_ENCOUNTER;
+use uqm_modes::fixtures::battle;
+use uqm_modes::fixtures::battle_context;
 
-#[path = "support/special_hooks.rs"]
-mod special_hooks;
 use uqm_content::ships::native::{cosine, facing_to_angle, normalize_facing, sine};
+use uqm_modes::fixtures::special_hooks;
 
 struct Battle {
     _pool: PoolBattle,
@@ -1091,5 +1088,4 @@ fn think(ship: &mut Ship<'_>, concerns: &mut [Concern; 5], count: u16) {
     ship.think(ship.id, concerns, count);
 }
 
-#[path = "support/hooks.rs"]
-mod hooks;
+use uqm_modes::fixtures::hooks;

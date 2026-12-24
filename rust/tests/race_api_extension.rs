@@ -287,10 +287,8 @@ fn typed_laser_and_thrust_use_live_ship_geometry_and_lifecycle() {
     });
 }
 
-#[path = "support/battle.rs"]
-mod battle;
-#[path = "support/battle_context.rs"]
-mod battle_context;
+use uqm_modes::fixtures::battle;
+use uqm_modes::fixtures::battle_context;
 
 use battle::{Battle, Ship};
 use uqm_engine::battle::ai_constants::{IGNORE_SIMILAR, PLAY_VICTORY_DITTY, WEAPON};
