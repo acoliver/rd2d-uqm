@@ -587,29 +587,14 @@ fn native_files(root: &Path) -> Result<u64, String> {
     Ok(count)
 }
 
-fn count_native_files(directory: &Path, count: &mut u64) -> Result<(), String> {
-    for entry in
-        std::fs::read_dir(directory).map_err(|error| format!("{}: {error}", directory.display()))?
-    {
-        let entry = entry.map_err(|error| error.to_string())?;
-        let path = entry.path();
-        let file_type = entry.file_type().map_err(|error| error.to_string())?;
-        if file_type.is_dir() {
-            if path
-                .file_name()
-                .is_some_and(|n| n == ".git" || n == "target")
-            {
-                continue;
-            }
-            count_native_files(&path, count)?;
-        } else if file_type.is_file() {
-            if let Some(name) = path.file_name().and_then(|n| n.to_str()) {
-                if is_native(name) {
-                    *count += 1;
-                }
-            }
-        }
-    }
+fn count_native_files(root: &Path, count: &mut u64) -> Result<(), String> {
+    let mut paths = Vec::new();
+    deps::collect_files(root, &mut paths)?;
+    *count += paths
+        .iter()
+        .filter_map(|path| path.file_name()?.to_str())
+        .filter(|name| is_native(name))
+        .count() as u64;
     Ok(())
 }
 
@@ -811,3 +796,22 @@ mod tests {
 
 #[cfg(test)]
 mod composed_move_tests;
+#[cfg(test)]
+mod fallback_walk_tests {
+    use super::*;
+
+    #[test]
+    fn native_fallback_walk_skips_only_root_runner_temp() {
+        let root = tool::fixture_directory();
+        let top = root.path().join(".hn-runner-tmp");
+        let nested = root.path().join("nested/.hn-runner-tmp");
+        std::fs::create_dir_all(&top).unwrap();
+        std::fs::create_dir_all(&nested).unwrap();
+        std::fs::write(top.join("stray.c"), "").unwrap();
+        std::fs::write(nested.join("visible.c"), "").unwrap();
+
+        let mut count = 0;
+        count_native_files(root.path(), &mut count).unwrap();
+        assert_eq!(count, 1);
+    }
+}
