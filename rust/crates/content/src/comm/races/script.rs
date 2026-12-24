@@ -75,11 +75,11 @@ pub trait DialogueHost<H> {
     }
     /// Says the line for this visit and returns the next count. The last line
     /// repeats, and a count past it says nothing.
-    fn say_numbered(&mut self, visits: u8, lines: &[u16]) -> u8 {
+    fn say_numbered<P: Copy + Into<i32>>(&mut self, visits: u8, lines: &[P]) -> u8 {
         let Some(&line) = lines.get(usize::from(visits)) else {
             return visits.wrapping_add(1);
         };
-        self.npc(i32::from(line));
+        self.npc(line.into());
         if usize::from(visits) + 1 == lines.len() {
             visits
         } else {
@@ -87,7 +87,7 @@ pub trait DialogueHost<H> {
         }
     }
     /// Says the line `counter` has reached and stores the next count.
-    fn say_next(&mut self, counter: StoryKey, lines: &[u16]) {
+    fn say_next<P: Copy + Into<i32>>(&mut self, counter: StoryKey, lines: &[P]) {
         let visits = self.get(counter);
         let next = self.say_numbered(visits, lines);
         self.set(counter, next);

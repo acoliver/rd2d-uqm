@@ -302,96 +302,69 @@ impl<A: ChmmrApi> Dialogue<'_, A> {
             .response((BYE_AFTER_BOMB) as u16, Handler::ExitConversation, &[]);
     }
     pub fn intro(&mut self) {
-        let mut visits: i32;
-        if i32::from(self.api.get(StoryKey::CHMMR_BOMB_STATE)) >= 2 {
-            visits = i32::from(self.api.get(StoryKey::CHMMR_HOME_VISITS));
-            let res = {
-                let old = visits;
-                visits = (visits + 1) as u8 as i32;
-                old
-            };
-            match res {
-                0 => {
-                    self.api.npc(HELLO_AFTER_BOMB_1);
-                }
-                1 => {
-                    self.api.npc(HELLO_AFTER_BOMB_2);
-                    {
-                        visits = (visits - 1) as u8 as i32;
-                        visits
-                    };
-                }
-                _ => {}
-            }
-            self.api.set(StoryKey::CHMMR_HOME_VISITS, visits as u8);
-            self.after_bomb(0_u16 as i32);
+        if self.api.get(StoryKey::CHMMR_BOMB_STATE) >= 2 {
+            self.api.say_next(
+                StoryKey::CHMMR_HOME_VISITS,
+                &[HELLO_AFTER_BOMB_1, HELLO_AFTER_BOMB_2],
+            );
+            self.after_bomb(0);
         } else if self.api.get(StoryKey::CHMMR_UNLEASHED) != 0 {
-            if !(self.api.get(StoryKey::TALKING_PET_ON_SHIP) != 0)
-                || !(self.api.get(StoryKey::UTWIG_BOMB_ON_SHIP) != 0)
+            if self.api.get(StoryKey::TALKING_PET_ON_SHIP) == 0
+                || self.api.get(StoryKey::UTWIG_BOMB_ON_SHIP) == 0
             {
-                self.not_ready(0_u16 as i32);
+                self.not_ready(0);
             } else {
                 self.api.npc(YOU_ARE_READY);
-                self.improve_bomb(0_u16 as i32);
+                self.improve_bomb(0);
             }
+        } else if self.api.get(StoryKey::CHMMR_EMERGING) != 0 {
+            self.greet_rescuer();
         } else {
-            visits = i32::from(self.api.get(StoryKey::CHMMR_HOME_VISITS));
-            if !(self.api.get(StoryKey::CHMMR_EMERGING) != 0) {
-                self.api.palette(1);
-                let res = {
-                    let old = visits;
-                    visits = (visits + 1) as u8 as i32;
-                    old
-                };
-                match res {
-                    0 => {
-                        self.api.npc(WHY_YOU_HERE_1);
-                    }
-                    1 => {
-                        self.api.npc(WHY_YOU_HERE_2);
-                    }
-                    2 => {
-                        self.api.npc(WHY_YOU_HERE_3);
-                    }
-                    3 => {
-                        self.api.npc(WHY_YOU_HERE_4);
-                        {
-                            visits = (visits - 1) as u8 as i32;
-                            visits
-                        };
-                    }
-                    _ => {}
-                }
-                self.chmmr_shielded(0_u16 as i32);
-            } else {
-                self.api.intro_mode(3, 840 * 2);
-                self.api.npc(WE_ARE_FREE);
-                if visits != 0 {
-                    self.chmmr_free(0_u16 as i32);
-                    visits = 0;
-                } else {
-                    self.api.npc(WHO_ARE_YOU);
-
-                    self.api.response(
-                        (I_AM_CAPTAIN0) as u16,
-                        Handler::ChmmrFree,
-                        &[
-                            TextFragment::phrase(I_AM_CAPTAIN0 as u16),
-                            TextFragment::Name(Name::Commander),
-                            TextFragment::phrase(I_AM_CAPTAIN1 as u16),
-                            TextFragment::Name(Name::Ship),
-                            TextFragment::phrase(I_AM_CAPTAIN2 as u16),
-                        ],
-                    );
-                    self.api
-                        .response((I_AM_SAVIOR) as u16, Handler::ChmmrFree, &[]);
-                    self.api
-                        .response((I_AM_SILLY) as u16, Handler::ChmmrFree, &[]);
-                }
-                self.api.set(StoryKey::CHMMR_UNLEASHED, 1_u8);
-            }
-            self.api.set(StoryKey::CHMMR_HOME_VISITS, visits as u8);
+            self.greet_through_shield();
         }
+    }
+    fn greet_through_shield(&mut self) {
+        let visits = self.api.get(StoryKey::CHMMR_HOME_VISITS);
+        self.api.palette(1);
+        let next = self.api.say_numbered(
+            visits,
+            &[
+                WHY_YOU_HERE_1,
+                WHY_YOU_HERE_2,
+                WHY_YOU_HERE_3,
+                WHY_YOU_HERE_4,
+            ],
+        );
+        self.chmmr_shielded(0);
+        self.api.set(StoryKey::CHMMR_HOME_VISITS, next);
+    }
+    fn greet_rescuer(&mut self) {
+        let visits = self.api.get(StoryKey::CHMMR_HOME_VISITS);
+        self.api.intro_mode(3, 840 * 2);
+        self.api.npc(WE_ARE_FREE);
+        if visits != 0 {
+            self.chmmr_free(0);
+        } else {
+            self.api.npc(WHO_ARE_YOU);
+
+            self.api.response(
+                (I_AM_CAPTAIN0) as u16,
+                Handler::ChmmrFree,
+                &[
+                    TextFragment::phrase(I_AM_CAPTAIN0 as u16),
+                    TextFragment::Name(Name::Commander),
+                    TextFragment::phrase(I_AM_CAPTAIN1 as u16),
+                    TextFragment::Name(Name::Ship),
+                    TextFragment::phrase(I_AM_CAPTAIN2 as u16),
+                ],
+            );
+            self.api
+                .response((I_AM_SAVIOR) as u16, Handler::ChmmrFree, &[]);
+            self.api
+                .response((I_AM_SILLY) as u16, Handler::ChmmrFree, &[]);
+        }
+        self.api.set(StoryKey::CHMMR_UNLEASHED, 1_u8);
+        self.api.set(StoryKey::CHMMR_HOME_VISITS, 0);
     }
     pub fn post_chmmr_enc(&mut self) {}
     pub fn initialize(&mut self) {
