@@ -31,6 +31,7 @@ mod output;
 pub(super) use engine::StreamEngine;
 mod retirement;
 mod samples;
+mod start;
 use output::MixerPump;
 pub(super) use samples::{assert_sample_session, create_stream_cursor};
 pub use samples::{
@@ -109,107 +110,15 @@ pub fn play_stream_with_offset_override(
         *tag = None;
     }
 
-    // Handle rewind or compute offset
-    let offset = if let Some(override_offset) = offset_override {
-        if rewind {
-            if let Some(decoder) = sample.decoder.as_mut() {
-                let _ = decoder.seek(0);
-            }
-        }
-        override_offset
-    } else {
-        let base_offset = sample.offset;
-        let decoder = sample.decoder.as_mut().ok_or(AudioError::InvalidDecoder)?;
-        if rewind {
-            let _ = decoder.seek(0);
-            base_offset
-        } else {
-            base_offset + (get_decoder_time(decoder.as_ref()) * ONE_SECOND as f32) as i32
-        }
-    };
+    let offset = start::compute_start_offset(&mut sample, rewind, offset_override)?;
 
     // Source setup
     source.sample = Some(Arc::clone(&sample_arc));
     sample.looping = looping;
     let _ = mixer_source::mixer_set_looping(source.handle, false);
 
-    // Scope buffer
-    if scope {
-        let decoder = sample.decoder.as_ref().ok_or(AudioError::InvalidDecoder)?;
-        let buf_size = decoder.buffer_size() as u32;
-        let scope_size = sample.num_buffers * buf_size + PAD_SCOPE_BYTES as u32;
-        source.sbuf_size = scope_size;
-        source.sbuffer = Some(vec![0u8; scope_size as usize]);
-        source.sbuf_tail = 0;
-        source.sbuf_head = 0;
-    }
-
-    // Pre-fill buffers: get decoder params first, then loop
-    let (freq, format, num_buffers) = {
-        let decoder = sample.decoder.as_ref().ok_or(AudioError::InvalidDecoder)?;
-        (
-            decoder.frequency(),
-            decoder.format(),
-            sample.num_buffers as usize,
-        )
-    };
-
-    let buf_handles: Vec<usize> = sample.buffers[..num_buffers.min(sample.buffers.len())].to_vec();
-
-    for &buf_handle in buf_handles.iter() {
-        let decode_result = {
-            let decoder = sample.decoder.as_mut().ok_or(AudioError::InvalidDecoder)?;
-            let mut buf = vec![0u8; decoder.buffer_size()];
-            match decode_buffer(decoder.as_mut(), looping, &mut buf) {
-                Ok(0) => None,
-                Ok(n) => Some((buf, n, false)),
-                Err(DecodeError::EndOfFile) => Some((buf, 0, true)),
-                Err(_) => None,
-            }
-        };
-
-        match decode_result {
-            None => break,
-            Some((_buf, _n, true)) => {
-                // EOF: invoke on_end_chunk via take pattern
-                let mut cbs = sample.callbacks.take();
-                let replaced = if let Some(ref mut cb) = cbs {
-                    cb.on_end_chunk(&mut sample, buf_handle)
-                } else {
-                    false
-                };
-                sample.callbacks = cbs;
-                if replaced {
-                    continue;
-                }
-                break;
-            }
-            Some((buf, n, false)) => {
-                let mixer_freq = mixer_mix::mixer_get_frequency();
-                let mixer_fmt = mixer_mix::mixer_get_format();
-                let mix_format = audio_format_to_mixer(format);
-                let _ = mixer_buffer::mixer_buffer_data(
-                    buf_handle,
-                    mix_format,
-                    &buf[..n],
-                    freq,
-                    mixer_freq,
-                    mixer_fmt,
-                );
-                let _ = mixer_source::mixer_source_queue_buffers(source.handle, &[buf_handle]);
-                source.queued_buf_sizes.push_back(n);
-                // on_queue_buffer via take pattern
-                let mut cbs = sample.callbacks.take();
-                if let Some(ref mut cb) = cbs {
-                    cb.on_queue_buffer(&mut sample, buf_handle);
-                }
-                sample.callbacks = cbs;
-                if scope {
-                    add_scope_data(&mut source, &buf[..n]);
-                }
-            }
-        }
-    }
+    start::setup_scope(&mut source, &sample, scope)?;
+    start::prefill_buffers(&mut source, &mut sample, scope)?;
 
     // Start playback
     source.sbuf_lasttime = get_time_counter();

@@ -63,136 +63,123 @@ fn rect(x: i16, y: i16, width: i16, height: i16) -> Rect {
 }
 
 fn turn_frames(delta: u16, current: u16, pass: u16) -> ([i16; 2], usize) {
-    if delta & LEFT as u16 != 0 {
-        if delta & RIGHT as u16 == 0 {
-            (
-                [
-                    if pass == 2 {
-                        if current & LEFT as u16 != 0 {
-                            4
-                        } else {
-                            2
-                        }
-                    } else {
-                        3
-                    },
-                    0,
-                ],
-                1,
-            )
-        } else if current & RIGHT as u16 != 0 {
-            if pass == 1 {
-                ([3, 2], 2)
-            } else {
-                ([1, 0], 2)
-            }
-        } else if pass == 1 {
-            ([1, 2], 2)
-        } else {
-            ([3, 4], 2)
+    let turned = |flag: u16| delta & flag != 0;
+    let held = |flag: u16| current & flag != 0;
+    let (left, right) = (LEFT as u16, RIGHT as u16);
+    match (turned(left), turned(right)) {
+        (false, false) => ([0, 0], 0),
+        (true, true) => {
+            let frames = match (held(right), pass == 1) {
+                (true, true) => [3, 2],
+                (true, false) => [1, 0],
+                (false, true) => [1, 2],
+                (false, false) => [3, 4],
+            };
+            (frames, 2)
         }
-    } else if delta & RIGHT as u16 != 0 {
-        (
-            [
-                if pass == 2 {
-                    if current & RIGHT as u16 != 0 {
-                        0
-                    } else {
-                        2
-                    }
-                } else {
-                    1
-                },
-                0,
-            ],
-            1,
-        )
-    } else {
-        ([0, 0], 0)
+        (true, false) => {
+            let frame = match (pass == 2, held(left)) {
+                (false, _) => 3,
+                (true, true) => 4,
+                (true, false) => 2,
+            };
+            ([frame, 0], 1)
+        }
+        (false, true) => {
+            let frame = match (pass == 2, held(right)) {
+                (false, _) => 1,
+                (true, true) => 0,
+                (true, false) => 2,
+            };
+            ([frame, 0], 1)
+        }
     }
 }
 
-pub(crate) fn explosion_flash(life: u16, y: i16, mut draw: impl FnMut(Color, Rect, bool)) {
+const FLASH_COLORS: [(u8, u8, u8); 5] = [
+    (15, 0, 0),
+    (31, 25, 25),
+    (31, 17, 0),
+    (31, 28, 0),
+    (31, 31, 31),
+];
+
+const SHRINK_COLORS: [(u8, u8, u8); 15] = [
+    (30, 31, 18),
+    (31, 31, 10),
+    (31, 31, 0),
+    (31, 28, 0),
+    (31, 24, 0),
+    (31, 21, 0),
+    (31, 17, 0),
+    (31, 14, 0),
+    (31, 10, 0),
+    (31, 7, 0),
+    (31, 3, 0),
+    (27, 0, 0),
+    (23, 0, 0),
+    (19, 0, 0),
+    (15, 0, 0),
+];
+
+/// The box shrinks towards its centre inside a black outline.
+fn shrinking_box(step: u8, y: i16, draw: &mut impl FnMut(Color, Rect, bool)) -> (Color, Rect) {
+    let (red, green, blue) = SHRINK_COLORS[usize::from(step)];
+    let inset = i16::from(step);
+    let mut r = rect(
+        4 + inset,
+        y.wrapping_add(69 + inset),
+        55 - (inset << 1),
+        30 - (inset << 1),
+    );
+    if r.extent.height == 2 {
+        r.extent.height += 1;
+    }
+    draw(rgb15(0, 0, 0), r, false);
+    r.corner.x += 1;
+    r.corner.y = r.corner.y.wrapping_add(1);
+    r.extent.width -= 2;
+    r.extent.height -= 2;
+    (rgb15(red, green, blue), r)
+}
+
+/// The remaining line closes in from both ends.
+fn closing_line(step: u8, y: i16, draw: &mut impl FnMut(Color, Rect, bool)) -> (Color, Rect) {
+    let (x, gap, end, color) = match step {
+        0 => (19, 23, 1, rgb15(19, 0, 0)),
+        1 => (20, 19, 2, rgb15(7, 0, 0)),
+        2 => (22, 13, 3, rgb15(27, 0, 0)),
+        3 => (25, 5, 4, rgb15(31, 0, 0)),
+        4 => (29, 1, 2, rgb15(31, 0x50, 5)),
+        _ => unreachable!(),
+    };
     let black = rgb15(0, 0, 0);
-    let mut i = (35u16.wrapping_sub(life)) as u8;
-    let (color, r) = if i <= 4 {
-        let colors = [
-            (15, 0, 0),
-            (31, 25, 25),
-            (31, 17, 0),
-            (31, 28, 0),
-            (31, 31, 31),
-        ];
-        let (r, g, b) = colors[i as usize];
-        (rgb15(r, g, b), rect(4, y.wrapping_add(69), 55, 30))
-    } else {
-        i = i.wrapping_sub(5);
-        if i <= 14 {
-            let colors = [
-                (30, 31, 18),
-                (31, 31, 10),
-                (31, 31, 0),
-                (31, 28, 0),
-                (31, 24, 0),
-                (31, 21, 0),
-                (31, 17, 0),
-                (31, 14, 0),
-                (31, 10, 0),
-                (31, 7, 0),
-                (31, 3, 0),
-                (27, 0, 0),
-                (23, 0, 0),
-                (19, 0, 0),
-                (15, 0, 0),
-            ];
-            let (red, g, b) = colors[i as usize];
-            let mut r = rect(
-                4 + i as i16,
-                y.wrapping_add(69 + i as i16),
-                55 - ((i as i16) << 1),
-                30 - ((i as i16) << 1),
-            );
-            if r.extent.height == 2 {
-                r.extent.height += 1;
-            }
-            draw(black, r, false);
-            r.corner.x += 1;
-            r.corner.y = r.corner.y.wrapping_add(1);
-            r.extent.width -= 2;
-            r.extent.height -= 2;
-            (rgb15(red, g, b), r)
-        } else {
-            i = i.wrapping_sub(15);
-            if i <= 4 {
-                let (x, gap, color) = match i {
-                    0 => (19, 23, rgb15(19, 0, 0)),
-                    1 => (20, 19, rgb15(7, 0, 0)),
-                    2 => (22, 13, rgb15(27, 0, 0)),
-                    3 => (25, 5, rgb15(31, 0, 0)),
-                    4 => (29, 1, rgb15(31, 0x50, 5)),
-                    _ => unreachable!(),
-                };
-                let mut r = rect(
-                    x,
-                    y.wrapping_add(84),
-                    if i == 4 { 2 } else { i as i16 + 1 },
-                    1,
-                );
-                draw(black, r, true);
-                r.corner.x += gap + r.extent.width;
-                draw(black, r, true);
-                r.corner.x -= gap;
-                r.extent.width = gap;
-                (color, r)
-            } else {
-                i = i.wrapping_sub(5);
-                let color = if i <= 2 {
-                    rgb15([23, 15, 11][i as usize], 0, 0)
-                } else {
-                    black
-                };
-                (color, rect(31, y.wrapping_add(84), 1, 1))
-            }
+    let mut r = rect(x, y.wrapping_add(84), end, 1);
+    draw(black, r, true);
+    r.corner.x += gap + r.extent.width;
+    draw(black, r, true);
+    r.corner.x -= gap;
+    r.extent.width = gap;
+    (color, r)
+}
+
+pub(crate) fn explosion_flash(life: u16, y: i16, mut draw: impl FnMut(Color, Rect, bool)) {
+    let phase = (35u16.wrapping_sub(life)) as u8;
+    let (color, r) = match phase {
+        0..=4 => {
+            let (red, green, blue) = FLASH_COLORS[usize::from(phase)];
+            (rgb15(red, green, blue), rect(4, y.wrapping_add(69), 55, 30))
+        }
+        5..=19 => shrinking_box(phase - 5, y, &mut draw),
+        20..=24 => closing_line(phase - 20, y, &mut draw),
+        _ => {
+            let red = match phase {
+                25 => 23,
+                26 => 15,
+                27 => 11,
+                _ => 0,
+            };
+            (rgb15(red, 0, 0), rect(31, y.wrapping_add(84), 1, 1))
         }
     };
     draw(color, r, true);

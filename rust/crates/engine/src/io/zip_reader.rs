@@ -18,14 +18,14 @@
 ///
 /// Synthetic directories:
 /// - Implied parent directories are synthesized (e.g., "a/b/c.txt" creates "a" and "a/b")
-use crate::host::Files;
+use crate::host::{elapsed, Files};
 use crate::threading::loop_timing;
 use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 use zip::ZipArchive;
 
 #[derive(Clone, Copy, Default)]
@@ -51,12 +51,12 @@ impl ZipReadTiming {
         self.inflate_validate += now.inflate_validate - before.inflate_validate;
     }
 
-    fn record(start: Instant, indexed: Instant) {
-        let inflate_validate = indexed.elapsed();
+    fn record(start: Duration, indexed: Duration) {
+        let now = elapsed();
         let mut totals = Self::snapshot();
         totals.entries += 1;
-        totals.open_index += indexed.duration_since(start);
-        totals.inflate_validate += inflate_validate;
+        totals.open_index += indexed.saturating_sub(start);
+        totals.inflate_validate += now.saturating_sub(indexed);
         ZIP_READS.set(totals);
     }
 }
@@ -315,7 +315,7 @@ impl ZipEntryReader {
         archive_path: &Path,
         entry: &ZipEntry,
     ) -> Result<Self, std::io::Error> {
-        let started = loop_timing::origin().map(|_| Instant::now());
+        let started = loop_timing::origin().map(|_| elapsed());
         let corrupt = |reason: String| archive_error(archive_path, Some(entry.index), reason);
         let stored = usize::try_from(entry.compressed_size)
             .map_err(|_| corrupt("compressed size exceeds the address space".into()))?;
@@ -331,7 +331,7 @@ impl ZipEntryReader {
                 }
                 _ => error,
             })?;
-        let indexed = started.map(|start| (start, Instant::now()));
+        let indexed = started.map(|start| (start, elapsed()));
 
         let data = match entry.compression_method {
             0 => raw,

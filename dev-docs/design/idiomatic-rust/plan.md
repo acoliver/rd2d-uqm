@@ -314,7 +314,7 @@ order:
    `mixed-collision`, `death-spawn`, `androsynth-blazer`, `star-contact` and
    `chmmr-satellites` (unconverted, walking raw `pred` links on the shared storage)
    pass. The `Race`, `ElementHooks` and `Cx` APIs are approved here, with the shared
-   battle test harness `tests/support/battle.rs` that every race test moves onto; no
+   battle test harness `crates/modes/src/fixtures/battle.rs` that every race test moves onto; no
    further conversion merges before this PR.
 
 A second lane, independent of the battle files, splits the first engine crate in one

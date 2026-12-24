@@ -682,7 +682,7 @@ Phase 0 · tooling · lane `replay` · about 4,500 semantic and 1,800 mechanical
 
 ## Phase 1: battle core pilot (Stage A, Stage B, first Native hooks) and uqm-engine
 
-Exit: one definition of each battle record and queue static; every hook call goes through invoke_*; Race, ElementHooks and Cx APIs approved; VUX, Androsynth and the battle core's own hooks are Native with 0 unsafe; stale-id lookups = 0; shared battle test harness in tests/support/; uqm-engine is a member; planned.uqm-engine = 0; about 50k production lines left the root.
+Exit: one definition of each battle record and queue static; every hook call goes through invoke_*; Race, ElementHooks and Cx APIs approved; VUX, Androsynth and the battle core's own hooks are Native with 0 unsafe; stale-id lookups = 0; shared battle test harness in crates/modes/src/fixtures/; uqm-engine is a member; planned.uqm-engine = 0; about 50k production lines left the root.
 
 ### U1-01 Stage A: one authority for battle records and queue statics (hook fields unchanged)
 
@@ -782,7 +782,7 @@ Phase 1 · semantic · lane `battle` · about 4,600 changed lines · depends on 
 
 **Scope.** The API proof. The Native variant arrives with real users: two races, the battle core's own hooks that every ship uses, and the hyperspace star callbacks. No further conversion merges before this PR.
 
-**Touches** (reserved): `src/ships/races/vux_native.rs`, `src/ships/races/androsynth_native.rs`, `src/battle/ship_native.rs`, `src/battle/tactrans_native.rs`, `src/battle/world_elements.rs`, `src/battle/weapon_native.rs`, `src/battle/battle_native.rs`, `src/battle/gravity.rs`, `src/battle/status_native.rs`, `src/ships/native_adapters.rs`, `src/navigation/hyper_transition.rs`, `src/engine/battle/`, `tests/vux_native.rs`, `tests/androsynth_native.rs`, `tests/support/`.
+**Touches** (reserved): `src/ships/races/vux_native.rs`, `src/ships/races/androsynth_native.rs`, `src/battle/ship_native.rs`, `src/battle/tactrans_native.rs`, `src/battle/world_elements.rs`, `src/battle/weapon_native.rs`, `src/battle/battle_native.rs`, `src/battle/gravity.rs`, `src/battle/status_native.rs`, `src/ships/native_adapters.rs`, `src/navigation/hyper_transition.rs`, `src/engine/battle/`, `tests/vux_native.rs`, `tests/androsynth_native.rs`, `crates/modes/src/fixtures/`.
 **Shared:** `src/ships/code_resources.rs`, `src/ships/hook_registry.rs`, `src/ships/races/mod.rs`.
 
 **Change**
@@ -790,7 +790,7 @@ Phase 1 · semantic · lane `battle` · about 4,600 changed lines · depends on 
 - The battle core's hook functions become Native: ship_preprocess, ship_postprocess, collision (ship_native.rs:391-394), ship_death, new_ship, preprocess_dead_ship, explosion_preprocess, cleanup_dead_ship, ship_transition, cycle_ion_trail, animation_preprocess (tactrans_native.rs), the asteroid, rubble, planet and crew hooks (world_elements.rs), gravity_postprocess, PostProcessStatus, the weapon hooks (weapon_native.rs) and flee_preprocess (battle_native.rs:210); ships/native_adapters.rs:136-139 installs them as Native, so converted races never write a Legacy core hook.
 - VUX and Androsynth as Race impls with Native hooks, including Androsynth's hook save and restore (androsynth_native.rs:389-397).
 - star_collision and star_death (navigation/hyper_transition.rs:191-229) on Cx.
-- tests/support/battle.rs: one battle test harness (element and ship builders over ElementTable, hook calls by registry name through invoke_*) for legacy and converted races; the VUX and Androsynth tests use it and keep their golden data. Each race unit moves its tests onto it.
+- crates/modes/src/fixtures/battle.rs: one battle test harness (element and ship builders over ElementTable, hook calls by registry name through invoke_*) for legacy and converted races; the VUX and Androsynth tests use it and keep their golden data. Each race unit moves its tests onto it.
 
 **Deletes** (gone when the PR merges; the acceptance checks prove it)
 - static mut DESC in vux_native.rs and ANDROSYNTH_DESC, and the unsafe extern "C" hook functions of both races
@@ -902,14 +902,14 @@ Phase 2 · semantic · lane `races` · about 5,400 changed lines · depends on U
 **Scope.** Kohr-Ah, Druuge, Utwig, Zoq-Fot-Pik, Mycon, Yehat, Supox, Syreen, Mmrnmhrm, Ur-Quan to impl Race with Native hooks (src 3,197 + tests 2,455 physical lines, minus unchanged lines). At most one hard race (Melnorme, Chmmr, Pkunk, Orz) per unit, each with its fixture.
 
 **Touches** (reserved): `src/ships/races/blackurq_native.rs`, `src/ships/races/druuge_native.rs`, `src/ships/races/utwig_native.rs`, `src/ships/races/zoqfot_native.rs`, `src/ships/races/mycon_native.rs`, `src/ships/races/yehat_native.rs`, `src/ships/races/supox_native.rs`, `src/ships/races/syreen_native.rs`, `src/ships/races/mmrnmhrm_native.rs`, `src/ships/races/urquan_native.rs`, `tests/blackurq_native.rs`, `tests/druuge_native.rs`, `tests/utwig_native.rs`, `tests/zoqfot_native.rs`, `tests/mycon_native.rs`, `tests/yehat_native.rs`, `tests/supox_native.rs`, `tests/syreen_native.rs`, `tests/mmrnmhrm_native.rs`, `tests/urquan_native.rs`.
-**Shared:** `src/ships/code_resources.rs`, `src/ships/hook_registry.rs`, `src/ships/races/mod.rs`, `tests/support/battle.rs`.
+**Shared:** `src/ships/code_resources.rs`, `src/ships/hook_registry.rs`, `src/ships/races/mod.rs`, `crates/modes/src/fixtures/battle.rs`.
 
 **Change**
 - Each race becomes impl Race; descriptor() returns plain data; its static mut template goes and race(species) gains its arm, so its RACE_DESC function-pointer entries are no longer read.
 - Element hooks become fn(&mut Cx, ..) in ElementHooks; RNG draws and sound calls keep their order.
 - Kohr-Ah keeps fighter and FIRE allocation order; Ur-Quan fighters keep allocation order; pool-full is their oracle.
 - Mmrnmhrm swaps descriptors on transform; the per-ship RaceDesc copy is the one edited.
-- Each race's tests move onto tests/support/battle.rs, drop their extern "C" declarations and keep their golden data.
+- Each race's tests move onto crates/modes/src/fixtures/battle.rs, drop their extern "C" declarations and keep their golden data.
 
 **Deletes** (gone when the PR merges; the acceptance checks prove it)
 - the static mut race templates: DRUUGE_DESC, MYCON_DESC, SUPOX_DESC, SYREEN_DESC, MMRNMHRM_DESC; static mut DESC in blackurq_native.rs, utwig_native.rs, zoqfot_native.rs, yehat_native.rs, urquan_native.rs
@@ -952,14 +952,14 @@ Phase 2 · semantic · lane `races` · about 5,100 changed lines · depends on U
 **Scope.** Thraddash, Ilwrath, Melnorme, SIS flagship to impl Race with Native hooks (src 1,834 + tests 3,234; Melnorme is the hard race). At most one hard race (Melnorme, Chmmr, Pkunk, Orz) per unit, each with its fixture.
 
 **Touches** (reserved): `src/ships/races/thraddash_native.rs`, `src/ships/races/ilwrath_native.rs`, `src/ships/races/melnorme_native.rs`, `src/ships/races/sis_native.rs`, `tests/thraddash_native.rs`, `tests/ilwrath_native.rs`, `tests/melnorme_native.rs`, `tests/sis_native.rs`.
-**Shared:** `src/ships/code_resources.rs`, `src/ships/hook_registry.rs`, `src/ships/races/mod.rs`, `tests/support/battle.rs`.
+**Shared:** `src/ships/code_resources.rs`, `src/ships/hook_registry.rs`, `src/ships/races/mod.rs`, `crates/modes/src/fixtures/battle.rs`.
 
 **Change**
 - Each race becomes impl Race; descriptor() returns plain data; its static mut template goes and race(species) gains its arm, so its RACE_DESC function-pointer entries are no longer read.
 - Element hooks become fn(&mut Cx, ..) in ElementHooks; RNG draws and sound calls keep their order.
 - Thraddash afterburner trail elements and Ilwrath cloaking keep their flag and frame order; Melnorme confusion pulses keep their element order.
 - SIS reads crew and commander name through the GlobData definition until U4-01.
-- Each race's tests move onto tests/support/battle.rs, drop their extern "C" declarations and keep their golden data.
+- Each race's tests move onto crates/modes/src/fixtures/battle.rs, drop their extern "C" declarations and keep their golden data.
 
 **Deletes** (gone when the PR merges; the acceptance checks prove it)
 - the static mut race templates: THRADDASH_DESC, ILWRATH_DESC, MELNORME_DESC; static mut DESC in sis_native.rs
@@ -1002,14 +1002,14 @@ Phase 2 · semantic · lane `races` · about 5,400 changed lines · depends on U
 **Scope.** Slylandro, Umgah, Chmmr, Spathi to impl Race with Native hooks (src 1,555 + tests 3,786; Chmmr is the hard race). At most one hard race (Melnorme, Chmmr, Pkunk, Orz) per unit, each with its fixture.
 
 **Touches** (reserved): `src/ships/races/slylandro_native.rs`, `src/ships/races/umgah_native.rs`, `src/ships/races/chmmr_native.rs`, `src/ships/races/spathi_native.rs`, `tests/slylandro_native.rs`, `tests/umgah_native.rs`, `tests/chmmr_native.rs`, `tests/spathi_native.rs`.
-**Shared:** `src/ships/code_resources.rs`, `src/ships/hook_registry.rs`, `src/ships/races/mod.rs`, `tests/support/battle.rs`.
+**Shared:** `src/ships/code_resources.rs`, `src/ships/hook_registry.rs`, `src/ships/races/mod.rs`, `crates/modes/src/fixtures/battle.rs`.
 
 **Change**
 - Each race becomes impl Race; descriptor() returns plain data; its static mut template goes and race(species) gains its arm, so its RACE_DESC function-pointer entries are no longer read.
 - Element hooks become fn(&mut Cx, ..) in ElementHooks; RNG draws and sound calls keep their order.
 - Slylandro lightning and Umgah antimatter cone keep their element order.
 - Chmmr satellites walk pred links (chmmr_native.rs:406-460, 494-507) through ElementTable.
-- Each race's tests move onto tests/support/battle.rs, drop their extern "C" declarations and keep their golden data.
+- Each race's tests move onto crates/modes/src/fixtures/battle.rs, drop their extern "C" declarations and keep their golden data.
 
 **Deletes** (gone when the PR merges; the acceptance checks prove it)
 - the static mut race templates: SLYLANDRO_DESC, UMGAH_DESC, CHMMR_DESC, SPATHI_DESC
@@ -1053,14 +1053,14 @@ Phase 2 · semantic · lane `races` · about 5,400 changed lines · depends on U
 **Scope.** Shofixti, Arilou, Pkunk, Earthling, probe to impl Race with Native hooks (src 1,726 + tests 3,658; Pkunk is the hard race). At most one hard race (Melnorme, Chmmr, Pkunk, Orz) per unit, each with its fixture.
 
 **Touches** (reserved): `src/ships/races/shofixti_native.rs`, `src/ships/races/arilou_native.rs`, `src/ships/races/pkunk_native.rs`, `src/ships/races/human_native.rs`, `src/ships/races/probe_native.rs`, `tests/shofixti_native.rs`, `tests/arilou_native.rs`, `tests/pkunk_native.rs`, `tests/human_native.rs`, `tests/probe_native.rs`.
-**Shared:** `src/ships/code_resources.rs`, `src/ships/hook_registry.rs`, `src/ships/races/mod.rs`, `tests/support/battle.rs`.
+**Shared:** `src/ships/code_resources.rs`, `src/ships/hook_registry.rs`, `src/ships/races/mod.rs`, `crates/modes/src/fixtures/battle.rs`.
 
 **Change**
 - Each race becomes impl Race; descriptor() returns plain data; its static mut template goes and race(species) gains its arm, so its RACE_DESC function-pointer entries are no longer read.
 - Element hooks become fn(&mut Cx, ..) in ElementHooks; RNG draws and sound calls keep their order.
 - Shofixti's second template (NEW_SHOFIXTI_DESC) goes too; Arilou's farray comparison (arilou_native.rs:216-224) uses the accessor that Stage C turns into FrameSetRef owner equality.
 - Pkunk rebirth restores hooks and keeps the hTarget hack (pkunk_native.rs:401-442); NEW_PKUNK_DESC goes.
-- Each race's tests move onto tests/support/battle.rs, drop their extern "C" declarations and keep their golden data.
+- Each race's tests move onto crates/modes/src/fixtures/battle.rs, drop their extern "C" declarations and keep their golden data.
 
 **Deletes** (gone when the PR merges; the acceptance checks prove it)
 - the static mut race templates: SHOFIXTI_DESC, NEW_SHOFIXTI_DESC, ARILOU_DESC, PKUNK_DESC, NEW_PKUNK_DESC, HUMAN_DESC, PROBE_DESC
@@ -1106,14 +1106,14 @@ Phase 2 · semantic · lane `races` · about 2,800 changed lines · depends on U
 **Scope.** Chenjesu, Sa-Matra to impl Race with Native hooks (src 1,321 + tests 1,429). At most one hard race (Melnorme, Chmmr, Pkunk, Orz) per unit, each with its fixture.
 
 **Touches** (reserved): `src/ships/races/chenjesu_native.rs`, `src/ships/races/samatra_native.rs`, `src/ships/races/samatra_state.rs`, `tests/chenjesu_native.rs`, `tests/samatra_native.rs`.
-**Shared:** `src/ships/code_resources.rs`, `src/ships/hook_registry.rs`, `src/ships/races/mod.rs`, `tests/support/battle.rs`.
+**Shared:** `src/ships/code_resources.rs`, `src/ships/hook_registry.rs`, `src/ships/races/mod.rs`, `crates/modes/src/fixtures/battle.rs`.
 
 **Change**
 - Each race becomes impl Race; descriptor() returns plain data; its static mut template goes and race(species) gains its arm, so its RACE_DESC function-pointer entries are no longer read.
 - Element hooks become fn(&mut Cx, ..) in ElementHooks; RNG draws and sound calls keep their order.
 - Chenjesu DOGIs and crystal shards keep their element order.
 - Sa-Matra state (samatra_state.rs, statics EVENTS and GENERATORS) becomes RaceState.
-- Each race's tests move onto tests/support/battle.rs, drop their extern "C" declarations and keep their golden data.
+- Each race's tests move onto crates/modes/src/fixtures/battle.rs, drop their extern "C" declarations and keep their golden data.
 
 **Deletes** (gone when the PR merges; the acceptance checks prove it)
 - the static mut race templates: CHENJESU_DESC; static mut DESC in samatra_native.rs
@@ -1258,7 +1258,7 @@ Phase 2 · semantic · lane `races` · about 5,500 changed lines · depends on U
 
 **Scope.** Orz is the last legacy race. The unit depends on every other race unit and both reader units, so it converts the last user of Hook::Legacy and of the RACE_DESC function-pointer dispatch, then converts the loader and catalogue and deletes every legacy race path, including the battle entry points of app::bridge that only legacy hooks called.
 
-**Touches** (reserved): `src/ships/races/orz_native.rs`, `src/ships/races/mod.rs`, `tests/orz_native.rs`, `tests/support/battle.rs`, `src/ships/code_resources.rs`, `src/ships/loader_native.rs`, `src/ships/master_native.rs`, `src/ships/native.rs`, `src/ships/native_adapters.rs`, `src/ships/battle_bridge.rs`, `src/ships/ffi_contract.rs`, `src/ships/ffi.rs`, `src/ships/catalog.rs`, `src/ships/lifecycle.rs`, `src/ships/writeback.rs`, `src/ships/queue.rs`, `src/ships/runtime.rs`, `src/ships/types.rs`, `src/ships/hook_registry.rs`, `src/engine/battle/hooks.rs`, `src/abi/ship_abi.rs`, `src/abi/navigation_abi.rs`, `src/app/bridge.rs`, `src/battle/process_native.rs`, `src/battle/world_elements.rs`, `src/battle/sounds.rs`, `src/battle/c_bridge.rs`.
+**Touches** (reserved): `src/ships/races/orz_native.rs`, `src/ships/races/mod.rs`, `tests/orz_native.rs`, `crates/modes/src/fixtures/battle.rs`, `src/ships/code_resources.rs`, `src/ships/loader_native.rs`, `src/ships/master_native.rs`, `src/ships/native.rs`, `src/ships/native_adapters.rs`, `src/ships/battle_bridge.rs`, `src/ships/ffi_contract.rs`, `src/ships/ffi.rs`, `src/ships/catalog.rs`, `src/ships/lifecycle.rs`, `src/ships/writeback.rs`, `src/ships/queue.rs`, `src/ships/runtime.rs`, `src/ships/types.rs`, `src/ships/hook_registry.rs`, `src/engine/battle/hooks.rs`, `src/abi/ship_abi.rs`, `src/abi/navigation_abi.rs`, `src/app/bridge.rs`, `src/battle/process_native.rs`, `src/battle/world_elements.rs`, `src/battle/sounds.rs`, `src/battle/c_bridge.rs`.
 **Shared:** none.
 
 **Change**
@@ -1266,7 +1266,7 @@ Phase 2 · semantic · lane `races` · about 5,500 changed lines · depends on U
 - Orz as impl Race; marines boarding other ships keep their parent and target handling through ElementTable accessors.
 - INITIALIZERS (code_resources.rs:75) replaced by race(species); Starship owns its RaceDesc copy; RaceDescPtr goes; data: *mut c_void becomes enum RaceState.
 - Loader, master list (on LinkQueue<Starship>) and writeback on owned values.
-- Delete Hook::Legacy, ElementProcessFunc/ElementCollisionFunc, the legacy arm of invoke_*, the RACE_DESC function-pointer fields and the legacy-race support in tests/support/battle.rs; delete the legacy_hooks budget.
+- Delete Hook::Legacy, ElementProcessFunc/ElementCollisionFunc, the legacy arm of invoke_*, the RACE_DESC function-pointer fields and the legacy-race support in crates/modes/src/fixtures/battle.rs; delete the legacy_hooks budget.
 - With the last legacy hook gone, the battle entry points of app::bridge have no caller and go in the same PR: the #[no_mangle] extern "C" AllocElement (battle/process_native.rs:832), do_damage (battle/world_elements.rs:193) and ProcessSound (battle/sounds.rs:120) that enter through bridge::enter, their bridge paths in src/app/bridge.rs, and their re-exports (abi/navigation_abi.rs:3503,4807; battle/c_bridge.rs:86,127 if U2-06 kept that file). Native code reaches the same operations through Cx.
 
 **Deletes** (gone when the PR merges; the acceptance checks prove it)
@@ -1275,7 +1275,7 @@ Phase 2 · semantic · lane `races` · about 5,500 changed lines · depends on U
 - RaceDescPtr and STARSHIP's data: *mut c_void
 - the RACE_DESC function-pointer fields and the race-level dispatch through them (adapter A2)
 - ElementHook::Legacy, CollisionHook::Legacy, the legacy arm of invoke_*, ElementProcessFunc and ElementCollisionFunc (abi/ship_abi.rs) and the legacy_hooks budget (adapter A1)
-- the legacy-race builders in tests/support/battle.rs
+- the legacy-race builders in crates/modes/src/fixtures/battle.rs
 - the battle entry points of app::bridge (adapter A4, battle part): the extern "C" AllocElement, do_damage and ProcessSound, their bridge::enter paths in src/app/bridge.rs and their re-exports
 
 **Out of scope.** element storage (U2-09).
@@ -1316,7 +1316,7 @@ Phase 2 · semantic · lane `battle` · about 3,800 changed lines · depends on 
 
 **Scope.** The storage type and its first users in one PR: the record representation is replaced once no raw reader remains.
 
-**Touches** (reserved): `crates/engine/src/collections/pool.rs`, `crates/engine/tests/pool_order.rs`, `src/engine/battle/`, `src/battle/process_native.rs`, `src/abi/ship_abi.rs`, `tests/support/battle.rs`.
+**Touches** (reserved): `crates/engine/src/collections/pool.rs`, `crates/engine/tests/pool_order.rs`, `src/engine/battle/`, `src/battle/process_native.rs`, `src/abi/ship_abi.rs`, `crates/modes/src/fixtures/battle.rs`.
 **Shared:** `crates/engine/src/collections/mod.rs`.
 
 **Change**

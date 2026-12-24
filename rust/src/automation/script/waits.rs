@@ -1,6 +1,8 @@
 //! Bounded wait admission and callback accounting.
 
+use super::validate::StepRequirements;
 use super::*;
+use crate::automation::error::AutomationError;
 
 pub(super) fn validate_wait_step(
     step: &Action,

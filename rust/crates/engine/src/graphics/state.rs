@@ -13,10 +13,12 @@ use super::context::{ContextId, Contexts};
 use super::dcq::{DrawCommand, Queue, Screen};
 use super::drawable::{Drawables, FrameKind};
 use super::font::{Fonts, Glyph};
-use super::geometry::{DrawMode, Point, Rect};
+use super::geometry::{Color, DrawMode, Point, Rect};
 use super::image::{self, Image, ImageRef};
 use super::present::Presentation;
-use super::restore_frame::{CopyDirection, InvocationCopy, InvocationState, RestoreFrameCandidate};
+use super::restore_frame::{
+    CopyDirection, InvocationCopy, InvocationState, RestoreFrameCandidate, RestoreInvocation,
+};
 use crate::host::SpriteStamp;
 use std::sync::Arc;
 
@@ -283,7 +285,24 @@ pub(super) fn execute_drawing(
         restore_invocation,
         ..
     } = g;
-    let (command, bound) = match command {
+    execute_normalized(
+        normalize_command(command),
+        images,
+        screens,
+        bbox,
+        restore_invocation,
+    )
+}
+
+/// A draw command with an invocation-bound copy turned into its plain `Copy`,
+/// plus the binding that observes its execution.
+struct NormalizedCommand {
+    command: DrawCommand,
+    bound: Option<(RestoreInvocation, CopyDirection)>,
+}
+
+fn normalize_command(command: DrawCommand) -> NormalizedCommand {
+    match command {
         DrawCommand::InvocationCopy(InvocationCopy {
             rect,
             id,
@@ -293,13 +312,27 @@ pub(super) fn execute_drawing(
                 CopyDirection::Save => (Screen::Main, Screen::Extra),
                 CopyDirection::Restore => (Screen::Extra, Screen::Main),
             };
-            (
-                DrawCommand::Copy { rect, source, dest },
-                Some((id, direction)),
-            )
+            NormalizedCommand {
+                command: DrawCommand::Copy { rect, source, dest },
+                bound: Some((id, direction)),
+            }
         }
-        command => (command, None),
-    };
+        command => NormalizedCommand {
+            command,
+            bound: None,
+        },
+    }
+}
+
+/// Execute a normalized command, returning its copy evidence.
+fn execute_normalized(
+    normalized: NormalizedCommand,
+    images: &mut Arena<Image>,
+    screens: &mut [Canvas],
+    bbox: &mut BoundingBox,
+    restore_invocation: &mut Option<InvocationState>,
+) -> Option<(Screen, Screen, PixelRect)> {
+    let NormalizedCommand { command, bound } = normalized;
     match command {
         DrawCommand::SetMipmap { image, mipmap, hot } => {
             image::set_mipmap(images, &image, &mipmap, hot);
@@ -309,32 +342,15 @@ pub(super) fn execute_drawing(
             color,
             mode,
             dest,
-        } => {
-            if dest == Screen::Main {
-                bbox.register_point(points[0], points[1]);
-                bbox.register_point(points[2], points[3]);
-            }
-            image::draw_line(&mut screens[dest.index()], points, color, mode);
-        }
+        } => execute_line(screens, bbox, points, color, mode, dest),
         DrawCommand::Rect {
             rect,
             color,
             mode,
             dest,
-        } => {
-            if dest == Screen::Main {
-                bbox.register_rect(rect);
-            }
-            image::draw_rect(&mut screens[dest.index()], rect, color, mode);
-        }
-        DrawCommand::ScissorEnable(rect) => {
-            screens[Screen::Main.index()].set_clip_rect(Some(pixel_rect(rect)));
-            bbox.set_clip(Some(rect));
-        }
-        DrawCommand::ScissorDisable => {
-            screens[Screen::Main.index()].set_clip_rect(None);
-            bbox.set_clip(None);
-        }
+        } => execute_rect(screens, bbox, rect, color, mode, dest),
+        DrawCommand::ScissorEnable(rect) => execute_scissor(screens, bbox, Some(rect)),
+        DrawCommand::ScissorDisable => execute_scissor(screens, bbox, None),
         DrawCommand::CopyToImage {
             image,
             rect,
@@ -343,15 +359,8 @@ pub(super) fn execute_drawing(
             image::copy_screen_into(images, &image, &screens[source.index()], rect);
         }
         DrawCommand::Copy { rect, source, dest } => {
-            if dest == Screen::Main {
-                bbox.register_rect(rect);
-            }
-            let (from, to) = pair(screens, source, dest);
-            let coverage = image::copy_rect(from, rect, to, rect.corner);
-            if let (Some((id, direction)), Some(invocation)) = (bound, restore_invocation) {
-                invocation.observe_copy(id, direction, coverage, from, to);
-            }
-            return Some((source, dest, coverage));
+            let screens_used = (source, dest);
+            return execute_copy(screens, bbox, restore_invocation, bound, rect, screens_used);
         }
         DrawCommand::ReleaseImage(image) => drop(image),
         DrawCommand::Image { .. }
@@ -365,6 +374,59 @@ pub(super) fn execute_drawing(
         }
     }
     None
+}
+
+fn execute_line(
+    screens: &mut [Canvas],
+    bbox: &mut BoundingBox,
+    points: [i32; 4],
+    color: Color,
+    mode: DrawMode,
+    dest: Screen,
+) {
+    if dest == Screen::Main {
+        bbox.register_point(points[0], points[1]);
+        bbox.register_point(points[2], points[3]);
+    }
+    image::draw_line(&mut screens[dest.index()], points, color, mode);
+}
+
+fn execute_rect(
+    screens: &mut [Canvas],
+    bbox: &mut BoundingBox,
+    rect: Rect,
+    color: Color,
+    mode: DrawMode,
+    dest: Screen,
+) {
+    if dest == Screen::Main {
+        bbox.register_rect(rect);
+    }
+    image::draw_rect(&mut screens[dest.index()], rect, color, mode);
+}
+
+fn execute_copy(
+    screens: &mut [Canvas],
+    bbox: &mut BoundingBox,
+    restore_invocation: &mut Option<InvocationState>,
+    bound: Option<(RestoreInvocation, CopyDirection)>,
+    rect: Rect,
+    (source, dest): (Screen, Screen),
+) -> Option<(Screen, Screen, PixelRect)> {
+    if dest == Screen::Main {
+        bbox.register_rect(rect);
+    }
+    let (from, to) = pair(screens, source, dest);
+    let coverage = image::copy_rect(from, rect, to, rect.corner);
+    if let (Some((id, direction)), Some(invocation)) = (bound, restore_invocation.as_mut()) {
+        invocation.observe_copy(id, direction, coverage, from, to);
+    }
+    Some((source, dest, coverage))
+}
+
+fn execute_scissor(screens: &mut [Canvas], bbox: &mut BoundingBox, rect: Option<Rect>) {
+    screens[Screen::Main.index()].set_clip_rect(rect.map(pixel_rect));
+    bbox.set_clip(rect);
 }
 
 /// A queued glyph, marking its box on the main screen.
@@ -505,7 +567,9 @@ mod thread_tests {
         use crate::graphics::geometry::Color;
         use crate::graphics::presentation_diagnostics::PresentationSample;
         use crate::graphics::presented_frame::PresentedFrame;
-        use crate::host::{Display, PresentFrame, WindowToken};
+        #[cfg(feature = "debug-process")]
+        use crate::host::WindowToken;
+        use crate::host::{Display, PresentFrame};
         use std::{cell::RefCell, rc::Rc};
 
         type Batches = Rc<RefCell<Vec<(PixelRect, Vec<Color>)>>>;

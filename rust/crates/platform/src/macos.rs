@@ -8,6 +8,8 @@ use std::os::fd::{AsRawFd as _, BorrowedFd};
 pub mod critical_timer;
 mod directory_watch;
 pub mod sandbox;
+#[cfg(all(feature = "debug-process", target_os = "macos"))]
+pub(crate) mod window_number;
 
 pub use directory_watch::DirectoryWatch;
 

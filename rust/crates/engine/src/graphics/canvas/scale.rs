@@ -125,20 +125,13 @@ fn quad(
     t: Transparency,
     px: i32,
     py: i32,
-) -> [Pixel; 5] {
-    let mut p = [[0; 4]; 5];
+) -> [Pixel; 4] {
+    let corners = [(px, py), (px + 1, py), (px, py + 1), (px + 1, py + 1)];
     if px >= 0 && px + 1 < canvas.width() && py >= 0 && py + 1 < canvas.height() {
-        p[0] = read(canvas, palette, t, px, py);
-        p[1] = read(canvas, palette, t, px + 1, py);
-        p[2] = read(canvas, palette, t, px, py + 1);
-        p[3] = read(canvas, palette, t, px + 1, py + 1);
+        corners.map(|(x, y)| read(canvas, palette, t, x, y))
     } else {
-        p[0] = get(canvas, t, px, py);
-        p[1] = get(canvas, t, px + 1, py);
-        p[2] = get(canvas, t, px, py + 1);
-        p[3] = get(canvas, t, px + 1, py + 1);
+        corners.map(|(x, y)| get(canvas, t, x, y))
     }
-    p
 }
 
 fn weights(u: i32, v: i32) -> [u8; 4] {
@@ -280,8 +273,160 @@ pub fn rescale_nearest(
     }
 }
 
-fn dst_key(dst: &Canvas) -> u32 {
-    dst.color_key().unwrap_or(0)
+/// The place of target pixels along one axis of a source image, as 16.16
+/// fixed point.
+struct Axis {
+    start: i32,
+    step: i32,
+}
+
+impl Axis {
+    /// Position the hot spots directly over each other.
+    fn over_hot_spot(step: i32, src_hs: i16, dst_hs: i16) -> Self {
+        Self {
+            start: (i32::from(src_hs) << 16) - step * i32::from(dst_hs),
+            step,
+        }
+    }
+
+    /// Spread the source over the target with equal importance to both edges.
+    fn spread(source: i32, target: i32) -> Self {
+        let step = (source << 16) / target;
+        Self {
+            start: (((source - 1) << 16) - step * (target - 1)) >> 1,
+            step,
+        }
+    }
+
+    /// The source pixel for target pixel `i` and the fraction (0..256) past it.
+    fn at(&self, i: i32) -> (i32, i32) {
+        let position = self.start + self.step * i;
+        (position >> 16, (position >> 8) & 0xff)
+    }
+}
+
+/// A source image of a rescale.
+struct Source<'a> {
+    canvas: &'a Canvas,
+    palette: Option<&'a [Color; 256]>,
+    transparency: Transparency,
+    x: Axis,
+    y: Axis,
+}
+
+impl<'a> Source<'a> {
+    fn new(canvas: &'a Canvas, palette: Option<&'a [Color; 256]>, (x, y): (Axis, Axis)) -> Self {
+        Self {
+            canvas,
+            palette,
+            transparency: Transparency::of(canvas),
+            x,
+            y,
+        }
+    }
+
+    fn sample(&self, x: i32, y: i32) -> Sample {
+        let ((px, u), (py, v)) = (self.x.at(x), self.y.at(y));
+        let pixels = quad(self.canvas, self.palette, self.transparency, px, py);
+        let weights = weights(u, v);
+        Sample {
+            alpha: dot_product_8_4(&pixels, 3, &weights),
+            pixels,
+            weights,
+        }
+    }
+}
+
+/// The four source pixels around a target pixel, and their weights.
+struct Sample {
+    pixels: [Pixel; 4],
+    weights: [u8; 4],
+    alpha: u8,
+}
+
+impl Sample {
+    fn color(&self) -> [u8; 3] {
+        [0, 1, 2].map(|c| dot_product_8_4(&self.pixels, c, &self.weights))
+    }
+
+    /// The colour blended from the pixels that are present.
+    fn present_color(&self) -> [u8; 3] {
+        let mut weights = self.weights;
+        for (weight, pixel) in weights.iter_mut().zip(&self.pixels) {
+            if pixel[3] == 0 {
+                *weight = 0;
+            }
+        }
+        [0, 1, 2].map(|c| weight_product_8_4(&self.pixels, c, &weights))
+    }
+}
+
+/// How rescaled pixels are written to a true-colour canvas.
+struct Target {
+    has_alpha: bool,
+    transparent: u32,
+    alpha_threshold: u8,
+}
+
+impl Target {
+    fn of(dst: &Canvas) -> Self {
+        let has_alpha = dst.format().has_alpha();
+        Self {
+            has_alpha,
+            transparent: dst.color_key().unwrap_or(0),
+            alpha_threshold: if has_alpha { 0 } else { 127 },
+        }
+    }
+
+    fn bilinear(&self, sample: &Sample) -> u32 {
+        if sample.alpha <= self.alpha_threshold {
+            self.transparent
+        } else if self.has_alpha {
+            pack(sample.present_color(), nearly_opaque(sample.alpha), true)
+        } else {
+            pack(sample.color(), 0, false)
+        }
+    }
+
+    /// Blend a source sample with its mipmap's by `ratio` (0..256).
+    fn trilinear(&self, source: &Sample, mipmap: &Sample, ratio: i32) -> u32 {
+        let blend = |a: [u8; 3], b: [u8; 3]| [0, 1, 2].map(|c| blend_ratio_2(a[c], b[c], ratio));
+        let alpha = blend_ratio_2(source.alpha, mipmap.alpha, ratio);
+        if alpha <= self.alpha_threshold {
+            return self.transparent;
+        }
+        if !self.has_alpha {
+            return pack(blend(source.color(), mipmap.color()), 0, false);
+        }
+        let rgb = match (source.alpha, mipmap.alpha) {
+            (0, _) => mipmap.present_color(),
+            (_, 0) => source.present_color(),
+            _ => blend(source.present_color(), mipmap.present_color()),
+        };
+        pack(rgb, nearly_opaque(alpha), true)
+    }
+}
+
+/// Error-correct nearly opaque alpha to fully opaque.
+fn nearly_opaque(alpha: u8) -> u8 {
+    if alpha > 0xf8 {
+        0xff
+    } else {
+        alpha
+    }
+}
+
+/// Whether `dst` can hold a rescaled image of `w` by `h`.
+fn fits(name: &str, dst: &Canvas, w: i32, h: i32) -> bool {
+    let fits = w <= dst.width() && h <= dst.height();
+    if !fits {
+        log::warn!(
+            "TFB_DrawCanvas_Rescale_{name}: Tried to scale image to size {w} {h} when dest_canvas has only dimensions of {} {}! Failing.",
+            dst.width(),
+            dst.height()
+        );
+    }
+    fits
 }
 
 /// Bilinear rescale.
@@ -293,34 +438,20 @@ pub fn rescale_bilinear(
     size: &mut Extent,
     dst_hs: &mut HotSpot,
 ) {
-    let dst_has_alpha = dst.format().has_alpha();
-    let transparent = dst_key(dst);
-    let alpha_threshold = if dst_has_alpha { 0 } else { 127 };
-    let (w, h, fsx, fsy, ssx, ssy);
+    let (w, h, axes);
     if scale > 0 {
         (*size, *dst_hs) = scaled_extent(src, src_hs, None, scale, TFB_SCALE_BILINEAR);
-        w = i32::from(size.width);
-        h = i32::from(size.height);
-        fsx = (GSCALE_IDENTITY << 16) / scale;
-        fsy = (GSCALE_IDENTITY << 16) / scale;
-        // position the hotspots directly over each other
-        ssx = (i32::from(src_hs.x) << 16) - fsx * i32::from(dst_hs.x);
-        ssy = (i32::from(src_hs.y) << 16) - fsy * i32::from(dst_hs.y);
-    } else {
-        w = dst.width();
-        h = dst.height();
-        fsx = (src.width() << 16) / w;
-        fsy = (src.height() << 16) / h;
-        // give equal importance to both edges
-        ssx = (((src.width() - 1) << 16) - fsx * (w - 1)) >> 1;
-        ssy = (((src.height() - 1) << 16) - fsy * (h - 1)) >> 1;
-    }
-    if w > dst.width() || h > dst.height() {
-        log::warn!(
-            "TFB_DrawCanvas_Rescale_Bilinear: Tried to scale image to size {w} {h} when dest_canvas has only dimensions of {} {}! Failing.",
-            dst.width(),
-            dst.height()
+        (w, h) = (i32::from(size.width), i32::from(size.height));
+        let step = (GSCALE_IDENTITY << 16) / scale;
+        axes = (
+            Axis::over_hot_spot(step, src_hs.x, dst_hs.x),
+            Axis::over_hot_spot(step, src_hs.y, dst_hs.y),
         );
+    } else {
+        (w, h) = (dst.width(), dst.height());
+        axes = (Axis::spread(src.width(), w), Axis::spread(src.height(), h));
+    }
+    if !fits("Bilinear", dst, w, h) {
         return;
     }
     if dst.is_indexed() {
@@ -331,47 +462,13 @@ pub fn rescale_bilinear(
         );
         return;
     }
-    let t = Transparency::of(src);
-    let palette = src.palette();
-    let mut sy = ssy;
+    let source = Source::new(src, src.palette(), axes);
+    let target = Target::of(dst);
     for y in 0..h {
-        let py = sy >> 16;
-        let v = (sy >> 8) & 0xff;
-        let mut sx = ssx;
         for x in 0..w {
-            let px = sx >> 16;
-            let u = (sx >> 8) & 0xff;
-            let mut weight = weights(u, v);
-            let mut p = quad(src, palette, t, px, py);
-            p[4][3] = dot_product_8_4(&p, 3, &weight);
-            let pixel = if i32::from(p[4][3]) <= alpha_threshold {
-                transparent
-            } else if !dst_has_alpha {
-                let rgb = [0, 1, 2].map(|c| dot_product_8_4(&p, c, &weight));
-                pack(rgb, 0, false)
-            } else {
-                // do not blend with non-present pixels
-                for i in 0..4 {
-                    if p[i][3] == 0 {
-                        weight[i] = 0;
-                    }
-                }
-                let rgb = [0, 1, 2].map(|c| weight_product_8_4(&p, c, &weight));
-                // error-correct nearly opaque alpha to fully opaque
-                let alpha = if p[4][3] > 0xf8 { 0xff } else { p[4][3] };
-                pack(rgb, alpha, true)
-            };
-            dst.set_pixel(x, y, pixel);
-            sx += fsx;
+            dst.set_pixel(x, y, target.bilinear(&source.sample(x, y)));
         }
-        sy += fsy;
     }
-}
-
-/// Fractional start position and step for one axis of one source image.
-struct Axis {
-    start: i32,
-    step: i32,
 }
 
 /// Mipmap-blended rescale of `(src, src_hs)` with its mipmap `(mm, mm_hs)`.
@@ -383,9 +480,6 @@ pub fn rescale_trilinear(
     size: &mut Extent,
     dst_hs: &mut HotSpot,
 ) {
-    let dst_has_alpha = dst.format().has_alpha();
-    let transparent = dst_key(dst);
-    let alpha_threshold = if dst_has_alpha { 0 } else { 127 };
     // src v. mipmap importance factor
     let ratio = scale * 2 - GSCALE_IDENTITY;
     if mm.is_indexed() && !src.is_indexed() {
@@ -394,59 +488,36 @@ pub fn rescale_trilinear(
         );
         return;
     }
-    let (w, h, x0, y0, x1, y1);
+    let (w, h, src_axes, mm_axes);
     if scale > 0 {
         (*size, *dst_hs) =
             scaled_extent(src, src_hs, Some((mm, mm_hs)), scale, TFB_SCALE_TRILINEAR);
-        w = i32::from(size.width);
-        h = i32::from(size.height);
+        (w, h) = (i32::from(size.width), i32::from(size.height));
         let fw = mm.width() * GSCALE_IDENTITY + (src.width() - mm.width()) * ratio;
         let fh = mm.height() * GSCALE_IDENTITY + (src.height() - mm.height()) * ratio;
+        let dst_hs = *dst_hs;
         // limits the effective source to 2048x2048 and drops 4 bits of the
         // 16-bit fraction
-        let fsx0 = ((src.width() << 20) / fw) << 4;
-        let fsy0 = ((src.height() << 20) / fh) << 4;
-        let fsx1 = ((mm.width() << 20) / fw) << 4;
-        let fsy1 = ((mm.height() << 20) / fh) << 4;
-        // position the hotspots directly over each other
-        let (dst_x, dst_y) = (i32::from(dst_hs.x), i32::from(dst_hs.y));
-        x0 = Axis {
-            start: (i32::from(src_hs.x) << 16) - fsx0 * dst_x,
-            step: fsx0,
+        let axes = |canvas: &Canvas, hs: HotSpot| {
+            let step_x = ((canvas.width() << 20) / fw) << 4;
+            let step_y = ((canvas.height() << 20) / fh) << 4;
+            (
+                Axis::over_hot_spot(step_x, hs.x, dst_hs.x),
+                Axis::over_hot_spot(step_y, hs.y, dst_hs.y),
+            )
         };
-        y0 = Axis {
-            start: (i32::from(src_hs.y) << 16) - fsy0 * dst_y,
-            step: fsy0,
-        };
-        x1 = Axis {
-            start: (i32::from(mm_hs.x) << 16) - fsx1 * dst_x,
-            step: fsx1,
-        };
-        y1 = Axis {
-            start: (i32::from(mm_hs.y) << 16) - fsy1 * dst_y,
-            step: fsy1,
-        };
+        (src_axes, mm_axes) = (axes(src, src_hs), axes(mm, mm_hs));
     } else {
-        w = dst.width();
-        h = dst.height();
-        let axis = |source: i32, target: i32| {
-            let step = (source << 16) / target;
-            Axis {
-                start: (((source - 1) << 16) - step * (target - 1)) >> 1,
-                step,
-            }
+        (w, h) = (dst.width(), dst.height());
+        let axes = |canvas: &Canvas| {
+            (
+                Axis::spread(canvas.width(), w),
+                Axis::spread(canvas.height(), h),
+            )
         };
-        x0 = axis(src.width(), w);
-        y0 = axis(src.height(), h);
-        x1 = axis(mm.width(), w);
-        y1 = axis(mm.height(), h);
+        (src_axes, mm_axes) = (axes(src), axes(mm));
     }
-    if w > dst.width() || h > dst.height() {
-        log::warn!(
-            "TFB_DrawCanvas_Rescale_Trilinear: Tried to scale image to size {w} {h} when dest_canvas has only dimensions of {} {}! Failing.",
-            dst.width(),
-            dst.height()
-        );
+    if !fits("Trilinear", dst, w, h) {
         return;
     }
     if dst.is_indexed() {
@@ -458,74 +529,15 @@ pub fn rescale_trilinear(
         );
         return;
     }
-    let t0 = Transparency::of(src);
-    let t1 = Transparency::of(mm);
-    let palette = src.palette();
-    let (mut sy0, mut sy1) = (y0.start, y1.start);
+    let source = Source::new(src, src.palette(), src_axes);
+    // the mipmap is read through the source palette
+    let mipmap = Source::new(mm, src.palette(), mm_axes);
+    let target = Target::of(dst);
     for y in 0..h {
-        let (py0, py1) = (sy0 >> 16, sy1 >> 16);
-        let (v0, v1) = ((sy0 >> 8) & 0xff, (sy1 >> 8) & 0xff);
-        let (mut sx0, mut sx1) = (x0.start, x1.start);
         for x in 0..w {
-            let (px0, px1) = (sx0 >> 16, sx1 >> 16);
-            let (u0, u1) = ((sx0 >> 8) & 0xff, (sx1 >> 8) & 0xff);
-            let mut w0 = weights(u0, v0);
-            let mut w1 = weights(u1, v1);
-            let mut p0 = quad(src, palette, t0, px0, py0);
-            // the mipmap is read through the source palette
-            let mut p1 = quad(mm, palette, t1, px1, py1);
-            p0[4][3] = dot_product_8_4(&p0, 3, &w0);
-            p1[4][3] = dot_product_8_4(&p1, 3, &w1);
-            let mut res_a = blend_ratio_2(p0[4][3], p1[4][3], ratio);
-            let pixel = if i32::from(res_a) <= alpha_threshold {
-                transparent
-            } else if !dst_has_alpha {
-                for c in 0..3 {
-                    p0[4][c] = dot_product_8_4(&p0, c, &w0);
-                    p1[4][c] = dot_product_8_4(&p1, c, &w1);
-                }
-                let rgb = [0, 1, 2].map(|c| blend_ratio_2(p0[4][c], p1[4][c], ratio));
-                pack(rgb, 0, false)
-            } else {
-                // do not blend with non-present pixels
-                if p0[4][3] != 0 {
-                    for i in 0..4 {
-                        if p0[i][3] == 0 {
-                            w0[i] = 0;
-                        }
-                    }
-                    for c in 0..3 {
-                        p0[4][c] = weight_product_8_4(&p0, c, &w0);
-                    }
-                }
-                if p1[4][3] != 0 {
-                    for i in 0..4 {
-                        if p1[i][3] == 0 {
-                            w1[i] = 0;
-                        }
-                    }
-                    for c in 0..3 {
-                        p1[4][c] = weight_product_8_4(&p1, c, &w1);
-                    }
-                }
-                if p0[4][3] != 0 && p1[4][3] != 0 {
-                    for c in 0..3 {
-                        p0[4][c] = blend_ratio_2(p0[4][c], p1[4][c], ratio);
-                    }
-                } else if p1[4][3] != 0 {
-                    p0[4] = p1[4];
-                }
-                if res_a > 0xf8 {
-                    res_a = 0xff;
-                }
-                pack([p0[4][0], p0[4][1], p0[4][2]], res_a, true)
-            };
+            let pixel = target.trilinear(&source.sample(x, y), &mipmap.sample(x, y), ratio);
             dst.set_pixel(x, y, pixel);
-            sx0 += x0.step;
-            sx1 += x1.step;
         }
-        sy0 += y0.step;
-        sy1 += y1.step;
     }
 }
 

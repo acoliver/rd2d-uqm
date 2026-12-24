@@ -70,104 +70,63 @@ impl StarPlaneOps for STAR_BLOCK {
         point.x = point.x.wrapping_add(dx);
     }
 
-    fn wrap(&mut self, plane: i16, dx: i16, mut dy: i16, log_height: i32) {
-        let mut i = self.min_star_index as usize;
-        let mut point = i as isize;
-        let count = self.points.len();
+    fn wrap(&mut self, plane: i16, dx: i16, dy: i16, log_height: i32) {
+        let travel = dy.wrapping_abs();
+        let offset = ((log_height << plane) - i32::from(travel)) as i16;
         if dy < 0 {
-            let first = i;
-            dy = dy.wrapping_neg();
-            let offset = ((log_height << plane) - i32::from(dy)) as i16;
-            while self.points[point as usize].y < dy {
-                self.translate(point as usize, dx, offset);
-                i += 1;
-                if i < count {
-                    point += 1;
-                } else {
-                    i = 0;
-                    point = 0;
-                }
-                if i == first {
-                    return;
-                }
-            }
-            self.min_star_index = i as u16;
-            if first <= i {
-                i = count - i;
-                loop {
-                    self.translate(point as usize, dx, dy.wrapping_neg());
-                    point += 1;
-                    i -= 1;
-                    if i == 0 {
-                        break;
-                    }
-                }
-                point = 0;
-            }
-            if first > i {
-                i = first - i;
-                loop {
-                    self.translate(point as usize, dx, dy.wrapping_neg());
-                    point += 1;
-                    i -= 1;
-                    if i == 0 {
-                        break;
-                    }
-                }
-            }
+            wrap_up(self, dx, travel, offset);
         } else {
-            point -= 1;
-            if i == 0 {
-                i = count - 1;
-                point = i as isize;
-            } else {
-                i -= 1;
+            wrap_down(self, dx, travel, offset);
+        }
+    }
+}
+
+/// Move the stars up by `travel`. Stars leaving the top come back `offset`
+/// lower, starting from the topmost star.
+fn wrap_up(stars: &mut STAR_BLOCK, dx: i16, travel: i16, offset: i16) {
+    let count = stars.points.len();
+    let after = |i: usize| if i + 1 < count { i + 1 } else { 0 };
+    let first = stars.min_star_index as usize;
+    let mut i = first;
+    while stars.points[i].y < travel {
+        stars.translate(i, dx, offset);
+        i = after(i);
+        if i == first {
+            return;
+        }
+    }
+    stars.min_star_index = i as u16;
+    loop {
+        stars.translate(i, dx, travel.wrapping_neg());
+        i = after(i);
+        if i == first {
+            return;
+        }
+    }
+}
+
+/// Move the stars down by `travel`. Stars leaving the bottom come back
+/// `offset` higher, starting from the lowest star.
+fn wrap_down(stars: &mut STAR_BLOCK, dx: i16, travel: i16, offset: i16) {
+    let count = stars.points.len();
+    let before = |i: usize| if i > 0 { i - 1 } else { count - 1 };
+    let last = before(stars.min_star_index as usize);
+    let mut i = last;
+    if travel > 0 {
+        while stars.points[i].y >= offset {
+            stars.translate(i, dx, offset.wrapping_neg());
+            i = before(i);
+            if i == last {
+                return;
             }
-            let last = i;
-            if dy > 0 {
-                let offset = ((log_height << plane) - i32::from(dy)) as i16;
-                while self.points[point as usize].y >= offset {
-                    self.translate(point as usize, dx, offset.wrapping_neg());
-                    if i > 0 {
-                        i -= 1;
-                        point -= 1;
-                    } else {
-                        i = count - 1;
-                        point = i as isize;
-                    }
-                    if i == last {
-                        return;
-                    }
-                }
-                self.min_star_index = (i + 1) as u16;
-                if usize::from(self.min_star_index) == self.points.len() {
-                    self.min_star_index = 0;
-                }
-            }
-            if last >= i {
-                i += 1;
-                loop {
-                    self.translate(point as usize, dx, dy);
-                    point -= 1;
-                    i -= 1;
-                    if i == 0 {
-                        break;
-                    }
-                }
-                i = count - 1;
-                point = i as isize;
-            }
-            if last < i {
-                i -= last;
-                loop {
-                    self.translate(point as usize, dx, dy);
-                    point -= 1;
-                    i -= 1;
-                    if i == 0 {
-                        break;
-                    }
-                }
-            }
+        }
+        stars.min_star_index = if i + 1 == count { 0 } else { (i + 1) as u16 };
+    }
+    loop {
+        stars.translate(i, dx, travel);
+        i = before(i);
+        if i == last {
+            return;
         }
     }
 }
@@ -280,93 +239,127 @@ pub(crate) mod engine {
         }
     }
 
+    /// Step each hyperspace star to the next of its 32 animation frames.
+    fn animate_hyperspace_stars(cx: &mut Cx<'_>) {
+        for (plane, count) in COUNTS.into_iter().enumerate().take(2) {
+            let offset = if plane == 0 { 0 } else { 30 };
+            for index in 0..count {
+                let frame = cx.kernel.star_planes[plane].frames[index].clone();
+                let base = cx.frame_number(frame.view()).wrapping_sub(26);
+                let frame = cx.absolute_frame(
+                    frame.view(),
+                    ((base & !31) + (base.wrapping_add(1) & 31)).wrapping_add(26),
+                );
+                cx.display_primitive((offset + index) as u16)
+                    .set_frame(frame.clone());
+                cx.kernel.star_planes[plane].frames[index] = frame;
+            }
+        }
+    }
+
+    /// Where the view's corner lies on a star plane, and the plane's zoom.
+    struct PlaneView {
+        dx: i16,
+        dy: i16,
+        reduction: u16,
+        step: bool,
+    }
+
+    impl PlaneView {
+        fn nearest(cx: &Cx<'_>, (width, height): (i32, i32), reduction: u16, step: bool) -> Self {
+            if cx.world.activity() as u8 != 3 {
+                return Self {
+                    dx: cx.kernel.space_origin.x,
+                    dy: cx.kernel.space_origin.y,
+                    reduction: if step {
+                        reduction.wrapping_add(ONE_SHIFT as u16)
+                    } else {
+                        reduction.wrapping_shl(ONE_SHIFT)
+                    },
+                    step,
+                };
+            }
+            let corner = |extent: i32| {
+                (((extent >> 1) as i16 as i32)
+                    - (extent >> ((MAX_REDUCTION + 1) - MAX_VIS_REDUCTION))) as i16
+            };
+            Self {
+                dx: corner(width),
+                dy: corner(height),
+                reduction: if step {
+                    (MAX_VIS_REDUCTION + ONE_SHIFT) as u16
+                } else {
+                    (MAX_ZOOM_OUT << ONE_SHIFT) as u16
+                },
+                step,
+            }
+        }
+
+        /// The view of the next plane, twice as far away.
+        fn farther(&self) -> Self {
+            Self {
+                dx: self.dx.wrapping_shl(1),
+                dy: self.dy.wrapping_shl(1),
+                reduction: if self.step {
+                    self.reduction.wrapping_add(1)
+                } else {
+                    self.reduction.wrapping_shl(1)
+                },
+                step: self.step,
+            }
+        }
+
+        fn shows(&self, star: Point, displayed: Point) -> bool {
+            projected_coords(star, self.dx, self.dy, self.reduction, self.step)
+                == (i32::from(displayed.x), i32::from(displayed.y))
+        }
+
+        fn project(&self, star: Point) -> Point {
+            project(star, self.dx, self.dy, self.reduction, self.step)
+        }
+    }
+
+    fn place_stars(cx: &mut Cx<'_>, mut view: PlaneView, mut width: i32, redraw: bool) {
+        let mut p = 0;
+        for (plane, count) in COUNTS.into_iter().enumerate() {
+            let stars = &cx.kernel.star_planes[plane];
+            if !redraw && view.shows(stars.points[0], stars.displayed[0]) {
+                break;
+            }
+            for index in 0..count {
+                let stars = &mut cx.kernel.star_planes[plane];
+                stars.points[index].x = wrap_x(stars.points[index].x, width);
+                let point = view.project(stars.points[index]);
+                stars.displayed[index] = point;
+                cx.display_primitive(p as u16).set_point(point);
+                p += 1;
+            }
+            view = view.farther();
+            width <<= 1;
+        }
+    }
+
     pub fn move_galaxy(cx: &mut Cx<'_>, view: u32, mut dx: i16, mut dy: i16, scale: i32) {
         let (screen_width, screen_height) = cx.screen_dimensions();
         let width = (screen_width - 64) << (ONE_SHIFT + MAX_REDUCTION);
         let height = screen_height << (ONE_SHIFT + MAX_REDUCTION);
         // VIEW_STABLE=0, VIEW_CHANGE=2; TFB_SCALE_STEP=0.
         if view != 0 {
-            let mut reduction = cx.b.zoom_out as u16;
+            let reduction = cx.b.zoom_out as u16;
             let step = scale == 0;
             if view == 2 {
                 change_star_frames(cx, step, reduction);
             }
             if cx.world.activity() as u8 == 3 {
-                for (plane, count) in COUNTS.into_iter().enumerate().take(2) {
-                    let offset = if plane == 0 { 0 } else { 30 };
-                    for index in 0..count {
-                        let frame = cx.kernel.star_planes[plane].frames[index].clone();
-                        let base = cx.frame_number(frame.view()).wrapping_sub(26);
-                        let frame = cx.absolute_frame(
-                            frame.view(),
-                            ((base & !31) + (base.wrapping_add(1) & 31)).wrapping_add(26),
-                        );
-                        cx.display_primitive((offset + index) as u16)
-                            .set_frame(frame.clone());
-                        cx.kernel.star_planes[plane].frames[index] = frame;
-                    }
-                }
+                animate_hyperspace_stars(cx);
                 dx = dx.wrapping_shl(3);
                 dy = dy.wrapping_shl(3);
             }
             for plane in (0..3).rev() {
                 cx.kernel.star_planes[plane].wrap(plane as i16, dx, dy, height);
             }
-            if cx.world.activity() as u8 != 3 {
-                dx = cx.kernel.space_origin.x;
-                dy = cx.kernel.space_origin.y;
-                if step {
-                    reduction = reduction.wrapping_add(ONE_SHIFT as u16);
-                } else {
-                    reduction = reduction.wrapping_shl(ONE_SHIFT);
-                }
-            } else {
-                dx = (((width >> 1) as i16 as i32)
-                    - (width >> ((MAX_REDUCTION + 1) - MAX_VIS_REDUCTION)))
-                    as i16;
-                dy = (((height >> 1) as i16 as i32)
-                    - (height >> ((MAX_REDUCTION + 1) - MAX_VIS_REDUCTION)))
-                    as i16;
-                reduction = if step {
-                    (MAX_VIS_REDUCTION + ONE_SHIFT) as u16
-                } else {
-                    (MAX_ZOOM_OUT << ONE_SHIFT) as u16
-                };
-            }
-            let mut p = 0;
-            let mut wrap = width;
-            for (plane, count) in COUNTS.into_iter().enumerate() {
-                let projected = projected_coords(
-                    cx.kernel.star_planes[plane].points[0],
-                    dx,
-                    dy,
-                    reduction,
-                    step,
-                );
-                let displayed = cx.kernel.star_planes[plane].displayed[0];
-                if view != 2
-                    && i32::from(displayed.x) == projected.0
-                    && i32::from(displayed.y) == projected.1
-                {
-                    break;
-                }
-                for index in 0..count {
-                    let plane = &mut cx.kernel.star_planes[plane];
-                    plane.points[index].x = wrap_x(plane.points[index].x, wrap);
-                    let point = project(plane.points[index], dx, dy, reduction, step);
-                    plane.displayed[index] = point;
-                    cx.display_primitive(p as u16).set_point(point);
-                    p += 1;
-                }
-                if step {
-                    reduction = reduction.wrapping_add(1);
-                } else {
-                    reduction = reduction.wrapping_shl(1);
-                }
-                wrap <<= 1;
-                dx = dx.wrapping_shl(1);
-                dy = dy.wrapping_shl(1);
-            }
+            let nearest = PlaneView::nearest(cx, (width, height), reduction, step);
+            place_stars(cx, nearest, width, view == 2);
         }
         cx.display_pool().background_order(180);
     }

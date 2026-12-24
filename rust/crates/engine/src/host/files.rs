@@ -2,7 +2,7 @@
 use std::cell::Cell;
 use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 #[derive(Clone, Copy, Default)]
 pub(crate) struct FileReadTiming {
@@ -39,9 +39,9 @@ impl FileReadStage {
         if crate::threading::loop_timing::origin().is_none() {
             return work();
         }
-        let start = Instant::now();
+        let start = super::elapsed();
         let result = work();
-        let elapsed = start.elapsed();
+        let elapsed = super::elapsed().saturating_sub(start);
         let mut timing = FileReadTiming::snapshot();
         *match self {
             Self::Open => &mut timing.open,

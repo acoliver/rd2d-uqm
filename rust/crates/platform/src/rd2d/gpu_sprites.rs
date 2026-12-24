@@ -17,6 +17,66 @@ pub(super) struct GpuSprites {
     logged_first_batch: bool,
 }
 
+/// The destination clip as left, top, right and bottom edges.
+fn clip_edges(base: &Canvas) -> [i32; 4] {
+    let clip = base.clip_rect();
+    let edge = |start: i32, length: i32| {
+        let end = i64::from(start) + i64::from(length);
+        i32::try_from(end).unwrap_or(if end < 0 { i32::MIN } else { i32::MAX })
+    };
+    [clip.x, clip.y, edge(clip.x, clip.w), edge(clip.y, clip.h)]
+}
+
+/// Appends the stamp's pixels to `words` and describes where they are.
+fn pack_stamp(
+    stamp: &SpriteStamp,
+    clip: [i32; 4],
+    words: &mut Vec<u32>,
+) -> Result<ByteSprite, String> {
+    let source = &stamp.source;
+    let width = u32::try_from(source.width()).map_err(|_| "negative sprite source width")?;
+    let height = u32::try_from(source.height()).map_err(|_| "negative sprite source height")?;
+    let source_offset =
+        u32::try_from(words.len()).map_err(|_| "sprite source buffer exceeds u32 word offsets")?;
+    let kind = match source.format() {
+        PixelFormat::Rgbx => {
+            words.extend_from_slice(source.words());
+            match source.color_key() {
+                Some(key) => ByteSpriteKind::KeyedRgbx { key },
+                None => ByteSpriteKind::OpaqueRgbx,
+            }
+        }
+        PixelFormat::Indexed => {
+            words.extend(source.indexes().iter().map(|&index| u32::from(index)));
+            let palette_offset = u32::try_from(words.len())
+                .map_err(|_| "sprite palette offset exceeds u32 word offsets")?;
+            let palette = source.palette().ok_or("indexed canvas has no palette")?;
+            for color in palette {
+                words.push(
+                    (u32::from(color.r) << 24)
+                        | (u32::from(color.g) << 16)
+                        | (u32::from(color.b) << 8),
+                );
+            }
+            ByteSpriteKind::Indexed {
+                palette_offset,
+                key: source.color_key().and_then(|key| u8::try_from(key).ok()),
+            }
+        }
+        PixelFormat::Rgba => {
+            return Err("RGBA sprite is outside the replacement-stamp contract".into())
+        }
+    };
+    Ok(ByteSprite {
+        source_offset,
+        source_stride: width,
+        source_extent: [width, height],
+        origin: stamp.origin,
+        clip,
+        kind,
+    })
+}
+
 impl GpuSprites {
     pub(super) fn new(device: &wgpu::Device) -> Self {
         Self {
@@ -66,64 +126,12 @@ impl GpuSprites {
             usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
         });
 
+        let clip = clip_edges(base);
         let mut source_words = Vec::new();
-        let mut sprites = Vec::with_capacity(stamps.len());
-        let clip = base.clip_rect();
-        let clip_right = i64::from(clip.x) + i64::from(clip.w);
-        let clip_bottom = i64::from(clip.y) + i64::from(clip.h);
-        let clip = [
-            clip.x,
-            clip.y,
-            i32::try_from(clip_right).unwrap_or(if clip_right < 0 { i32::MIN } else { i32::MAX }),
-            i32::try_from(clip_bottom).unwrap_or(if clip_bottom < 0 { i32::MIN } else { i32::MAX }),
-        ];
-
-        for stamp in stamps {
-            let source = &stamp.source;
-            let source_width =
-                u32::try_from(source.width()).map_err(|_| "negative sprite source width")?;
-            let source_height =
-                u32::try_from(source.height()).map_err(|_| "negative sprite source height")?;
-            let source_offset = u32::try_from(source_words.len())
-                .map_err(|_| "sprite source buffer exceeds u32 word offsets")?;
-            let kind = match source.format() {
-                PixelFormat::Rgbx => {
-                    source_words.extend_from_slice(source.words());
-                    match source.color_key() {
-                        Some(key) => ByteSpriteKind::KeyedRgbx { key },
-                        None => ByteSpriteKind::OpaqueRgbx,
-                    }
-                }
-                PixelFormat::Indexed => {
-                    source_words.extend(source.indexes().iter().map(|&index| u32::from(index)));
-                    let palette_offset = u32::try_from(source_words.len())
-                        .map_err(|_| "sprite palette offset exceeds u32 word offsets")?;
-                    let palette = source.palette().ok_or("indexed canvas has no palette")?;
-                    for color in palette {
-                        source_words.push(
-                            (u32::from(color.r) << 24)
-                                | (u32::from(color.g) << 16)
-                                | (u32::from(color.b) << 8),
-                        );
-                    }
-                    ByteSpriteKind::Indexed {
-                        palette_offset,
-                        key: source.color_key().and_then(|key| u8::try_from(key).ok()),
-                    }
-                }
-                PixelFormat::Rgba => {
-                    return Err("RGBA sprite is outside the replacement-stamp contract".into())
-                }
-            };
-            sprites.push(ByteSprite {
-                source_offset,
-                source_stride: source_width,
-                source_extent: [source_width, source_height],
-                origin: stamp.origin,
-                clip,
-                kind,
-            });
-        }
+        let sprites = stamps
+            .iter()
+            .map(|stamp| pack_stamp(stamp, clip, &mut source_words))
+            .collect::<Result<Vec<_>, _>>()?;
 
         let source_bytes = words_as_bytes(&source_words);
         if source_bytes.is_empty() {

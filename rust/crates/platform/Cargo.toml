@@ -29,7 +29,9 @@ pollster = "0.4"
 worldrunner-render-gpu = { path = "../../../vendor/real-disunity-57e96002/crates/render-gpu", version = "0.1.0" }
 worldrunner-render-post = { path = "../../../vendor/real-disunity-57e96002/crates/render-post", version = "0.1.0" }
 # Pinned to the vendor snapshot's winit (scene-viewer Cargo.toml: winit = 0.30.13).
-winit = "=0.30.13"
+# The default title bar feature draws window titles through ttf-parser, which
+# is unmaintained, so Wayland frames drawn by winit carry no title text.
+winit = { version = "=0.30.13", default-features = false, features = ["rwh_06", "x11", "wayland", "wayland-dlopen", "wayland-csd-adwaita-notitle"] }
 gilrs = "0.11.2"
 
 [target.'cfg(target_os = "macos")'.dependencies]

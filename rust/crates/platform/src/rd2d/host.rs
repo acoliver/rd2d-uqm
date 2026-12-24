@@ -95,6 +95,103 @@ pub(crate) fn pump_app_events() -> Vec<uqm_engine::host::HostEvent> {
     result.unwrap_or_default()
 }
 
+/// One-shot window creation: the attributes and token going in, the created
+/// window or the error coming out. A request is served from the first of
+/// `resumed` or `about_to_wait` that a pump reaches, and only once, so a
+/// second callback in the same pump sees no pending request.
+struct PendingCreation<W> {
+    pending: Option<PendingWindowCreation>,
+    outcome: Option<Result<W, String>>,
+}
+
+struct PendingWindowCreation {
+    attributes: winit::window::WindowAttributes,
+    token: uqm_engine::host::WindowToken,
+}
+
+impl<W> PendingCreation<W> {
+    fn new() -> Self {
+        Self {
+            pending: None,
+            outcome: None,
+        }
+    }
+
+    fn request(
+        &mut self,
+        attributes: winit::window::WindowAttributes,
+        token: uqm_engine::host::WindowToken,
+    ) {
+        self.pending = Some(PendingWindowCreation { attributes, token });
+        self.outcome = None;
+    }
+
+    /// Run the creation step for a pending request, if one is waiting.
+    /// Returns whether a request was served. The current window token is
+    /// set only after the step succeeds, so window events dispatched later
+    /// in the same pump attribute to the new window.
+    fn serve(
+        &mut self,
+        create: impl FnOnce(winit::window::WindowAttributes) -> Result<W, String>,
+    ) -> bool {
+        let Some(request) = self.pending.take() else {
+            return false;
+        };
+        let outcome = create(request.attributes);
+        if outcome.is_ok() {
+            set_current_window_token(request.token);
+        }
+        self.outcome = Some(outcome);
+        true
+    }
+
+    /// Drop a pending request and any served outcome, so a later pump cannot
+    /// create a stray window and an unclaimed one closes.
+    fn cancel(&mut self) {
+        self.pending = None;
+        self.outcome = None;
+    }
+
+    /// The served outcome, or an error when the pump returned without
+    /// serving the request. An unserved request is cleared here.
+    fn finish(&mut self) -> Result<W, String> {
+        self.pending = None;
+        self.outcome.take().unwrap_or_else(|| {
+            Err("window creation pump returned without creating a window".to_string())
+        })
+    }
+}
+
+/// A pending window creation for the live pump handler.
+type WindowCreationRequest = PendingCreation<std::sync::Arc<WinitWindow>>;
+
+/// Create the window through one zero-timeout pump of the event loop given,
+/// served from the first `resumed` or `about_to_wait` the pump reaches.
+/// The token is allocated before the pump and becomes current inside the
+/// handler as soon as creation succeeds. Returns the window and its token.
+pub(crate) fn create_window_in_pump(
+    event_loop: &mut EventLoop<()>,
+    attributes: winit::window::WindowAttributes,
+) -> Result<(std::sync::Arc<WinitWindow>, uqm_engine::host::WindowToken), String> {
+    use winit::platform::pump_events::EventLoopExtPumpEvents;
+    let token = next_window_token();
+    PUMP.with(|slot| {
+        let mut borrow = slot.borrow_mut();
+        let handler = borrow.get_or_insert_with(PumpHandler::new);
+        handler.creation.request(attributes, token);
+        let status = event_loop.pump_app_events(Some(std::time::Duration::ZERO), handler);
+        match status {
+            winit::platform::pump_events::PumpStatus::Exit(code) => {
+                handler.creation.cancel();
+                Err(format!("window creation pump exited with status {code}"))
+            }
+            winit::platform::pump_events::PumpStatus::Continue => {
+                handler.creation.finish().map(|window| (window, token))
+            }
+        }
+    })
+}
+
 /// The winit application handler that collects translated window events.
 /// One instance lives per thread for the process lifetime, so the input
 /// adapter's held-key, text-mode and modifier state persists across pumps.
@@ -102,9 +199,22 @@ struct PumpHandler {
     events: Vec<uqm_engine::host::HostEvent>,
     adapter: InputAdapter,
     joysticks: JoystickHost,
+    creation: WindowCreationRequest,
 }
 
 impl PumpHandler {
+    /// Serve a pending window creation, if one is waiting. `resumed` fires
+    /// only on the first pump and `about_to_wait` may not fire in it, so
+    /// both reach this helper and the request serves once.
+    fn serve_creation(&mut self, event_loop: &winit::event_loop::ActiveEventLoop) {
+        self.creation.serve(|attributes| {
+            event_loop
+                .create_window(attributes)
+                .map(std::sync::Arc::new)
+                .map_err(|e| format!("window creation failed: {e}"))
+        });
+    }
+
     fn new() -> Self {
         let joysticks = match JoystickHost::gilrs() {
             Ok(host) => host,
@@ -119,6 +229,7 @@ impl PumpHandler {
             events: Vec::new(),
             adapter: InputAdapter::new(),
             joysticks,
+            creation: WindowCreationRequest::new(),
         }
     }
 
@@ -133,7 +244,13 @@ thread_local! {
 }
 
 impl winit::application::ApplicationHandler for PumpHandler {
-    fn resumed(&mut self, _event_loop: &winit::event_loop::ActiveEventLoop) {}
+    fn resumed(&mut self, event_loop: &winit::event_loop::ActiveEventLoop) {
+        self.serve_creation(event_loop);
+    }
+
+    fn about_to_wait(&mut self, event_loop: &winit::event_loop::ActiveEventLoop) {
+        self.serve_creation(event_loop);
+    }
 
     fn window_event(
         &mut self,
@@ -194,31 +311,107 @@ pub(crate) fn set_current_window(window: std::sync::Arc<WinitWindow>) {
 #[cfg(all(feature = "debug-process", target_os = "macos"))]
 /// The macOS NSWindow number for the winit window, for native-window proof.
 pub(crate) fn macos_window_number(window: &WinitWindow) -> Result<u32, String> {
-    use objc2_app_kit::NSView;
-    use wgpu::rwh::{HasWindowHandle, RawWindowHandle};
-    let handle = window
-        .window_handle()
-        .map_err(|e| format!("window handle error: {e}"))?;
-    let RawWindowHandle::AppKit(appkit) = handle.as_raw() else {
-        return Err("expected an AppKit window handle".into());
-    };
-    // SAFETY: the NSView pointer comes from the live winit window and is
-    // valid for the window's lifetime.
-    let ns_view: &NSView = unsafe { &*(appkit.ns_view.as_ptr() as *const NSView) };
-    let ns_window = ns_view
-        .window()
-        .ok_or_else(|| "the window has no NSWindow".to_string())?;
-    Ok(ns_window.windowNumber() as u32)
+    crate::macos::window_number::macos_window_number(window)
 }
 
-#[cfg(all(not(feature = "debug-process"), target_os = "macos"))]
-#[allow(dead_code)]
+#[cfg(all(feature = "debug-process", not(target_os = "macos")))]
 pub(crate) fn macos_window_number(_window: &WinitWindow) -> Result<u32, String> {
     Ok(0)
 }
 
-#[cfg(not(target_os = "macos"))]
-#[allow(dead_code)]
-pub(crate) fn macos_window_number(_window: &WinitWindow) -> Result<u32, String> {
-    Ok(0)
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use uqm_engine::host::WindowToken;
+
+    fn request_attributes() -> winit::window::WindowAttributes {
+        winit::window::Window::default_attributes()
+    }
+
+    #[test]
+    fn serve_runs_once_when_both_callbacks_fire() {
+        let mut request = PendingCreation::<&'static str>::new();
+        request.request(request_attributes(), WindowToken(42));
+        let mut calls = 0;
+        assert!(request.serve(|_attributes| {
+            calls += 1;
+            Ok("window")
+        }));
+        assert!(!request.serve(|_attributes| {
+            calls += 1;
+            Ok("window")
+        }));
+        assert_eq!(calls, 1);
+        assert_eq!(request.finish(), Ok("window"));
+    }
+
+    #[test]
+    fn serve_without_request_runs_nothing() {
+        let mut request = PendingCreation::<&'static str>::new();
+        let mut calls = 0;
+        assert!(!request.serve(|_attributes| {
+            calls += 1;
+            Ok("window")
+        }));
+        assert_eq!(calls, 0);
+    }
+
+    #[test]
+    fn failure_leaves_current_token_unchanged() {
+        set_current_window_token(WindowToken(77));
+        let mut request = PendingCreation::<&'static str>::new();
+        request.request(request_attributes(), WindowToken(42));
+        let mut calls = 0;
+        assert!(request.serve(|_attributes| {
+            calls += 1;
+            Err("boom".to_string())
+        }));
+        assert_eq!(request.finish(), Err("boom".to_string()));
+        assert_eq!(current_window_token(), WindowToken(77));
+        assert!(!request.serve(|_attributes| {
+            calls += 1;
+            Err("boom".to_string())
+        }));
+        assert_eq!(calls, 1);
+    }
+
+    #[test]
+    fn success_sets_current_token_before_serve_returns() {
+        set_current_window_token(WindowToken(55));
+        let mut request = PendingCreation::<&'static str>::new();
+        request.request(request_attributes(), WindowToken(42));
+        let seen_during_creation = std::cell::Cell::new(u64::MAX);
+        assert!(request.serve(|_attributes| {
+            seen_during_creation.set(current_window_token().0);
+            Ok("window")
+        }));
+        // The token is set after creation, not before it runs.
+        assert_eq!(seen_during_creation.get(), 55);
+        assert_eq!(current_window_token(), WindowToken(42));
+        assert!(!request.serve(|_attributes| Ok("window")));
+        assert_eq!(current_window_token(), WindowToken(42));
+    }
+
+    #[test]
+    fn unserved_request_reports_an_error_and_is_cleared() {
+        let mut request = PendingCreation::<&'static str>::new();
+        request.request(request_attributes(), WindowToken(42));
+        let error = request.finish().unwrap_err();
+        assert!(error.contains("without creating"), "{error}");
+        assert!(!request.serve(|_attributes| Ok("window")));
+    }
+
+    #[test]
+    fn cancelling_drops_a_pending_request_and_an_unclaimed_window() {
+        let window = std::rc::Rc::new(());
+        let mut request = PendingCreation::<std::rc::Rc<()>>::new();
+        request.request(request_attributes(), WindowToken(42));
+        request.cancel();
+        assert!(!request.serve(|_attributes| Ok(window.clone())));
+
+        request.request(request_attributes(), WindowToken(42));
+        assert!(request.serve(|_attributes| Ok(window.clone())));
+        request.cancel();
+        assert_eq!(std::rc::Rc::strong_count(&window), 1);
+    }
 }

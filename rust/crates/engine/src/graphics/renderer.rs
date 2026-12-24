@@ -348,26 +348,7 @@ impl Renderer {
 
     fn flush_ex_from(&self, skip_swap: bool, source: PresentationSource) {
         if self.with(|g| g.queue.visible() == 0) {
-            let fade = self.fade_amount();
-            let (swap, transition) = self.with(|g| {
-                let transition = g.transition_amount;
-                let last = &g.flush;
-                let swap = !skip_swap
-                    && ((fade != 255 && fade != last.last_fade)
-                        || (transition != 255 && transition != last.last_transition)
-                        || (fade == 255 && last.last_fade != 255)
-                        || (transition == 255 && last.last_transition != 255));
-                (swap, transition)
-            });
-            if swap {
-                self.swap_buffers_from(Redraw::Fading, source);
-            } else {
-                crate::threading::task_switch();
-            }
-            self.with(|g| {
-                g.flush.last_fade = fade;
-                g.flush.last_transition = transition;
-            });
+            self.flush_empty_queue(skip_swap, source);
             return;
         }
         if self.with(|g| g.video.flags & GFXFLAGS_SHOWFPS != 0) {
@@ -380,65 +361,108 @@ impl Renderer {
                     .as_ref()
                     .is_some_and(|p| p.display.accepts_sprite_batches())
             });
-            if !sprite_batches {
-                while let Some(command) = self.with(|g| g.queue.pop()) {
-                    self.execute(command);
-                }
-                return None;
+            if sprite_batches {
+                self.drain_with_sprite_batches(skip_swap)
+            } else {
+                self.drain_without_sprite_batches();
+                None
             }
-
-            // Limit the snapshots retained before the destination is updated.
-            const MAX_STAMPS_PER_BATCH: usize = 32;
-            let mut stamps = Vec::new();
-            let flush_stamps = |stamps: &mut Vec<_>| {
-                if !stamps.is_empty() {
-                    self.with(|g| super::state::rasterize_sprites(g, stamps));
-                    stamps.clear();
-                }
-            };
-            while let Some(command) = self.with(|g| g.queue.pop()) {
-                if let Some(stamp) = self.with(|g| super::state::snapshot_sprite(g, &command)) {
-                    stamps.push(stamp);
-                    if stamps.len() == MAX_STAMPS_PER_BATCH {
-                        flush_stamps(&mut stamps);
-                    }
-                } else {
-                    // Scissor, copy, callbacks and all software draws see the completed batch.
-                    flush_stamps(&mut stamps);
-                    self.execute(command);
-                }
-            }
-            if !skip_swap && !stamps.is_empty() && self.fade_amount() == 255 {
-                let base = self.with(|g| {
-                    let main = &mut g.screens[Screen::Main.index()];
-                    if g.transition_amount != 255
-                        || g.swap.system_box.is_some()
-                        || !g.display.as_ref().is_some_and(|p| {
-                            p.observer.is_none()
-                                && p.marker.is_none()
-                                && p.display.accepts_tail_sprite_batch()
-                        })
-                        || main.format() != PixelFormat::Rgbx
-                        || (main.width(), main.height()) != (SCREEN_WIDTH, SCREEN_HEIGHT)
-                    {
-                        return None;
-                    }
-                    let base = main.clone();
-                    // Keep Main authoritative even if the display skips the drawable.
-                    super::state::replay_sprites(main, &stamps);
-                    Some(base)
-                });
-                if let Some(base) = base {
-                    return Some(TailSpriteBatch { base, stamps });
-                }
-            }
-            flush_stamps(&mut stamps);
-            None
         });
         if !skip_swap {
             self.swap_buffers_with_tail(Redraw::No, source, tail);
         }
         self.with(|g| g.flush.rendered_frames += 1);
+    }
+
+    /// The queue-empty path: present a fading frame only when the fade or
+    /// transition moved, otherwise yield; never compute fps or count a frame.
+    fn flush_empty_queue(&self, skip_swap: bool, source: PresentationSource) {
+        let fade = self.fade_amount();
+        let (swap, transition) = self.with(|g| {
+            let transition = g.transition_amount;
+            let last = &g.flush;
+            let swap = !skip_swap
+                && ((fade != 255 && fade != last.last_fade)
+                    || (transition != 255 && transition != last.last_transition)
+                    || (fade == 255 && last.last_fade != 255)
+                    || (transition == 255 && last.last_transition != 255));
+            (swap, transition)
+        });
+        if swap {
+            self.swap_buffers_from(Redraw::Fading, source);
+        } else {
+            crate::threading::task_switch();
+        }
+        self.with(|g| {
+            g.flush.last_fade = fade;
+            g.flush.last_transition = transition;
+        });
+    }
+
+    fn drain_without_sprite_batches(&self) {
+        while let Some(command) = self.with(|g| g.queue.pop()) {
+            self.execute(command);
+        }
+    }
+
+    /// Drain the queue, rasterizing sprite stamps in batches of 32 and
+    /// flushing them before any non-stamp command. The last batch becomes
+    /// the display's tail when the caller may swap, stamps remain and the
+    /// fade is 255.
+    fn drain_with_sprite_batches(&self, skip_swap: bool) -> Option<TailSpriteBatch> {
+        // Limit the snapshots retained before the destination is updated.
+        const MAX_STAMPS_PER_BATCH: usize = 32;
+        let mut stamps: Vec<crate::host::SpriteStamp> = Vec::new();
+        while let Some(command) = self.with(|g| g.queue.pop()) {
+            if let Some(stamp) = self.with(|g| super::state::snapshot_sprite(g, &command)) {
+                stamps.push(stamp);
+                if stamps.len() == MAX_STAMPS_PER_BATCH {
+                    self.flush_stamps(&mut stamps);
+                }
+            } else {
+                // Scissor, copy, callbacks and all software draws see the completed batch.
+                self.flush_stamps(&mut stamps);
+                self.execute(command);
+            }
+        }
+        if !skip_swap && !stamps.is_empty() && self.fade_amount() == 255 {
+            if let Some(base) = self.tail_base(&stamps) {
+                return Some(TailSpriteBatch { base, stamps });
+            }
+        }
+        self.flush_stamps(&mut stamps);
+        None
+    }
+
+    fn flush_stamps(&self, stamps: &mut Vec<crate::host::SpriteStamp>) {
+        if !stamps.is_empty() {
+            self.with(|g| super::state::rasterize_sprites(g, stamps));
+            stamps.clear();
+        }
+    }
+
+    /// The base canvas for a tail, replaying the stamps on Main first.
+    /// `None` when the tail is not usable, leaving Main untouched.
+    fn tail_base(&self, stamps: &[crate::host::SpriteStamp]) -> Option<Canvas> {
+        self.with(|g| {
+            let main = &mut g.screens[Screen::Main.index()];
+            if g.transition_amount != 255
+                || g.swap.system_box.is_some()
+                || !g.display.as_ref().is_some_and(|p| {
+                    p.observer.is_none()
+                        && p.marker.is_none()
+                        && p.display.accepts_tail_sprite_batch()
+                })
+                || main.format() != PixelFormat::Rgbx
+                || (main.width(), main.height()) != (SCREEN_WIDTH, SCREEN_HEIGHT)
+            {
+                return None;
+            }
+            let base = main.clone();
+            // Keep Main authoritative even if the display skips the drawable.
+            super::state::replay_sprites(main, stamps);
+            Some(base)
+        })
     }
 
     /// Execute the committed draws without publishing a frame.

@@ -30,63 +30,71 @@ pub fn track_ship(cx: &mut Cx<'_>, id: ElementId, facing: &mut u16) -> i16 {
 }
 
 pub fn track_subject(cx: &mut Cx<'_>, tracker: &mut Subject, facing: &mut u16) -> i16 {
-    let mut best_distance: i16 = 0;
-    let mut best_facing: i16 = -1;
-    let explicit = tracker.target.is_some();
-    let mut handle = if explicit {
-        tracker.target.take()
+    let mut best: Option<Bearing> = None;
+    if let Some(target) = tracker.target.take() {
+        best = bearing(cx, tracker, target, *facing);
     } else {
-        cx.elements().head()
-    };
-    while let Some(target) = handle {
-        let next = if explicit {
-            None
-        } else {
-            cx.elements().succ(target)
-        };
-        let state = cx.element(target);
-        if explicit
-            || (state.flags & PLAYER_SHIP as u16 != 0
-                && state.player != tracker.player
-                && (!cx.object_cloaked(target)
-                    || tracker.flags & (PLAYER_SHIP | APPEARING) as u16
-                        == (PLAYER_SHIP | APPEARING) as u16))
-        {
-            let ship = cx.owner(target);
-            if state.life != 0 && cx.race_stats(ship).ship_info.crew_level != 0 {
-                let (t, s) = if tracker.flags & PRE_PROCESS as u16 != 0 {
-                    (state.next.location, tracker.next.location)
-                } else {
-                    (state.current.location, tracker.current.location)
-                };
-                let (width, height) = cx.screen_dimensions();
-                let mut dx = wrap_delta(
-                    t.x.wrapping_sub(s.x),
-                    (width - 64) << (ONE_SHIFT + MAX_REDUCTION),
-                );
-                let mut dy =
-                    wrap_delta(t.y.wrapping_sub(s.y), height << (ONE_SHIFT + MAX_REDUCTION));
-                let delta = normalize_facing(
-                    angle_to_facing(crate::math::arctan(dx, dy) as i32) - i32::from(*facing),
-                ) as i16;
-                if dx < 0 {
-                    dx = dx.wrapping_neg();
-                }
-                if dy < 0 {
-                    dy = dy.wrapping_neg();
-                }
-                dx = dx.wrapping_add(dy);
-                if best_distance == 0 || dx < best_distance {
-                    best_distance = dx;
-                    best_facing = delta;
-                    tracker.target = Some(target);
-                }
+        let mut handle = cx.elements().head();
+        while let Some(target) = handle {
+            handle = cx.elements().succ(target);
+            if !can_home_on(cx, tracker, target) {
+                continue;
+            }
+            let Some(found) = bearing(cx, tracker, target, *facing) else {
+                continue;
+            };
+            // A best distance of zero counts as unset, as in C.
+            if best
+                .as_ref()
+                .is_none_or(|best| best.distance == 0 || found.distance < best.distance)
+            {
+                best = Some(found);
             }
         }
-        handle = next;
     }
-    *facing = turn_toward(*facing, best_facing, || cx.random());
-    best_facing
+    tracker.target = best.as_ref().map(|best| best.target);
+    let delta = best.map_or(-1, |best| best.delta);
+    *facing = turn_toward(*facing, delta, || cx.random());
+    delta
+}
+
+/// Whether the tracker may pick this element as a target by itself.
+fn can_home_on(cx: &mut Cx<'_>, tracker: &Subject, target: ElementId) -> bool {
+    let launching = (PLAYER_SHIP | APPEARING) as u16;
+    let state = cx.element(target);
+    state.flags & PLAYER_SHIP as u16 != 0
+        && state.player != tracker.player
+        && (!cx.object_cloaked(target) || tracker.flags & launching == launching)
+}
+
+/// A living target, its distance and the facings to turn to point at it.
+struct Bearing {
+    target: ElementId,
+    distance: i16,
+    delta: i16,
+}
+
+fn bearing(cx: &Cx<'_>, tracker: &Subject, target: ElementId, facing: u16) -> Option<Bearing> {
+    let ship = cx.owner(target);
+    let state = cx.element(target);
+    if state.life == 0 || cx.race_stats(ship).ship_info.crew_level == 0 {
+        return None;
+    }
+    let (there, here) = if tracker.flags & PRE_PROCESS as u16 != 0 {
+        (state.next.location, tracker.next.location)
+    } else {
+        (state.current.location, tracker.current.location)
+    };
+    let (width, height) = cx.screen_dimensions();
+    let world = ONE_SHIFT + MAX_REDUCTION;
+    let dx = wrap_delta(there.x.wrapping_sub(here.x), (width - 64) << world);
+    let dy = wrap_delta(there.y.wrapping_sub(here.y), height << world);
+    let course = angle_to_facing(i32::from(crate::math::arctan(dx, dy)));
+    Some(Bearing {
+        target,
+        distance: dx.wrapping_abs().wrapping_add(dy.wrapping_abs()),
+        delta: normalize_facing(course - i32::from(facing)) as i16,
+    })
 }
 
 #[cfg(test)]

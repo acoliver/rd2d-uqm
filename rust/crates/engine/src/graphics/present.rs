@@ -6,7 +6,9 @@ use super::geometry::Rect;
 use super::presentation_diagnostics::PresentationSample;
 use super::presented_frame::PresentedFrame;
 use super::renderer::Renderer;
-use super::restore_frame::{matches_restore_view, InvocationState, RestoreFrameCandidate};
+use super::restore_frame::{
+    matches_restore_view, InvocationState, RestoreFrameCandidate, RestoreInvocation,
+};
 use super::state::{VideoMode, GFXFLAGS_FULLSCREEN};
 #[cfg(feature = "debug-process")]
 use crate::host::OutputReadback;
@@ -14,7 +16,9 @@ use crate::host::{
     Display, RestoreArmed, RestoreDeliveryStatus, RestoreReceipt, TailSpriteBatch,
     WindowSurfaceChange,
 };
-use crate::threading::loop_timing::{begin_presentation_source, measure, TailCheckpoint};
+use crate::threading::loop_timing::{
+    begin_presentation_source, measure, PresentationTail, TailCheckpoint,
+};
 #[cfg(test)]
 #[path = "present_tests.rs"]
 mod callback_tests;
@@ -82,6 +86,21 @@ impl PresentationSource {
     }
 }
 
+/// The inputs `show_prepared` needs beyond the prepared frame.
+struct ShowInputs<'a> {
+    pending_restore: Option<(RestoreInvocation, Box<[u32]>)>,
+    sprite_tail: Option<&'a TailSpriteBatch>,
+    source: PresentationSource,
+}
+
+/// What `show_prepared` returns to publish and notify.
+struct Shown {
+    frame: Option<PresentedFrame>,
+    qualified: Option<RestoreInvocation>,
+    armed: Option<RestoreArmed>,
+    committed: CommittedFrame,
+}
+
 impl Renderer {
     /// C: `TFB_SwapBuffers`: compose the main screen, a running transition,
     /// the fade and the system box, and show them when anything changed.
@@ -110,21 +129,8 @@ impl Renderer {
         source: PresentationSource,
         sprite_tail: Option<&TailSpriteBatch>,
     ) {
-        // Spend the one opportunity even if the normal swap is skipped or suppressed.
-        let pending_restore = if matches!(source, PresentationSource::InputLoopComplete) {
-            self.with(|g| {
-                g.restore_invocation
-                    .as_mut()
-                    .and_then(InvocationState::take_finished_restore)
-            })
-        } else {
-            None
-        };
-        let mut observer = self.with(|g| {
-            g.display
-                .as_mut()
-                .and_then(|presentation| presentation.observer.take())
-        });
+        let pending_restore = self.take_pending_restore(source);
+        let mut observer = self.take_present_observer();
         if observer
             .as_mut()
             .is_some_and(|observer| observer.suppress_present())
@@ -135,106 +141,200 @@ impl Renderer {
         let fade = self.fade_amount();
         let prepared = measure("render.prepare", || self.prepare_frame(redraw, fade));
         let mut tail = None;
-        if let Some((mut presentation, committed)) = prepared {
-            let (frame, qualified, armed) = measure("render.display", || {
-                let mut view = committed.view();
-                let expected = presentation.marker.as_mut().map(|marker| {
-                    let (attempt, layer) = marker.next();
-                    view.layers.push(layer);
-                    attempt
-                });
-                let sprite_tail = sprite_tail.filter(|_| {
-                    observer.is_none()
-                        && expected.is_none()
-                        && view.fade == 255
-                        && view.transition == 255
-                        && matches!(
-                            view.layers.as_slice(),
-                            [crate::host::Layer::Screen {
-                                screen: 0,
-                                alpha: 255,
-                                rect: None,
-                                ..
-                            }]
-                        )
-                });
-                let qualified = pending_restore.and_then(|(id, original)| {
-                    (sprite_tail.is_none() && matches_restore_view(&view, &original)).then_some(id)
-                });
-                let mut capture = |count, samples: &[PresentationSample]| {
-                    tail = begin_presentation_source(count, source.label());
-                    if let Some(expected) = expected {
-                        assert_eq!(count, expected, "window marker and display count diverged");
-                    }
-                    let generation = measure("render.capture_observer", || {
-                        observer
-                            .as_mut()
-                            .and_then(|observer| observer.capture(count, samples))
-                    });
-                    if let Some(tail) = &mut tail {
-                        tail.mark(TailCheckpoint::CaptureDone);
-                    }
-                    generation
-                };
-                let request = qualified.and_then(|id| id.ship_spin());
-                let (frame, armed) = match (sprite_tail, request) {
-                    (Some(batch), _) => (
-                        presentation.display.present_with_tail_sprite_batch(
-                            &view,
-                            batch,
-                            &mut capture,
-                        ),
-                        None,
-                    ),
-                    (None, Some(request)) => presentation.display.present_with_restore_request(
-                        &view,
-                        Some(request),
-                        &mut capture,
-                    ),
-                    (None, None) => (presentation.display.present(&view, &mut capture), None),
-                };
-                if let Some(armed) = armed {
-                    assert_eq!(Some(armed.invocation()), request, "armed the wrong restore");
-                }
-                if let Some(tail) = &mut tail {
-                    tail.mark(TailCheckpoint::DisplayDone);
-                }
-                (frame, qualified, armed)
-            });
-            let published_armed = self.with(|g| {
-                assert!(g.display.is_none(), "display replaced during presentation");
-                g.display = Some(presentation);
-                // A display/capture callback may have superseded the invocation.
-                if let Some(id) = qualified.filter(|&id| {
-                    g.restore_invocation
-                        .as_ref()
-                        .is_some_and(|state| state.owns(id))
-                }) {
-                    g.restore_candidate = Some(RestoreFrameCandidate::new(id, committed, armed));
-                    g.restore_armed = armed;
-                    armed
-                } else {
-                    None
-                }
-            });
-            if let Some(tail) = &mut tail {
-                tail.mark(TailCheckpoint::DisplayRestored);
-            }
-            if let Some(observer) = observer.as_mut() {
-                if let Some(armed) = published_armed {
-                    observer.restore_fact(self, RestoreFact::Armed(armed));
-                }
-                measure("render.present_observer", || {
-                    observer.presented(self, frame)
-                });
-            }
-            if let Some(tail) = &mut tail {
-                tail.mark(TailCheckpoint::ObserverDone);
-            }
+        let Some((mut presentation, committed)) = prepared else {
+            self.restore_observer(observer);
+            return;
+        };
+        let mut shown = measure("render.display", || {
+            show_prepared(
+                &mut presentation,
+                committed,
+                &mut observer,
+                ShowInputs {
+                    pending_restore,
+                    sprite_tail,
+                    source,
+                },
+                &mut tail,
+            )
+        });
+        let frame = shown.frame.take();
+        let published_armed = self.publish_shown(shown, presentation);
+        if let Some(tail) = &mut tail {
+            tail.mark(TailCheckpoint::DisplayRestored);
+        }
+        self.notify_presented(&mut observer, frame, published_armed);
+        if let Some(tail) = &mut tail {
+            tail.mark(TailCheckpoint::ObserverDone);
         }
         self.restore_observer(observer);
         if let Some(tail) = tail {
             tail.finish();
+        }
+    }
+
+    /// Spend the one restore opportunity, only at input-loop completion.
+    fn take_pending_restore(
+        &self,
+        source: PresentationSource,
+    ) -> Option<(RestoreInvocation, Box<[u32]>)> {
+        if !matches!(source, PresentationSource::InputLoopComplete) {
+            return None;
+        }
+        self.with(|g| {
+            g.restore_invocation
+                .as_mut()
+                .and_then(InvocationState::take_finished_restore)
+        })
+    }
+
+    fn take_present_observer(&self) -> Option<Box<dyn PresentObserver>> {
+        self.with(|g| {
+            g.display
+                .as_mut()
+                .and_then(|presentation| presentation.observer.take())
+        })
+    }
+}
+
+/// Compose the view, apply the marker, pick the display call and show it,
+/// marking the tail at `CaptureDone` and `DisplayDone`.
+fn show_prepared(
+    presentation: &mut Presentation,
+    committed: CommittedFrame,
+    observer: &mut Option<Box<dyn PresentObserver>>,
+    inputs: ShowInputs<'_>,
+    tail: &mut Option<PresentationTail>,
+) -> Shown {
+    let ShowInputs {
+        pending_restore,
+        sprite_tail,
+        source,
+    } = inputs;
+    let mut view = committed.view();
+    let expected = presentation.marker.as_mut().map(|marker| {
+        let (attempt, layer) = marker.next();
+        view.layers.push(layer);
+        attempt
+    });
+    let sprite_tail = sprite_tail
+        .filter(|_| observer.is_none() && expected.is_none() && is_plain_main_screen_view(&view));
+    let qualified = pending_restore.and_then(|(id, original)| {
+        (sprite_tail.is_none() && matches_restore_view(&view, &original)).then_some(id)
+    });
+    let mut capture = |count, samples: &[PresentationSample]| {
+        *tail = begin_presentation_source(count, source.label());
+        if let Some(expected) = expected {
+            assert_eq!(count, expected, "window marker and display count diverged");
+        }
+        let generation = measure("render.capture_observer", || {
+            observer
+                .as_mut()
+                .and_then(|observer| observer.capture(count, samples))
+        });
+        if let Some(tail) = tail.as_mut() {
+            tail.mark(TailCheckpoint::CaptureDone);
+        }
+        generation
+    };
+    let request = qualified.and_then(|id| id.ship_spin());
+    let (frame, armed) = present_view(
+        presentation.display.as_mut(),
+        &view,
+        sprite_tail,
+        request,
+        &mut capture,
+    );
+    if let Some(armed) = armed {
+        assert_eq!(Some(armed.invocation()), request, "armed the wrong restore");
+    }
+    if let Some(tail) = tail.as_mut() {
+        tail.mark(TailCheckpoint::DisplayDone);
+    }
+    Shown {
+        frame,
+        qualified,
+        armed,
+        committed,
+    }
+}
+
+/// The display call for the view: tail batch, restore request, or plain.
+fn present_view(
+    display: &mut dyn Display,
+    view: &crate::host::PresentFrame<'_>,
+    sprite_tail: Option<&TailSpriteBatch>,
+    request: Option<crate::observe_port::ShipSpinInvocation>,
+    capture: &mut impl FnMut(u64, &[PresentationSample]) -> Option<u64>,
+) -> (Option<PresentedFrame>, Option<RestoreArmed>) {
+    match (sprite_tail, request) {
+        (Some(batch), _) => (
+            display.present_with_tail_sprite_batch(view, batch, capture),
+            None,
+        ),
+        (None, Some(request)) => display.present_with_restore_request(view, Some(request), capture),
+        (None, None) => (display.present(view, capture), None),
+    }
+}
+
+/// Whether `view` is a plain main-screen view: fade and transition 255 and
+/// exactly one plain Screen 0 layer.
+fn is_plain_main_screen_view(view: &crate::host::PresentFrame<'_>) -> bool {
+    view.fade == 255
+        && view.transition == 255
+        && matches!(
+            view.layers.as_slice(),
+            [crate::host::Layer::Screen {
+                screen: 0,
+                alpha: 255,
+                rect: None,
+                ..
+            }]
+        )
+}
+
+impl Renderer {
+    /// Put the presentation back, recording the restore candidate and armed
+    /// marker only when the current invocation still owns the id.
+    fn publish_shown(&self, shown: Shown, presentation: Presentation) -> Option<RestoreArmed> {
+        let Shown {
+            qualified,
+            armed,
+            committed,
+            ..
+        } = shown;
+        self.with(|g| {
+            assert!(g.display.is_none(), "display replaced during presentation");
+            g.display = Some(presentation);
+            // A display/capture callback may have superseded the invocation.
+            if let Some(id) = qualified.filter(|&id| {
+                g.restore_invocation
+                    .as_ref()
+                    .is_some_and(|state| state.owns(id))
+            }) {
+                g.restore_candidate = Some(RestoreFrameCandidate::new(id, committed, armed));
+                g.restore_armed = armed;
+                armed
+            } else {
+                None
+            }
+        })
+    }
+
+    /// Report the armed marker, then the presented frame, to the observer.
+    fn notify_presented(
+        &self,
+        observer: &mut Option<Box<dyn PresentObserver>>,
+        frame: Option<PresentedFrame>,
+        published_armed: Option<RestoreArmed>,
+    ) {
+        if let Some(observer) = observer.as_mut() {
+            if let Some(armed) = published_armed {
+                observer.restore_fact(self, RestoreFact::Armed(armed));
+            }
+            measure("render.present_observer", || {
+                observer.presented(self, frame)
+            });
         }
     }
 
@@ -400,7 +500,7 @@ impl Renderer {
             Some(Presentation {
                 display,
                 observer: options.observer,
-                marker: WindowFrameMarker::enabled(),
+                marker: WindowFrameMarker::when(options.window_frame_marker),
             }),
         );
         Ok(())
@@ -458,6 +558,8 @@ pub struct GraphicsOptions {
     /// A borderless window at this desktop position (automation).
     pub native_position: Option<(i32, i32)>,
     pub observer: Option<Box<dyn PresentObserver>>,
+    /// Draw the presentation-attempt marker for external window sampling.
+    pub window_frame_marker: bool,
 }
 
 /// C: `TFB_SetGamma`: the renderer has no gamma control.
@@ -549,6 +651,67 @@ mod tests {
         assert_eq!(shown.borrow().frames, [(2, 255, 255, 1), (3, 255, 255, 2)]);
         renderer.set_system_rect(None);
         drop(renderer.uninit());
+    }
+
+    #[test]
+    fn image_draws_present_a_frame_only_when_they_land_on_the_main_screen() {
+        use crate::graphics::{dcq::Screen, geometry::DrawMode, image::Image};
+
+        let own = Color::rgb(31, 67, 99);
+        let fill = Color::rgb(113, 151, 193);
+        for (filled, dest, expected) in [
+            (false, Screen::Main, vec![own]),
+            (true, Screen::Main, vec![fill]),
+            (false, Screen::Extra, vec![]),
+            (true, Screen::Extra, vec![]),
+        ] {
+            let shown = Rc::new(RefCell::new(Shown::default()));
+            let renderer = Renderer::new();
+            renderer.init(
+                VideoMode::default(),
+                Some(Presentation {
+                    display: Box::new(Recorder(shown.clone())),
+                    observer: None,
+                    marker: None,
+                }),
+            );
+            renderer.with(|g| {
+                let image = g.images.insert(Image::true_color(1, 1, true));
+                let (x, y, mode) = (3, 4, DrawMode::REPLACE);
+                let (scale, scale_mode) = (0, 0);
+                g.images
+                    .get_mut(&image)
+                    .canvas_mut()
+                    .set_pixel(0, 0, 0x1f43_63ff);
+                g.enqueue(if filled {
+                    DrawCommand::FilledImage {
+                        image,
+                        x,
+                        y,
+                        color: fill,
+                        mode,
+                        scale,
+                        scale_mode,
+                        dest,
+                    }
+                } else {
+                    DrawCommand::Image {
+                        image,
+                        x,
+                        y,
+                        colormap: None,
+                        mode,
+                        scale,
+                        scale_mode,
+                        dest,
+                    }
+                });
+            });
+            renderer.flush_ex(true);
+            renderer.swap_buffers(Redraw::No);
+            assert_eq!(shown.borrow().pixels, expected, "{filled} {dest:?}");
+            drop(renderer.uninit());
+        }
     }
 
     #[test]

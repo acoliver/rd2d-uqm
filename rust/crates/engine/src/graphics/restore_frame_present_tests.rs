@@ -5,7 +5,9 @@ use crate::graphics::{
     dcq::Screen,
     restore_frame_tests::{fixture, save, FULL, REPLACEMENT},
 };
-use crate::host::{Layer, PresentFrame, WindowToken};
+#[cfg(feature = "debug-process")]
+use crate::host::WindowToken;
+use crate::host::{Layer, PresentFrame};
 use std::{
     cell::{Cell, RefCell},
     rc::Rc,

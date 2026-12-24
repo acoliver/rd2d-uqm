@@ -47,72 +47,20 @@ pub(super) struct PreparedLaunch {
 
 impl PreparedLaunch {
     pub(super) fn admit(inputs: RunInputs<'_>) -> Result<Self, String> {
-        for path in [
-            inputs.executable,
-            inputs.content,
-            inputs.config_dir,
-            inputs.root,
-        ] {
-            if !path.is_absolute() {
-                return Err(format!(
-                    "X11 launch requires an absolute path: {}",
-                    path.display()
-                ));
-            }
-        }
-        for path in [inputs.content, inputs.config_dir, inputs.root] {
-            if !path.is_dir() {
-                return Err(format!(
-                    "X11 launch directory is missing: {}",
-                    path.display()
-                ));
-            }
-        }
+        check_input_paths(&inputs)?;
         let receipts = super::x11_receipt::receipt_directory(inputs.root);
-        if fs::read_dir(&receipts)
-            .map_err(|e| format!("open X11 receipt directory: {e}"))?
-            .next()
-            .is_some()
-        {
-            return Err("X11 receipt directory is not empty".into());
-        }
+        check_receipts_empty(&receipts)?;
         let (executable_length, executable_sha256) =
             relative_regular_file_identity(inputs.executable)?;
         if executable_length == 0 || executable_sha256 != inputs.expected_sha256 {
             return Err("X11 candidate does not match its pinned executable hash".into());
         }
         let config_file = inputs.root.join(CONFIG_FILE);
-        let config: NativeWindowConfigFile = serde_json::from_slice(
-            &super::read_regular_file_nofollow_bounded(&config_file, 65536)?,
-        )
-        .map_err(|e| format!("parse X11 proof config: {e}"))?;
-        if config.schema != NATIVE_WINDOW_CONFIG_SCHEMA
-            || config.client_bounds != config.runtime_contract.expected_client_bounds
-            || !config.acceptance_policy.is_valid()
-            || config.nonce.len() != 64
-            || !config
-                .nonce
-                .bytes()
-                .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
-        {
-            return Err("invalid staged X11 proof config".into());
-        }
+        let config = read_staged_config(&config_file)?;
         let route = inputs.root.join(ROUTE_FILE);
         let (_, plan) = load_plan(&route, config.runtime_contract)?;
         let automation = inputs.root.join("automation");
-        let bounds = config.client_bounds;
-        let argv = vec![
-            inputs.executable.as_os_str().to_owned(),
-            option("--configdir=", inputs.config_dir),
-            option("--contentdir=", inputs.content),
-            "--windowed".into(),
-            format!("--res={}x{}", bounds.width, bounds.height).into(),
-            "--scale=none".into(),
-            "--intro=3do".into(),
-            option("--automation-script=", &route),
-            option("--automation-output=", &automation),
-            option("--native-window-proof=", &config_file),
-        ];
+        let argv = build_argv(&inputs, &route, &automation, &config_file, &config);
         Ok(Self {
             #[cfg(target_os = "linux")]
             root: inputs.root.to_path_buf(),
@@ -211,6 +159,83 @@ impl PreparedLaunch {
         }
         Ok(())
     }
+}
+
+fn check_input_paths(inputs: &RunInputs<'_>) -> Result<(), String> {
+    for path in [
+        inputs.executable,
+        inputs.content,
+        inputs.config_dir,
+        inputs.root,
+    ] {
+        if !path.is_absolute() {
+            return Err(format!(
+                "X11 launch requires an absolute path: {}",
+                path.display()
+            ));
+        }
+    }
+    for path in [inputs.content, inputs.config_dir, inputs.root] {
+        if !path.is_dir() {
+            return Err(format!(
+                "X11 launch directory is missing: {}",
+                path.display()
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn check_receipts_empty(receipts: &Path) -> Result<(), String> {
+    if fs::read_dir(receipts)
+        .map_err(|e| format!("open X11 receipt directory: {e}"))?
+        .next()
+        .is_some()
+    {
+        return Err("X11 receipt directory is not empty".into());
+    }
+    Ok(())
+}
+
+fn read_staged_config(config_file: &Path) -> Result<NativeWindowConfigFile, String> {
+    let config: NativeWindowConfigFile = serde_json::from_slice(
+        &super::read_regular_file_nofollow_bounded(config_file, 65536)?,
+    )
+    .map_err(|e| format!("parse X11 proof config: {e}"))?;
+    if config.schema != NATIVE_WINDOW_CONFIG_SCHEMA
+        || config.client_bounds != config.runtime_contract.expected_client_bounds
+        || !config.acceptance_policy.is_valid()
+        || config.nonce.len() != 64
+        || !config
+            .nonce
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+    {
+        return Err("invalid staged X11 proof config".into());
+    }
+    Ok(config)
+}
+
+fn build_argv(
+    inputs: &RunInputs<'_>,
+    route: &Path,
+    automation: &Path,
+    config_file: &Path,
+    config: &NativeWindowConfigFile,
+) -> Vec<OsString> {
+    let bounds = config.client_bounds;
+    vec![
+        inputs.executable.as_os_str().to_owned(),
+        option("--configdir=", inputs.config_dir),
+        option("--contentdir=", inputs.content),
+        "--windowed".into(),
+        format!("--res={}x{}", bounds.width, bounds.height).into(),
+        "--scale=none".into(),
+        "--intro=3do".into(),
+        option("--automation-script=", route),
+        option("--automation-output=", automation),
+        option("--native-window-proof=", config_file),
+    ]
 }
 
 fn option(prefix: &str, path: &Path) -> OsString {

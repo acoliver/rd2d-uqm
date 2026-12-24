@@ -3,9 +3,9 @@
 use std::cell::RefCell;
 use std::fmt::Write as _;
 use std::sync::OnceLock;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
-static TRACE_ORIGIN: OnceLock<Instant> = OnceLock::new();
+static TRACE_ORIGIN: OnceLock<Duration> = OnceLock::new();
 const PRESENT_LIMIT: usize = 65_536;
 pub(crate) const SLOW: Duration = Duration::from_millis(100);
 
@@ -14,7 +14,7 @@ thread_local! {
 }
 
 struct PresentationSources {
-    origin: Instant,
+    origin: Duration,
     limit: usize,
     rows: Vec<PresentationRow>,
     overflow: bool,
@@ -37,7 +37,7 @@ pub(crate) enum TailCheckpoint {
 /// Reserve the row at the callback so nested presentations cannot reorder it.
 pub(crate) struct PresentationTail {
     index: usize,
-    origin: Instant,
+    origin: Duration,
     stamps: [u64; 5],
     next: usize,
 }
@@ -66,13 +66,13 @@ impl PresentationTail {
     }
 }
 
-fn elapsed_us(origin: Instant) -> u64 {
-    u64::try_from(origin.elapsed().as_micros())
+fn elapsed_us(origin: Duration) -> u64 {
+    u64::try_from(crate::host::elapsed().saturating_sub(origin).as_micros())
         .unwrap_or_else(|_| panic!("trace duration fits in u64 microseconds"))
 }
 
 impl PresentationSources {
-    fn new(origin: Instant, limit: usize) -> Self {
+    fn new(origin: Duration, limit: usize) -> Self {
         Self {
             origin,
             limit,
@@ -141,16 +141,16 @@ pub fn take_presentation_source_report() -> Result<Option<String>, &'static str>
         .with_borrow_mut(|sources| sources.take().map(PresentationSources::report).transpose())
 }
 
-pub(crate) fn origin() -> Option<Instant> {
+pub(crate) fn origin() -> Option<Duration> {
     TRACE_ORIGIN.get().copied()
 }
 
 /// Arm the probe from the automation run's clock origin. Ordinary play and
 /// automation without this exact opt-in take no diagnostic clock samples.
-pub fn start_trace(origin: Instant) {
-    if std::env::var("UQM_LOOP_TIMING").as_deref() == Ok("1") && TRACE_ORIGIN.set(origin).is_ok() {
+pub fn start_trace(origin: Duration, present_source: bool) {
+    if TRACE_ORIGIN.set(origin).is_ok() {
         eprintln!("UQM_LOOP_TIMING: trace_origin_us=0 threshold_us=100000");
-        if std::env::var("UQM_PRESENT_SOURCE").as_deref() == Ok("1") {
+        if present_source {
             PRESENT_SOURCES.with_borrow_mut(|slot| {
                 *slot = Some(PresentationSources::new(origin, PRESENT_LIMIT));
             });
@@ -162,13 +162,13 @@ pub fn measure<T>(stage: &'static str, work: impl FnOnce() -> T) -> T {
     let Some(origin) = TRACE_ORIGIN.get() else {
         return work();
     };
-    let start = Instant::now();
+    let start = crate::host::elapsed();
     let result = work();
-    let duration = start.elapsed();
+    let duration = crate::host::elapsed().saturating_sub(start);
     if duration >= SLOW {
         eprintln!(
             "UQM_LOOP_TIMING: stage={stage} start_us={} duration_us={}",
-            start.duration_since(*origin).as_micros(),
+            start.saturating_sub(*origin).as_micros(),
             duration.as_micros()
         );
     }
@@ -194,8 +194,9 @@ mod tests {
     #[test]
     fn presentation_source_report_keeps_callback_order_and_is_taken_once() {
         assert_eq!(take_presentation_source_report(), Ok(None));
-        PRESENT_SOURCES
-            .with_borrow_mut(|slot| *slot = Some(PresentationSources::new(Instant::now(), 2)));
+        PRESENT_SOURCES.with_borrow_mut(|slot| {
+            *slot = Some(PresentationSources::new(crate::host::elapsed(), 2));
+        });
         let first = begin_presentation_source(10, "pacing_flush").unwrap();
         let second = begin_presentation_source(11, "input_loop_complete").unwrap();
         finish_tail(second);
@@ -223,7 +224,7 @@ mod tests {
 
     #[test]
     fn presentation_source_report_refuses_to_publish_an_overflowed_buffer() {
-        let mut sources = PresentationSources::new(Instant::now(), 1);
+        let mut sources = PresentationSources::new(crate::host::elapsed(), 1);
         assert!(sources.begin(10, "pacing_flush").is_some());
         assert!(sources.begin(11, "input_loop_complete").is_none());
         assert_eq!(sources.rows.len(), 1);
@@ -235,7 +236,7 @@ mod tests {
 
     #[test]
     fn presentation_source_report_refuses_an_unfinished_tail() {
-        let mut sources = PresentationSources::new(Instant::now(), 1);
+        let mut sources = PresentationSources::new(crate::host::elapsed(), 1);
         assert!(sources.begin(10, "pacing_flush").is_some());
         assert_eq!(
             sources.report(),

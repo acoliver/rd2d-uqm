@@ -1,4 +1,6 @@
+use super::validate::{parse_menu_item, StepRequirements};
 use super::*;
+use crate::automation::error::AutomationError;
 
 fn validate_collisions(
     assertion: &PlanetSideCollisionAssertion,
