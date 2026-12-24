@@ -1,5 +1,7 @@
 use super::*;
 
+/// Replay only verified retained inputs. Outcome comparison is separate from
+/// input identity and excludes pixels and callback/wall-clock timing.
 pub(super) fn replay_bundle(
     repo_root: &Path,
     prior: &Path,

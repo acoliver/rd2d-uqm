@@ -5,6 +5,7 @@ use super::{
 };
 use crate::automation::script::Action;
 
+/// Process a committed-present callback.
 pub(super) fn reduce_committed_present(
     state: &SchedulerState,
     config: &SchedulerConfig<'_>,

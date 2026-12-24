@@ -1,5 +1,8 @@
 use super::*;
 
+/// #213: the explore scenario must establish hyperspace through a real new
+/// game and real flight, never through Down (which focuses Load Game on
+/// the restart menu) or a start scene.
 #[test]
 fn explore_selects_new_game_without_moving_menu_focus() {
     let script = explore_script();

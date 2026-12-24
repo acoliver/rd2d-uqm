@@ -107,7 +107,6 @@ pub(super) fn verify_content_unchanged(evidence: &RunEvidence) -> Result<(), Str
     Ok(())
 }
 
-/// Print the published matrix, optionally for one domain.
 pub(super) fn validate_manifest_identity(
     path: &Path,
     manifest: &LcarManifest,

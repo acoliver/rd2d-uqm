@@ -1,5 +1,6 @@
 use super::*;
 
+/// Print the published matrix, optionally for one domain.
 pub(super) fn list_scenarios(domain: Option<&str>) -> Result<(), String> {
     use uqm_rust::automation::suite::{Domain, MATRIX};
 

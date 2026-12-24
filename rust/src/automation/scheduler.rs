@@ -366,7 +366,10 @@ fn terminated(
     }
 }
 
-/// Process a navigation-reached event.
+/// Process an admitted input callback.
+///
+/// Each family below answers only for the actions it owns, and the families
+/// are disjoint, so the order they are consulted in does not change behaviour.
 fn reduce_admitted_input(
     state: &SchedulerState,
     config: &SchedulerConfig<'_>,
@@ -403,7 +406,7 @@ fn reduce_admitted_input(
     }
 }
 
-/// Reduce a timing wait, or decline so the next family may answer.
+/// Advance to the next action in the script, handling zero-callback chaining.
 fn advance_to_next(
     state: &SchedulerState,
     config: &SchedulerConfig<'_>,

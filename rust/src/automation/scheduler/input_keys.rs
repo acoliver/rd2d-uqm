@@ -3,6 +3,7 @@ use super::{
 };
 use crate::automation::script::{Action, TapMenuKeyStep, TapPlayerKeyStep};
 
+/// Reduce a timing wait, or decline so the next family may answer.
 pub(super) fn reduce_input_timing(
     state: &SchedulerState,
     config: &SchedulerConfig<'_>,
@@ -198,6 +199,7 @@ fn reduce_menu_tap(
     }
 }
 
+/// Reduce a player key, or decline so the next family may answer.
 pub(super) fn reduce_player_key(
     state: &SchedulerState,
     config: &SchedulerConfig<'_>,
