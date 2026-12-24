@@ -420,6 +420,42 @@ fn prepare_scale(
     }
 }
 
+/// What a fill reads from its image.
+struct FillSource {
+    /// The part of the scaled image to draw, or `None` for the unscaled one.
+    scaled: Option<PixelRect>,
+    hot_spot: HotSpot,
+    /// The last fill was made from a different scale.
+    changed: bool,
+}
+
+impl Image {
+    fn fill_source(&mut self, scale: i32, mut scale_mode: i32) -> FillSource {
+        if scale == 0 || scale == GSCALE_IDENTITY {
+            // remember that the last fill was from an unscaled image
+            let changed = self.last_scale != 0;
+            self.last_scale = 0;
+            return FillSource {
+                scaled: None,
+                hot_spot: self.normal_hs,
+                changed,
+            };
+        }
+        if scale_mode == TFB_SCALE_TRILINEAR {
+            // no point in trilinear for filled images
+            scale_mode = TFB_SCALE_BILINEAR;
+        }
+        let changed = scale != self.last_scale || scale_mode != self.last_scale_type;
+        self.fix_scaling(None, scale, scale_mode);
+        let (width, height) = (self.extent.width, self.extent.height);
+        FillSource {
+            scaled: Some(PixelRect::new(0, 0, width.into(), height.into())),
+            hot_spot: self.last_scale_hs,
+            changed,
+        }
+    }
+}
+
 /// C: `TFB_DrawCanvas_FilledImage`.
 pub(crate) fn draw_filled(
     images: &mut Arena<Image>,
@@ -429,84 +465,50 @@ pub(crate) fn draw_filled(
     mut mode: DrawMode,
     dst: &mut Canvas,
 ) {
-    let (Placement { x, y, scale, .. }, mut scale_mode) = (place, place.scale_mode);
     check_primitive_mode(dst, &mut color, &mut mode);
-    let image = &mut *images.get_mut(id);
-    let mut force_fill = false;
-    let scaled = scale != 0 && scale != GSCALE_IDENTITY;
-    let (src_rect, hot) = if scaled {
-        if scale_mode == TFB_SCALE_TRILINEAR {
-            // no point in trilinear for filled images
-            scale_mode = TFB_SCALE_BILINEAR;
-        }
-        if scale != image.last_scale || scale_mode != image.last_scale_type {
-            force_fill = true;
-        }
-        image.fix_scaling(None, scale, scale_mode);
-        (
-            Some(PixelRect::new(
-                0,
-                0,
-                i32::from(image.extent.width),
-                i32::from(image.extent.height),
-            )),
-            image.last_scale_hs,
-        )
+    let mut image = images.get_mut(id);
+    let FillSource {
+        scaled: src_rect,
+        hot_spot,
+        changed,
+    } = image.fill_source(place.scale, place.scale_mode);
+    let mut target_rect = PixelRect::new(
+        place.x - i32::from(hot_spot.x),
+        place.y - i32::from(hot_spot.y),
+        0,
+        0,
+    );
+    let Image {
+        normal,
+        scaled,
+        filled,
+        last_fill,
+        colormap_version,
+        ..
+    } = &mut *image;
+    let source = if src_rect.is_some() {
+        scaled.as_mut().unwrap_or_else(|| unreachable!())
     } else {
-        if image.last_scale != 0 {
-            // remember that the last fill was from an unscaled image
-            force_fill = true;
-            image.last_scale = 0;
-        }
-        (None, image.normal_hs)
+        normal
     };
-    let mut target_rect = PixelRect::new(x - i32::from(hot.x), y - i32::from(hot.y), 0, 0);
-    let source_is_indexed = if scaled {
-        image.scaled.as_ref().is_some_and(Canvas::is_indexed)
-    } else {
-        image.normal.is_indexed()
-    };
-    if source_is_indexed {
+    if source.is_indexed() {
         // a palette of the fill colour; the image palette now differs from
         // its colour map
-        let palette = [color; 256];
-        let source = if scaled {
-            image.scaled.as_mut().unwrap_or_else(|| unreachable!())
-        } else {
-            &mut image.normal
-        };
-        source.set_palette(&palette);
-        image.colormap_version = image.colormap_version.wrapping_sub(1);
-        let source = if scaled {
-            image.scaled.as_ref().unwrap_or_else(|| unreachable!())
-        } else {
-            &image.normal
-        };
+        source.set_palette(&[color; 256]);
+        *colormap_version = colormap_version.wrapping_sub(1);
         blit_mode(source, src_rect, dst, &mut target_rect, mode);
         return;
     }
-    let source = if scaled {
-        image.scaled.as_ref().unwrap_or_else(|| unreachable!())
-    } else {
-        &image.normal
-    };
-    if image
-        .filled
+    if filled
         .as_ref()
         .is_some_and(|f| f.width() < source.width() || f.height() < source.height())
     {
-        image.filled = None;
+        *filled = None;
     }
-    if image.filled.is_none() {
-        image.filled = Some(Canvas::new(
-            source.format(),
-            source.width(),
-            source.height(),
-        ));
-        force_fill = true;
-    }
-    let filled = image.filled.as_mut().unwrap_or_else(|| unreachable!());
-    if force_fill || image.last_fill != color {
+    let refill = changed || filled.is_none() || *last_fill != color;
+    let filled =
+        filled.get_or_insert_with(|| Canvas::new(source.format(), source.width(), source.height()));
+    if refill {
         // image or fill colour changed: regenerate
         if mode.kind == DRAW_ALPHA && filled.format().has_alpha() {
             // per-pixel alpha and surface alpha do not combine: modulate
@@ -519,7 +521,7 @@ pub(crate) fn draw_filled(
         }
         let fill_color = filled.map_rgba(color.r, color.g, color.b, color.a);
         fill(source, fill_color, filled);
-        image.last_fill = color;
+        *last_fill = color;
     }
     blit_mode(filled, src_rect, dst, &mut target_rect, mode);
 }
@@ -547,32 +549,35 @@ fn fill(src: &Canvas, mut fill_color: u32, dst: &mut Canvas) {
     let alpha = fill_color & amask;
     // the alpha channel is processed separately
     fill_color &= !amask;
-    let mut dst_key = 0;
-    if dst_key == fill_color {
+    let dst_key = if fill_color == 0 {
         // colour collision: the key becomes grey (1/2, 1/2, 1/2)
-        dst_key = dst.map_rgba(127, 127, 127, 0);
-    }
-    let width = src.width() as usize;
-    let dst_width = dst.width() as usize;
-    if amask != 0 {
-        for y in 0..src.height() as usize {
-            for x in 0..width {
-                let coverage = src.words()[y * width + x] & amask;
-                dst.words_mut()[y * dst_width + x] = if coverage == 0 {
-                    dst_key
-                } else if alpha == 255 {
-                    coverage | fill_color
-                } else {
-                    ((coverage * alpha) >> 8) | fill_color
-                };
+        dst.map_rgba(127, 127, 127, 0)
+    } else {
+        0
+    };
+    let src_key = src.color_key();
+    let paint = |pixel: u32| {
+        let coverage = pixel & amask;
+        if amask == 0 {
+            if Some(pixel) == src_key {
+                dst_key
+            } else {
+                fill_color
             }
+        } else if coverage == 0 {
+            dst_key
+        } else if alpha == 255 {
+            coverage | fill_color
+        } else {
+            ((coverage * alpha) >> 8) | fill_color
         }
-    } else if let Some(key) = src.color_key() {
+    };
+    if amask != 0 || src_key.is_some() {
+        let width = src.width() as usize;
+        let dst_width = dst.width() as usize;
         for y in 0..src.height() as usize {
             for x in 0..width {
-                let pixel = src.words()[y * width + x];
-                dst.words_mut()[y * dst_width + x] =
-                    if pixel == key { dst_key } else { fill_color };
+                dst.words_mut()[y * dst_width + x] = paint(src.words()[y * width + x]);
             }
         }
     } else {
