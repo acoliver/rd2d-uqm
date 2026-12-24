@@ -27,10 +27,10 @@ macro_rules! game_state_fields {
         ];
 
         pub fn lookup_game_state_bits(name: &str) -> Option<(usize, usize)> {
-            match name {
-                $(stringify!($name) => Some(($start, $end)),)*
-                _ => None,
-            }
+            GAME_STATE_FIELDS
+                .iter()
+                .find(|(field, ..)| *field == name)
+                .map(|&(_, start, end)| (start, end))
         }
     };
 }
