@@ -34,7 +34,7 @@ use worldrunner_render_post::{
     ByteCompose, ByteComposeFrame, BYTE_LAYER_RECORD_BYTES, MAX_BYTE_LAYERS, MAX_BYTE_PIXELS_BYTES,
 };
 
-use super::LOGICAL;
+use crate::compose::LOGICAL;
 
 /// One 48-byte layer record: the vendor's twelve plain `u32` fields.
 ///

@@ -6,7 +6,7 @@
 //! logical frame. The logical frame itself is untouched, so parity captures
 //! and GPU capture still see the 320x240 composition.
 
-use super::LOGICAL;
+use crate::compose::LOGICAL;
 use worldrunner_render_post::{
     AttachmentView, CopyOutput, CopySource, ResourceRef, XbrFrame, XbrUpscale, XBR_UNIFORM_BYTES,
 };

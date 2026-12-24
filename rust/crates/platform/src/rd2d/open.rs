@@ -10,7 +10,8 @@ use worldrunner_render_post::{
     AttachmentView, CopyOutput, CopySource, FrameConfig, Readback, ResourceRef,
 };
 
-use super::{presenter_limits, GpuCompose, SOURCE_FORMAT};
+use super::gpu_compose::GpuCompose;
+use super::{presenter_limits, SOURCE_FORMAT};
 use crate::compose::LOGICAL;
 
 /// Request the adapter matched to `surface` and a device with the

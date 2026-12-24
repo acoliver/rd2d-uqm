@@ -6,8 +6,9 @@ use worldrunner_render_gpu::submission::SubmissionAuthority;
 use worldrunner_render_post::{CopySource, FrameConfig, Readback};
 
 #[cfg(any(feature = "debug-process", test))]
-use super::record_final_pass;
-use super::{Gpu, PresentOutcome};
+use super::gpu::record_final_pass;
+use super::gpu::Gpu;
+use super::PresentOutcome;
 
 impl Gpu<'static> {
     /// Re-run the last final pass into an offscreen texture of the last
@@ -164,9 +165,10 @@ pub(super) fn normalize_bottom_first_rgba(bytes: &[u8], size: [u32; 2]) -> Resul
 mod tests {
     use super::*;
     use crate::compose::LOGICAL;
+    use crate::rd2d::gpu::{aspect_viewport, GAME_ASPECT};
     #[cfg(target_os = "macos")]
     use crate::rd2d::gpu_compose::GpuCompose;
-    use crate::rd2d::{aspect_viewport, GAME_ASPECT, SOURCE_FORMAT};
+    use crate::rd2d::SOURCE_FORMAT;
     #[cfg(target_os = "macos")]
     use uqm_engine::graphics::canvas::{Canvas, PixelFormat as CanvasFormat};
     #[cfg(target_os = "macos")]
