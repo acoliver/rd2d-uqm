@@ -123,6 +123,60 @@ fn screen_clip(canvas: &Canvas, rect: Option<Rect>) -> Option<(usize, usize, usi
     Some((clip_x0, clip_y0, clip_x1, clip_y1))
 }
 
+/// Append one screen layer's pixels and record. Indexed canvases and empty
+/// clips add nothing.
+fn pack_screen(
+    packed: &mut PackedFrame,
+    screen: i32,
+    canvas: &Canvas,
+    alpha: u8,
+    rect: Option<Rect>,
+) -> Result<(), String> {
+    if canvas.is_indexed() {
+        // The reference composition skips indexed canvases; no record keeps
+        // both paths identical.
+        return Ok(());
+    }
+    let Some((clip_x0, clip_y0, clip_x1, clip_y1)) = screen_clip(canvas, rect) else {
+        return Ok(());
+    };
+    let width = canvas.width().max(0) as usize;
+    let height = canvas.height().max(0) as usize;
+    let max_pixel_words = MAX_BYTE_PIXELS_BYTES as usize / 4;
+    if packed.pixels.len() + width * height > max_pixel_words {
+        return Err(format!(
+            "RD2D GPU compose: screen {screen} needs {} packed pixel words, beyond the maximum of {max_pixel_words}",
+            packed.pixels.len() + width * height
+        ));
+    }
+    let offset = packed.pixels.len() as u32;
+    // Whole canvas rows, top-first: the shader addresses one source word per
+    // clip cell as `offset + row * width + p.x`, so the buffer must hold every
+    // row, not only the clipped columns. `to_le` is a no-op on little-endian
+    // hosts and makes the byte order explicit where it is not.
+    for y in 0..height {
+        let row = &canvas.words()[y * width..y * width + width];
+        for word in row {
+            packed.pixels.push(word.to_le());
+        }
+    }
+    packed.records.push(Record {
+        kind: 0,
+        offset,
+        width: width as u32,
+        height: height as u32,
+        x0: clip_x0 as u32,
+        y0: clip_y0 as u32,
+        x1: clip_x1 as u32,
+        y1: clip_y1 as u32,
+        opacity: u32::from(alpha),
+        has_alpha: u32::from(canvas.format().has_alpha()),
+        packed_fade: 0,
+        unused: 0,
+    });
+    Ok(())
+}
+
 /// Flatten one presentation into the vendor's packed inputs.
 ///
 /// The rules match the CPU reference composition exactly:
@@ -156,7 +210,6 @@ pub(super) fn pack_frame(frame: &PresentFrame<'_>) -> Result<PackedFrame, String
             frame.layers.len()
         ));
     }
-    let max_pixel_words = MAX_BYTE_PIXELS_BYTES as usize / 4;
     let frame_width = LOGICAL[0] as usize;
     let frame_height = LOGICAL[1] as usize;
     let mut packed = PackedFrame {
@@ -172,48 +225,7 @@ pub(super) fn pack_frame(frame: &PresentFrame<'_>) -> Result<PackedFrame, String
                 alpha,
                 rect,
             } => {
-                if canvas.is_indexed() {
-                    // The reference composition skips indexed canvases; no
-                    // record keeps both paths identical.
-                    continue;
-                }
-                let Some((clip_x0, clip_y0, clip_x1, clip_y1)) = screen_clip(canvas, *rect) else {
-                    continue;
-                };
-                let width = canvas.width().max(0) as usize;
-                let height = canvas.height().max(0) as usize;
-                if packed.pixels.len() + width * height > max_pixel_words {
-                    return Err(format!(
-                        "RD2D GPU compose: screen {screen} needs {} packed pixel words, beyond the maximum of {max_pixel_words}",
-                        packed.pixels.len() + width * height
-                    ));
-                }
-                let offset = packed.pixels.len() as u32;
-                // Whole canvas rows, top-first: the shader addresses one
-                // source word per clip cell as `offset + row * width + p.x`,
-                // so the buffer must hold every row, not only the clipped
-                // columns. `to_le` is a no-op on little-endian hosts and
-                // makes the byte order explicit where it is not.
-                for y in 0..height {
-                    let row = &canvas.words()[y * width..y * width + width];
-                    for word in row {
-                        packed.pixels.push(word.to_le());
-                    }
-                }
-                packed.records.push(Record {
-                    kind: 0,
-                    offset,
-                    width: width as u32,
-                    height: height as u32,
-                    x0: clip_x0 as u32,
-                    y0: clip_y0 as u32,
-                    x1: clip_x1 as u32,
-                    y1: clip_y1 as u32,
-                    opacity: u32::from(*alpha),
-                    has_alpha: u32::from(canvas.format().has_alpha()),
-                    packed_fade: 0,
-                    unused: 0,
-                });
+                pack_screen(&mut packed, *screen, canvas, *alpha, *rect)?;
             }
             Layer::Color { rgba } => packed.records.push(Record {
                 kind: 1,
