@@ -233,43 +233,44 @@ pub mod engine {
         while let Some(obj) = h {
             h = cx.elements().succ(obj);
             let object = cx.element(obj);
-            let flags = object.flags;
             let marine =
                 object.pre == Some(INTRUDER_PREPROCESS) && object.collide == Some(MARINE_COLLISION);
-            if flags & (NONSOLID | DISAPPEARING) as u16 == 0 || marine {
-                let mut dx = (i32::from(object.next.location.x)
-                    - i32::from(cx.element(e).next.location.x)) as i16;
-                let mut dy = (i32::from(object.next.location.y)
-                    - i32::from(cx.element(e).next.location.y)) as i16;
-                if dx < 0 {
-                    dx = dx.wrapping_neg();
+            if object.flags & (NONSOLID | DISAPPEARING) as u16 == 0 || marine {
+                if let Some(destruction) = blast_damage(cx, e, obj) {
+                    apply_blast(cx, obj, destruction);
                 }
-                if dy < 0 {
-                    dy = dy.wrapping_neg();
-                }
-                dx >>= ONE_SHIFT;
-                dy >>= ONE_SHIFT;
-                let dist = (i32::from(dx) * i32::from(dx) + i32::from(dy) * i32::from(dy)) as u32;
-                if i32::from(dx) <= DESTRUCT_RANGE
-                    && i32::from(dy) <= DESTRUCT_RANGE
-                    && dist <= (DESTRUCT_RANGE * DESTRUCT_RANGE) as u32
-                {
-                    let destruction = 1 + MAX_DESTRUCTION
-                        * (DESTRUCT_RANGE - i32::from(uqm_engine::math::square_root(dist)))
-                        / DESTRUCT_RANGE;
-                    if flags & PLAYER_SHIP as u16 != 0 {
-                        if !cx.delta_crew(obj, -destruction as i16) {
-                            cx.element_mut(obj).life = 0;
-                        }
-                    } else if u32::from(object.mass) <= MAX_SHIP_MASS * 10 {
-                        if destruction < i32::from(object.hits) {
-                            cx.element_mut(obj).hits = object.hits.wrapping_sub(destruction as u16);
-                        } else {
-                            cx.element_mut(obj).hits = 0;
-                            cx.element_mut(obj).life = 0;
-                        }
-                    }
-                }
+            }
+        }
+    }
+
+    /// Damage the explosion at `e` does to `obj`, or `None` out of range.
+    fn blast_damage(cx: &Cx<'_>, e: ElementId, obj: ElementId) -> Option<i32> {
+        let from = cx.element(e).next.location;
+        let to = cx.element(obj).next.location;
+        let dx = ((i32::from(to.x) - i32::from(from.x)) as i16).wrapping_abs() >> ONE_SHIFT;
+        let dy = ((i32::from(to.y) - i32::from(from.y)) as i16).wrapping_abs() >> ONE_SHIFT;
+        let dist = (i32::from(dx) * i32::from(dx) + i32::from(dy) * i32::from(dy)) as u32;
+        let hit = i32::from(dx) <= DESTRUCT_RANGE
+            && i32::from(dy) <= DESTRUCT_RANGE
+            && dist <= (DESTRUCT_RANGE * DESTRUCT_RANGE) as u32;
+        hit.then(|| {
+            1 + MAX_DESTRUCTION * (DESTRUCT_RANGE - i32::from(uqm_engine::math::square_root(dist)))
+                / DESTRUCT_RANGE
+        })
+    }
+
+    fn apply_blast(cx: &mut Cx<'_>, obj: ElementId, destruction: i32) {
+        let object = cx.element(obj);
+        if object.flags & PLAYER_SHIP as u16 != 0 {
+            if !cx.delta_crew(obj, -destruction as i16) {
+                cx.element_mut(obj).life = 0;
+            }
+        } else if u32::from(object.mass) <= MAX_SHIP_MASS * 10 {
+            if destruction < i32::from(object.hits) {
+                cx.element_mut(obj).hits = object.hits.wrapping_sub(destruction as u16);
+            } else {
+                cx.element_mut(obj).hits = 0;
+                cx.element_mut(obj).life = 0;
             }
         }
     }

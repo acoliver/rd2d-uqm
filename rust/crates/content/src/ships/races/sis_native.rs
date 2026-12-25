@@ -85,119 +85,143 @@ pub mod engine {
     }
     pub fn sis_hyper_preprocess(cx: &mut Cx<'_>, ss: ShipId) {
         let config = cx.flagship_config();
-        let (pixel_width, pixel_height) = cx.screen_dimensions();
         let e = cx.ship_element(ss);
         if cx.element(e).flags & APPEARING as u16 != 0 {
             cx.element_mut(e).velocity = cx.flagship_velocity();
         }
         cx.ship_state_mut(ss).weapon_counter = cx.ship_state(ss).weapon_counter.wrapping_add(1);
-        let (mut udx, mut udy): (i16, i16) = (0, 0);
-        let (mut dx, mut dy): (i16, i16) = (0, 0);
-        let mut accelerate = 0;
-        let mut leave = cx.autopilot().x == -1
-            || cx.autopilot().y == -1
-            || cx.ship_state(ss).status & (LEFT | RIGHT | THRUST) as u16 != 0;
-        if !leave {
-            let (ux, uy) = universe_position(config.position, (pixel_width, pixel_height));
-            udx = cx.autopilot().x.wrapping_sub(ux);
-            udy = cx.autopilot().y.wrapping_sub(uy).wrapping_neg();
-            dx = udx.wrapping_abs();
-            dy = udy.wrapping_abs();
-            leave = dx <= 1 && dy <= 1;
-            if !leave {
-                let mut facing =
-                    normalize_facing(angle_to_facing(uqm_engine::math::arctan(udx, udy) as i32));
-                if cx.ship_state(ss).status & SHIP_AT_MAX_SPEED as u16 != 0 {
-                    if normalize_facing(
-                        i32::from(cx.ship_state(ss).facing) + angle_to_facing(QUADRANT as i32)
-                            - i32::from(facing),
-                    ) > angle_to_facing(HALF_CIRCLE as i32) as u16
-                    {
-                        leave = true;
-                    }
-                    facing = cx.ship_state(ss).facing;
-                } else if facing != cx.ship_state(ss).facing && cx.element(e).turn == 0 {
-                    if normalize_facing(i32::from(cx.ship_state(ss).facing) - i32::from(facing))
-                        >= angle_to_facing(HALF_CIRCLE as i32) as u16
-                    {
-                        facing = normalize_facing(i32::from(facing) - 1);
-                        cx.ship_state_mut(ss).status |= RIGHT as u16;
-                    } else if cx.ship_state(ss).facing != facing {
-                        facing = normalize_facing(i32::from(facing) + 1);
-                        cx.ship_state_mut(ss).status |= LEFT as u16;
-                    }
-                    if facing == cx.ship_state(ss).facing {
-                        cx.element_mut(e).velocity =
-                            uqm_engine::battle::record::VelocityDesc::default();
-                    }
-                }
-                if !leave {
-                    let (x, y) = cx.element(e).velocity.get_current_components();
-                    dx = x as i16;
-                    dy = y as i16;
-                    if (config.fuel != 0 || cx.story_state(StoryKey::ARILOU_SPACE_SIDE) > 1)
-                        && facing == cx.ship_state(ss).facing
-                    {
-                        cx.ship_state_mut(ss).status |= SHIP_AT_MAX_SPEED as u16;
-                        accelerate = 1;
-                    } else {
-                        accelerate = -1;
-                        udx = dx.wrapping_shl(4);
-                        udy = dy.wrapping_shl(4);
-                    }
-                }
-            }
-        }
-        if leave {
+        let has_fuel = config.fuel != 0 || cx.story_state(StoryKey::ARILOU_SPACE_SIDE) > 1;
+        let mut burn = autopilot_burn(cx, ss, e, config.position, has_fuel);
+        if burn.is_none() {
             cx.set_autopilot(Point { x: -1, y: -1 });
-            if cx.ship_state(ss).status & THRUST as u16 == 0
-                || (config.fuel == 0 && cx.story_state(StoryKey::ARILOU_SPACE_SIDE) <= 1)
-            {
-                accelerate = -1;
-                let (x, y) = cx.element(e).velocity.get_current_components();
-                dx = x as i16;
-                dy = y as i16;
-                udx = dx.wrapping_shl(4);
-                udy = dy.wrapping_shl(4);
+            if cx.ship_state(ss).status & THRUST as u16 == 0 || !has_fuel {
                 cx.ship_state_mut(ss).status &= !(THRUST as u16);
+                burn = Some(Burn::Brake);
             }
         }
-        if cx.element(e).thrust == 0 && accelerate != 0 {
-            let c = cx.race_stats(ss).characteristics;
-            let increment = (i32::from(c.thrust_increment) << VELOCITY_SHIFT) as i16;
-            let dist = square_root(
-                (i64::from(udx) * i64::from(udx) + i64::from(udy) * i64::from(udy)) as u32,
-            )
-            .max(1);
-            let mut speed =
-                square_root((i64::from(dx) * i64::from(dx) + i64::from(dy) * i64::from(dy)) as u32)
-                    as i16;
-            if accelerate < 0 {
-                dy = ((i32::from(speed) / i32::from(increment) - 1) * i32::from(increment)) as i16;
-                if i32::from(dy) < i32::from(speed) - i32::from(increment) {
-                    dy = speed.wrapping_sub(increment);
-                }
-                speed = dy.max(0);
-                cx.ship_state_mut(ss).status &= !(SHIP_AT_MAX_SPEED as u16);
-            } else {
+        if cx.element(e).thrust == 0 {
+            if let Some(burn) = burn {
+                change_speed(cx, ss, e, burn);
+            }
+        }
+    }
+
+    /// How the flagship changes speed in hyperspace.
+    enum Burn {
+        Accelerate { course: (i16, i16) },
+        Brake,
+    }
+
+    /// Steers for the autopilot target. Returns `None` when the autopilot is off,
+    /// overridden, arrived or past its target.
+    fn autopilot_burn(
+        cx: &mut Cx<'_>,
+        ss: ShipId,
+        e: ElementId,
+        position: (i32, i32),
+        has_fuel: bool,
+    ) -> Option<Burn> {
+        let target = cx.autopilot();
+        let ship = cx.ship_state(ss);
+        if target.x == -1 || target.y == -1 || ship.status & (LEFT | RIGHT | THRUST) as u16 != 0 {
+            return None;
+        }
+        let (ux, uy) = universe_position(position, cx.screen_dimensions());
+        let course = (
+            target.x.wrapping_sub(ux),
+            target.y.wrapping_sub(uy).wrapping_neg(),
+        );
+        if course.0.wrapping_abs() <= 1 && course.1.wrapping_abs() <= 1 {
+            return None;
+        }
+        let facing = normalize_facing(angle_to_facing(
+            uqm_engine::math::arctan(course.0, course.1) as i32,
+        ));
+        let on_course = if ship.status & SHIP_AT_MAX_SPEED as u16 != 0 {
+            let quarter = angle_to_facing(QUADRANT as i32);
+            if normalize_facing(i32::from(ship.facing) + quarter - i32::from(facing))
+                > angle_to_facing(HALF_CIRCLE as i32) as u16
+            {
+                return None;
+            }
+            true
+        } else {
+            turn_towards(cx, ss, e, facing)
+        };
+        if on_course && has_fuel {
+            cx.ship_state_mut(ss).status |= SHIP_AT_MAX_SPEED as u16;
+            Some(Burn::Accelerate { course })
+        } else {
+            Some(Burn::Brake)
+        }
+    }
+
+    /// Turns one step towards `facing`, stopping the ship as it lines up.
+    /// Returns whether the ship is lined up.
+    fn turn_towards(cx: &mut Cx<'_>, ss: ShipId, e: ElementId, facing: u16) -> bool {
+        let current = cx.ship_state(ss).facing;
+        if facing == current {
+            return true;
+        }
+        if cx.element(e).turn != 0 {
+            return false;
+        }
+        let (turn, step) = if normalize_facing(i32::from(current) - i32::from(facing))
+            >= angle_to_facing(HALF_CIRCLE as i32) as u16
+        {
+            (RIGHT, -1)
+        } else {
+            (LEFT, 1)
+        };
+        cx.ship_state_mut(ss).status |= turn as u16;
+        if normalize_facing(i32::from(facing) + step) != current {
+            return false;
+        }
+        cx.element_mut(e).velocity = uqm_engine::battle::record::VelocityDesc::default();
+        true
+    }
+
+    /// Moves the speed one thrust increment up or down.
+    fn change_speed(cx: &mut Cx<'_>, ss: ShipId, e: ElementId, burn: Burn) {
+        let c = cx.race_stats(ss).characteristics;
+        let increment = (i32::from(c.thrust_increment) << VELOCITY_SHIFT) as i16;
+        let (x, y) = cx.element(e).velocity.get_current_components();
+        let (dx, dy) = (x as i16, y as i16);
+        let speed =
+            square_root((i64::from(dx) * i64::from(dx) + i64::from(dy) * i64::from(dy)) as u32)
+                as i16;
+        let steps = i32::from(speed) / i32::from(increment);
+        let ((udx, udy), speed) = match burn {
+            Burn::Accelerate { course } => {
                 let max_velocity = (i32::from(c.max_thrust) << VELOCITY_SHIFT) as i16;
-                dy = ((i32::from(speed) / i32::from(increment) + 1) * i32::from(increment)) as i16;
-                if i32::from(dy) < i32::from(speed) + i32::from(increment) {
-                    dy = speed.wrapping_add(increment);
+                let mut faster = ((steps + 1) * i32::from(increment)) as i16;
+                if i32::from(faster) < i32::from(speed) + i32::from(increment) {
+                    faster = speed.wrapping_add(increment);
                 }
-                speed = dy;
-                if speed > max_velocity {
-                    speed = max_velocity;
+                if faster > max_velocity {
+                    faster = max_velocity;
                     cx.ship_state_mut(ss).status |= SHIP_AT_MAX_SPEED as u16;
                 }
+                (course, faster)
             }
-            dx = (i64::from(udx) * i64::from(speed) / i64::from(dist)) as i16;
-            dy = (i64::from(udy) * i64::from(speed) / i64::from(dist)) as i16;
-            cx.element_mut(e)
-                .velocity
-                .set_components(i32::from(dx), i32::from(dy));
-            cx.element_mut(e).thrust = c.thrust_wait;
-        }
+            Burn::Brake => {
+                let mut slower = ((steps - 1) * i32::from(increment)) as i16;
+                if i32::from(slower) < i32::from(speed) - i32::from(increment) {
+                    slower = speed.wrapping_sub(increment);
+                }
+                cx.ship_state_mut(ss).status &= !(SHIP_AT_MAX_SPEED as u16);
+                ((dx.wrapping_shl(4), dy.wrapping_shl(4)), slower.max(0))
+            }
+        };
+        let dist =
+            square_root((i64::from(udx) * i64::from(udx) + i64::from(udy) * i64::from(udy)) as u32)
+                .max(1);
+        let dx = (i64::from(udx) * i64::from(speed) / i64::from(dist)) as i16;
+        let dy = (i64::from(udy) * i64::from(speed) / i64::from(dist)) as i16;
+        cx.element_mut(e)
+            .velocity
+            .set_components(i32::from(dx), i32::from(dy));
+        cx.element_mut(e).thrust = c.thrust_wait;
     }
 
     pub fn sis_hyper_postprocess(cx: &mut Cx<'_>, ss: ShipId) {
@@ -226,67 +250,79 @@ pub mod engine {
                 cx.put(d);
             }
         } else {
-            let colors = [3, 7, 10, 14, 17, 21, 24, 28];
-            let cost = cx.race_stats(ss).characteristics.special_energy_cost;
-            // Eight modules cost 8, one past the last colour.
-            let g = colors[usize::from(cost).min(colors.len() - 1)];
-            let color = Color {
+            fire_point_defense(cx, ss, e);
+        }
+    }
+
+    /// Fires a laser at every enemy object in range, paying for the first.
+    fn fire_point_defense(cx: &mut Cx<'_>, ss: ShipId, e: ElementId) {
+        let ship = cx.ship_element(ss);
+        let cost = cx.race_stats(ss).characteristics.special_energy_cost;
+        let mut paid = false;
+        let mut h = cx.elements().tail();
+        while let Some(o) = h {
+            h = cx.elements().pred(o);
+            if o == ship
+                || cx.element(o).flags & (NONSOLID | DISAPPEARING) as u16 != 0
+                || object_cloaked(cx, o)
+                || !in_defense_range(cx, ship, o)
+            {
+                continue;
+            }
+            if !paid {
+                if !cx.delta_energy(ship, -(i16::from(cost) << 2)) {
+                    break;
+                }
+                cx.process_ship_sound(ss, 1, e);
+                cx.ship_state_mut(ss).special_counter =
+                    cx.race_stats(ss).characteristics.special_wait;
+                paid = true;
+            }
+            fire_defense_laser(cx, ss, o, cost);
+        }
+    }
+
+    fn in_defense_range(cx: &Cx<'_>, ship: ElementId, object: ElementId) -> bool {
+        let location = cx.element(object).next.location;
+        let origin = cx.element(ship).next.location;
+        let dx = location.x.wrapping_sub(origin.x).wrapping_abs() >> ONE_SHIFT;
+        let dy = location.y.wrapping_sub(origin.y).wrapping_abs() >> ONE_SHIFT;
+        dx as u16 <= 100
+            && dy as u16 <= 100
+            && u32::from(dx as u16) * u32::from(dx as u16)
+                + u32::from(dy as u16) * u32::from(dy as u16)
+                <= 10000
+    }
+
+    fn fire_defense_laser(cx: &mut Cx<'_>, ss: ShipId, object: ElementId, cost: u8) {
+        let colors = [3, 7, 10, 14, 17, 21, 24, 28];
+        // Eight modules cost 8, one past the last colour.
+        let g = colors[usize::from(cost).min(colors.len() - 1)];
+        let ship = cx.ship_element(ss);
+        let origin = cx.element(ship).next.location;
+        let target = cx.element(object).next.location;
+        let laser = Laser {
+            origin,
+            face: 0,
+            end: Point {
+                x: target.x.wrapping_sub(origin.x),
+                y: target.y.wrapping_sub(origin.y),
+            },
+            sender: cx.element(ship).player,
+            flags: IGNORE_SIMILAR as u16,
+            pixoffs: 0,
+            color: Color {
                 r: 255,
                 g: (g << 3) | (g >> 2),
                 b: 0,
                 a: 255,
-            };
-            let ship = cx.ship_element(ss);
-            let mut paid = false;
-            let mut h = cx.elements().tail();
-            while let Some(o) = h {
-                h = cx.elements().pred(o);
-                if o != ship
-                    && cx.element(o).flags & (NONSOLID | DISAPPEARING) as u16 == 0
-                    && !object_cloaked(cx, o)
-                {
-                    let location = cx.element(o).next.location;
-                    let origin = cx.element(ship).next.location;
-                    let dx = location.x.wrapping_sub(origin.x).wrapping_abs() >> ONE_SHIFT;
-                    let dy = location.y.wrapping_sub(origin.y).wrapping_abs() >> ONE_SHIFT;
-                    if dx as u16 <= 100
-                        && dy as u16 <= 100
-                        && u32::from(dx as u16) * u32::from(dx as u16)
-                            + u32::from(dy as u16) * u32::from(dy as u16)
-                            <= 10000
-                    {
-                        if !paid {
-                            if !cx.delta_energy(ship, -(i16::from(cost) << 2)) {
-                                break;
-                            }
-                            cx.process_ship_sound(ss, 1, e);
-                            cx.ship_state_mut(ss).special_counter =
-                                cx.race_stats(ss).characteristics.special_wait;
-                            paid = true;
-                        }
-                        let origin = cx.element(ship).next.location;
-                        let target = cx.element(o).next.location;
-                        let b = Laser {
-                            origin,
-                            face: 0,
-                            end: Point {
-                                x: target.x.wrapping_sub(origin.x),
-                                y: target.y.wrapping_sub(origin.y),
-                            },
-                            sender: cx.element(ship).player,
-                            flags: IGNORE_SIMILAR as u16,
-                            pixoffs: 0,
-                            color,
-                        };
-                        if let Some(p) = cx.spawn_laser(b) {
-                            cx.element_mut(p).mass = cost;
-                            cx.set_parent(p, Some(ss));
-                            cx.set_target(p, None);
-                            cx.put(p);
-                        }
-                    }
-                }
-            }
+            },
+        };
+        if let Some(p) = cx.spawn_laser(laser) {
+            cx.element_mut(p).mass = cost;
+            cx.set_parent(p, Some(ss));
+            cx.set_target(p, None);
+            cx.put(p);
         }
     }
 

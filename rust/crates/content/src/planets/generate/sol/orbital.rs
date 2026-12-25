@@ -96,17 +96,28 @@ pub fn physical_overrides(sys: &mut SystemInfo, body: Body) {
 }
 
 fn override_info(info: &mut PlanetInfo, body: Body) {
+    match body {
+        Body::Planet(planet) => override_planet(info, planet),
+        Body::Moon { planet, moon } => override_moon(info, planet, moon),
+    }
+    if let Some(percent) = sun_distance_percent(body) {
+        info.planet_to_sun_dist = (i32::from(EARTH_RADIUS) * percent / 100) as u16;
+    }
+    info.gravity = calc::calc_gravity(info);
+}
+
+fn override_planet(info: &mut PlanetInfo, number: u8) {
     // atmo, density, radius, tilt, weather, tectonics, rotation, temperature.
-    let planet = match body {
-        Body::Planet(0) => Some((0, 98, 38, 3, 0, 2, 59 * 240, 165)),
-        Body::Planet(1) => Some((90 * EARTH_ATMOSPHERE, 95, 95, 177, 7, 1, 243 * 240, 457)),
-        Body::Planet(2) => Some((EARTH_ATMOSPHERE, 100, 100, 23, 1, 1, 240, 22)),
-        Body::Planet(3) => Some((1, 72, 53, 24, 1, 1, 246, -53)),
-        Body::Planet(4) => Some((u16::MAX, 24, 1120, 3, 7, 0, 98, -143)),
-        Body::Planet(5) => Some((u16::MAX, 13, 945, 27, 7, 0, 102, -197)),
-        Body::Planet(6) => Some((u16::MAX, 21, 411, 98, 7, 0, 172, -217)),
-        Body::Planet(7) => Some((u16::MAX, 28, 396, 30, 7, 0, 182, -229)),
-        Body::Planet(8) => Some((0, 33, 18, 119, 0, 0, 1533, -235)),
+    let planet = match number {
+        0 => Some((0, 98, 38, 3, 0, 2, 59 * 240, 165)),
+        1 => Some((90 * EARTH_ATMOSPHERE, 95, 95, 177, 7, 1, 243 * 240, 457)),
+        2 => Some((EARTH_ATMOSPHERE, 100, 100, 23, 1, 1, 240, 22)),
+        3 => Some((1, 72, 53, 24, 1, 1, 246, -53)),
+        4 => Some((u16::MAX, 24, 1120, 3, 7, 0, 98, -143)),
+        5 => Some((u16::MAX, 13, 945, 27, 7, 0, 102, -197)),
+        6 => Some((u16::MAX, 21, 411, 98, 7, 0, 172, -217)),
+        7 => Some((u16::MAX, 28, 396, 30, 7, 0, 182, -229)),
+        8 => Some((0, 33, 18, 119, 0, 0, 1533, -235)),
         _ => None,
     };
     if let Some((atmo, density, radius, tilt, weather, tectonics, rotation, temp)) = planet {
@@ -119,48 +130,46 @@ fn override_info(info: &mut PlanetInfo, body: Body) {
         info.rotation_period = rotation;
         info.temperature = temp;
     }
-    if let Body::Moon { planet, moon } = body {
-        let physical = match (planet, moon) {
-            (2, _) => Some((60, 25, 0, 240 * 29, -18)),
-            (4, 0) => Some((69, 25, 3, 390, -163)),
-            (4, 1) => Some((54, 25, 1, 840, -161)),
-            (4, 2) => Some((35, 41, 0, 1728, -164)),
-            (4, 3) => Some((35, 38, 1, 4008, -167)),
-            (5, _) => {
-                info.atmo_density = 160;
-                info.weather = 2;
-                Some((34, 40, 1, 3816, -178))
-            }
-            (7, _) => {
-                info.atmo_density = 10;
-                info.weather = 1;
-                Some((95, 27, 0, 4300, -216))
-            }
-            _ => None,
-        };
-        if let Some((density, radius, tectonics, rotation, temp)) = physical {
-            info.planet_density = density;
-            info.planet_radius = radius;
-            info.tectonics = tectonics;
-            info.rotation_period = rotation;
-            info.temperature = temp;
+}
+
+fn override_moon(info: &mut PlanetInfo, planet: u8, moon: u8) {
+    let physical = match (planet, moon) {
+        (2, _) => Some((60, 25, 0, 240 * 29, -18)),
+        (4, 0) => Some((69, 25, 3, 390, -163)),
+        (4, 1) => Some((54, 25, 1, 840, -161)),
+        (4, 2) => Some((35, 41, 0, 1728, -164)),
+        (4, 3) => Some((35, 38, 1, 4008, -167)),
+        (5, _) => {
+            info.atmo_density = 160;
+            info.weather = 2;
+            Some((34, 40, 1, 3816, -178))
         }
-    }
-    let parent = match body {
-        Body::Planet(p) | Body::Moon { planet: p, .. } => p,
-    };
-    let percent = match parent {
-        4 => Some(520),
-        5 => Some(952),
-        6 if matches!(body, Body::Planet(_)) => Some(1916),
-        7 => Some(2999),
-        8 if matches!(body, Body::Planet(_)) => Some(3937),
+        (7, _) => {
+            info.atmo_density = 10;
+            info.weather = 1;
+            Some((95, 27, 0, 4300, -216))
+        }
         _ => None,
     };
-    if let Some(percent) = percent {
-        info.planet_to_sun_dist = (i32::from(EARTH_RADIUS) * percent / 100) as u16;
+    if let Some((density, radius, tectonics, rotation, temp)) = physical {
+        info.planet_density = density;
+        info.planet_radius = radius;
+        info.tectonics = tectonics;
+        info.rotation_period = rotation;
+        info.temperature = temp;
     }
-    info.gravity = calc::calc_gravity(info);
+}
+
+/// Distance from the sun as a percentage of Earth's, for the outer planets.
+fn sun_distance_percent(body: Body) -> Option<i32> {
+    match body {
+        Body::Planet(4) | Body::Moon { planet: 4, .. } => Some(520),
+        Body::Planet(5) | Body::Moon { planet: 5, .. } => Some(952),
+        Body::Planet(6) => Some(1916),
+        Body::Planet(7) | Body::Moon { planet: 7, .. } => Some(2999),
+        Body::Planet(8) => Some(3937),
+        _ => None,
+    }
 }
 
 pub fn generate_orbital(

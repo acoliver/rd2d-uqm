@@ -163,58 +163,12 @@ pub mod engine {
 
         cx.ship_intelligence(ss, concerns);
         cx.ship_state_mut(ss).input &= !(SPECIAL as u8);
-        if can_transform && enemy.is_some() && cx.ship_state(ss).input & WEAPON as u8 == 0 {
-            let other = cx.element(enemy.unwrap_or_else(|| panic!("enemy ship")));
-            let (x, y) = other.velocity.get_current_components();
-            let (mut dx, mut dy) = (x as i16, y as i16);
-            let (direction_angle, mut travel_angle);
-            if dx == 0 && dy == 0 {
-                direction_angle = 0;
-                travel_angle = 0;
-            } else {
-                dx = (other.current.location.x as i32 - concerns.subject.current.location.x as i32)
-                    as i16;
-                dy = (other.current.location.y as i32 - concerns.subject.current.location.y as i32)
-                    as i16;
-                direction_angle =
-                    uqm_engine::math::arctan(-i32::from(dx) as _, -i32::from(dy) as _);
-                travel_angle = other.velocity.travel_angle;
-            }
-
-            if concerns.subject.next.image.frames == cx.ship_frame_set(ss, 0) {
-                if concerns.objects[enemy_eval].which_turn > 8
-                    && (u32::from(
-                        cx.race_stats(enemy_ss.unwrap_or_else(|| panic!("enemy ship")))
-                            .intelligence
-                            .maneuverability,
-                    ) <= SLOW_SHIP
-                        || normalize_angle(
-                            direction_angle as i32 - travel_angle as i32 + QUADRANT as i32,
-                        ) > HALF_CIRCLE as i32)
-                {
-                    cx.ship_state_mut(ss).input |= SPECIAL as u8;
-                }
-            } else {
-                let (x, y) = concerns.subject.velocity.get_current_components();
-                let (ship_dx, ship_dy) = (x as i16, y as i16);
-                dx = dx.wrapping_sub(ship_dx);
-                dy = dy.wrapping_sub(ship_dy);
-                travel_angle = uqm_engine::math::arctan(dx, dy);
-                if concerns.objects[enemy_eval].which_turn < 16 {
-                    if concerns.objects[enemy_eval].which_turn <= 8
-                        || normalize_angle(
-                            direction_angle as i32 - travel_angle as i32 + OCTANT as i32,
-                        ) <= QUADRANT as i32
-                    {
-                        cx.ship_state_mut(ss).input |= SPECIAL as u8;
-                    }
-                } else if concerns.objects[enemy_eval].which_turn > 32
-                    && normalize_angle(
-                        direction_angle as i32 - travel_angle as i32 + QUADRANT as i32,
-                    ) > HALF_CIRCLE as i32
-                {
-                    cx.ship_state_mut(ss).input |= SPECIAL as u8;
-                }
+        if let Some((target, other)) = enemy.zip(enemy_ss) {
+            if can_transform
+                && cx.ship_state(ss).input & WEAPON as u8 == 0
+                && transform_pays_off(cx, ss, concerns, target, other)
+            {
+                cx.ship_state_mut(ss).input |= SPECIAL as u8;
             }
         }
         if concerns.subject.current.image.frames == cx.ship_frame_set(ss, 2) {
@@ -223,6 +177,47 @@ pub mod engine {
             } else {
                 cx.ship_state_mut(ss).input &= !(WEAPON as u8);
             }
+        }
+    }
+
+    /// Whether the other form suits the enemy's distance and heading better.
+    fn transform_pays_off(
+        cx: &Cx<'_>,
+        ss: ShipId,
+        concerns: &Concerns,
+        target: ElementId,
+        other: ShipId,
+    ) -> bool {
+        let which_turn = concerns.objects[ENEMY_SHIP_INDEX as usize].which_turn;
+        let enemy = cx.element(target);
+        let (x, y) = enemy.velocity.get_current_components();
+        let (mut dx, mut dy) = (x as i16, y as i16);
+        let (mut direction_angle, mut travel_angle) = (0, 0);
+        if dx != 0 || dy != 0 {
+            let from = concerns.subject.current.location;
+            dx = (enemy.current.location.x as i32 - from.x as i32) as i16;
+            dy = (enemy.current.location.y as i32 - from.y as i32) as i16;
+            direction_angle = uqm_engine::math::arctan(-i32::from(dx) as _, -i32::from(dy) as _);
+            travel_angle = enemy.velocity.travel_angle;
+        }
+        let offset = |travel: u16, slack: u16| {
+            normalize_angle(direction_angle as i32 - travel as i32 + slack as i32)
+        };
+
+        if concerns.subject.next.image.frames == cx.ship_frame_set(ss, 0) {
+            return which_turn > 8
+                && (u32::from(cx.race_stats(other).intelligence.maneuverability) <= SLOW_SHIP
+                    || offset(travel_angle, QUADRANT) > HALF_CIRCLE as i32);
+        }
+        let (ship_dx, ship_dy) = concerns.subject.velocity.get_current_components();
+        travel_angle = uqm_engine::math::arctan(
+            dx.wrapping_sub(ship_dx as i16),
+            dy.wrapping_sub(ship_dy as i16),
+        );
+        if which_turn < 16 {
+            which_turn <= 8 || offset(travel_angle, OCTANT) <= QUADRANT as i32
+        } else {
+            which_turn > 32 && offset(travel_angle, QUADRANT) > HALF_CIRCLE as i32
         }
     }
 
