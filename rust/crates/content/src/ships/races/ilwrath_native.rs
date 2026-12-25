@@ -343,36 +343,12 @@ pub mod engine {
                 || (cx.ship_state(ss).special_counter == 0
                     && ((status_flags & SPECIAL as u16 != 0) || !same_color(color, BLACK_COLOR)))
             {
-                if same_color(color, WHITE_COLOR) {
-                    cx.primitive_style_mut(ship).kind = STAMP_PRIMITIVE;
-                } else if let Some(next) = decloak_step(color) {
-                    cx.primitive_style_mut(ship).color = next;
-                } else {
-                    // CLOAKING_OFF
-                    cx.process_ship_sound(ss, 2, ship);
-                    cx.primitive_style_mut(ship).color = BLUE_DARK;
-                    if weapon_discharge {
-                        aim_flame_after_decloak(cx, ship, ss);
-                    }
-                }
-
+                decloak(cx, ss, ship, color, weapon_discharge);
                 cx.element_mut(ship).flags |= CHANGING as u16;
                 status_flags &= !(SPECIAL as u16);
                 cx.ship_state_mut(ss).special_counter = 0;
             } else if !same_color(color, BLACK_COLOR) {
-                if same_color(color, BLUE_DARK) {
-                    cx.primitive_style_mut(ship).color = BLACK_COLOR;
-                    cx.untarget(ship);
-                } else if same_color(color, BLUE_LIGHT) {
-                    cx.primitive_style_mut(ship).color = BLUE_DARK;
-                } else if same_color(color, CYAN_DARK) {
-                    cx.primitive_style_mut(ship).color = BLUE_LIGHT;
-                } else if same_color(color, CYAN_LIGHT) {
-                    cx.primitive_style_mut(ship).color = CYAN_DARK;
-                } else {
-                    cx.primitive_style_mut(ship).color = CYAN_LIGHT;
-                }
-
+                fade_out(cx, ship, color);
                 cx.element_mut(ship).flags |= CHANGING as u16;
             }
         }
@@ -390,6 +366,38 @@ pub mod engine {
             cx.ship_state_mut(ss).special_counter = cx.race_stats(ss).characteristics.special_wait;
 
             cx.element_mut(ship).flags |= CHANGING as u16;
+        }
+    }
+
+    /// Brings the ship one step back into view, aiming the flame on the first.
+    fn decloak(cx: &mut Cx<'_>, ss: ShipId, ship: ElementId, color: Color, weapon_discharge: bool) {
+        if same_color(color, WHITE_COLOR) {
+            cx.primitive_style_mut(ship).kind = STAMP_PRIMITIVE;
+        } else if let Some(next) = decloak_step(color) {
+            cx.primitive_style_mut(ship).color = next;
+        } else {
+            // CLOAKING_OFF
+            cx.process_ship_sound(ss, 2, ship);
+            cx.primitive_style_mut(ship).color = BLUE_DARK;
+            if weapon_discharge {
+                aim_flame_after_decloak(cx, ship, ss);
+            }
+        }
+    }
+
+    /// Takes a cloaking ship one step closer to black.
+    fn fade_out(cx: &mut Cx<'_>, ship: ElementId, color: Color) {
+        if same_color(color, BLUE_DARK) {
+            cx.primitive_style_mut(ship).color = BLACK_COLOR;
+            cx.untarget(ship);
+        } else if same_color(color, BLUE_LIGHT) {
+            cx.primitive_style_mut(ship).color = BLUE_DARK;
+        } else if same_color(color, CYAN_DARK) {
+            cx.primitive_style_mut(ship).color = BLUE_LIGHT;
+        } else if same_color(color, CYAN_LIGHT) {
+            cx.primitive_style_mut(ship).color = CYAN_DARK;
+        } else {
+            cx.primitive_style_mut(ship).color = CYAN_LIGHT;
         }
     }
 }
