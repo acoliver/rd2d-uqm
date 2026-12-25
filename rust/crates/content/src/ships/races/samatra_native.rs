@@ -459,64 +459,70 @@ pub mod engine {
             }
             let target = sentinel_target(cx, e, ss);
             if let Some(t) = target {
-                let (width, height) = arena(cx);
-                let mut dx = wrap_delta(
-                    cx.element(t)
-                        .current
-                        .location
-                        .x
-                        .wrapping_sub(cx.element(e).current.location.x),
-                    width,
-                );
-                let mut dy = wrap_delta(
-                    cx.element(t)
-                        .current
-                        .location
-                        .y
-                        .wrapping_sub(cx.element(e).current.location.y),
-                    height,
-                );
-                let frames = (uqm_engine::math::square_root(
-                    (i64::from(dx) * i64::from(dx) + i64::from(dy) * i64::from(dy)) as u32,
-                ) >> 6)
-                    .max(1);
-                let mut v = cx.element(t).velocity;
-                let (vx, vy) = v.get_next_components(frames);
-                (dx, dy) = (vx as i16, vy as i16);
-                dx = wrap_delta(
-                    cx.element(t)
-                        .current
-                        .location
-                        .x
-                        .wrapping_add(dx)
-                        .wrapping_sub(cx.element(e).current.location.x),
-                    width,
-                );
-                dy = wrap_delta(
-                    cx.element(t)
-                        .current
-                        .location
-                        .y
-                        .wrapping_add(dy)
-                        .wrapping_sub(cx.element(e).current.location.y),
-                    height,
-                );
-                dx = normalize_facing(
-                    angle_to_facing(uqm_engine::math::arctan(dx, dy) as i32) - i32::from(facing),
-                ) as i16;
-                if dx > 0 {
-                    if dx <= angle_to_facing(HALF_CIRCLE as i32) as i16 {
-                        facing = facing.wrapping_add(1);
-                    } else {
-                        facing = facing.wrapping_sub(1);
-                    }
-                }
+                facing = turn_to_intercept(cx, e, t, facing);
                 cx.element_mut(e)
                     .velocity
                     .set_vector(i32::from(SENTINEL_SPEED), facing);
             }
             cx.element_mut(e).turn = 1;
         }
+    }
+
+    /// Turns one step towards where `t` will be when the sentinel reaches it.
+    fn turn_to_intercept(cx: &Cx<'_>, e: ElementId, t: ElementId, mut facing: u16) -> u16 {
+        let (width, height) = arena(cx);
+        let mut dx = wrap_delta(
+            cx.element(t)
+                .current
+                .location
+                .x
+                .wrapping_sub(cx.element(e).current.location.x),
+            width,
+        );
+        let mut dy = wrap_delta(
+            cx.element(t)
+                .current
+                .location
+                .y
+                .wrapping_sub(cx.element(e).current.location.y),
+            height,
+        );
+        let frames = (uqm_engine::math::square_root(
+            (i64::from(dx) * i64::from(dx) + i64::from(dy) * i64::from(dy)) as u32,
+        ) >> 6)
+            .max(1);
+        let mut v = cx.element(t).velocity;
+        let (vx, vy) = v.get_next_components(frames);
+        (dx, dy) = (vx as i16, vy as i16);
+        dx = wrap_delta(
+            cx.element(t)
+                .current
+                .location
+                .x
+                .wrapping_add(dx)
+                .wrapping_sub(cx.element(e).current.location.x),
+            width,
+        );
+        dy = wrap_delta(
+            cx.element(t)
+                .current
+                .location
+                .y
+                .wrapping_add(dy)
+                .wrapping_sub(cx.element(e).current.location.y),
+            height,
+        );
+        dx = normalize_facing(
+            angle_to_facing(uqm_engine::math::arctan(dx, dy) as i32) - i32::from(facing),
+        ) as i16;
+        if dx > 0 {
+            if dx <= angle_to_facing(HALF_CIRCLE as i32) as i16 {
+                facing = facing.wrapping_add(1);
+            } else {
+                facing = facing.wrapping_sub(1);
+            }
+        }
+        facing
     }
     fn apply_recoil(cx: &mut Cx<'_>, o: ElementId, angle: u16) {
         cx.element_mut(o).velocity.delta_components(

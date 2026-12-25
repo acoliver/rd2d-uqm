@@ -263,7 +263,6 @@ pub mod engine {
     }
 
     pub fn androsynth_intelligence(cx: &mut Cx<'_>, ss: ShipId, concerns: &mut Concerns) {
-        let weapon = ENEMY_WEAPON_INDEX as usize;
         let enemy = ENEMY_SHIP_INDEX as usize;
         if concerns.subject.next.image.frames == cx.ship_frame_set(ss, 2) {
             blazer_intelligence(cx, ss, concerns);
@@ -288,54 +287,63 @@ pub mod engine {
         cx.ship_intelligence(ss, concerns);
         if cx.ship_state(ss).special_counter == 0 {
             cx.ship_state_mut(ss).input &= !(SPECIAL as u8);
-            let danger = concerns.objects[weapon].object.is_some()
-                && concerns.objects[weapon].which_turn <= 4;
-            let lure = concerns.objects[enemy].object.is_some_and(|target| {
-                if i32::from(cx.race_stats(ss).ship_info.energy_level) < i32::from(MAX_ENERGY) / 3 {
-                    return false;
-                }
-                let other = cx.owner(target);
-                let intel = cx.race_stats(other).intelligence;
-                let crew = i32::from(cx.element(target).hit_points());
-                i32::from(intel.weapon_range)
-                    >= i32::from(cx.race_stats(ss).intelligence.weapon_range) << 1
-                    || (concerns.objects[enemy].which_turn < 16
-                        && (i32::from(intel.weapon_range) > CLOSE_RANGE_WEAPON
-                            || crew <= i32::from(BLAZER_DAMAGE))
-                        && (crew <= i32::from(BLAZER_DAMAGE) * 3
-                            || u32::from(intel.maneuverability) <= SLOW_SHIP))
-            });
-            if danger || lure {
+            if blazer_pays_off(cx, ss, concerns) {
                 cx.ship_state_mut(ss).input |= SPECIAL as u8;
             }
         }
-        if cx.ship_state(ss).input & SPECIAL as u8 == 0 && cx.ship_state(ss).weapon_counter == 0 {
-            if let Some(target) = concerns.objects[enemy].object {
-                if concerns.objects[enemy].which_turn <= 4 {
-                    cx.ship_state_mut(ss).input |= WEAPON as u8;
-                } else if concerns.objects[enemy].movement != MOVEMENT_STATE_PURSUE
-                    && concerns.objects[enemy].which_turn <= 12
-                {
-                    let (dx, dy) = concerns.subject.velocity.get_current_components();
-                    let (other_dx, other_dy) = cx.element(target).velocity.get_current_components();
-                    let travel =
-                        uqm_engine::math::arctan((dx - other_dx) as i16, (dy - other_dy) as i16);
-                    let direction = uqm_engine::math::arctan(
-                        (i32::from(cx.element(target).next.location.x)
-                            - i32::from(concerns.subject.next.location.x))
-                            as i16,
-                        (i32::from(cx.element(target).next.location.y)
-                            - i32::from(concerns.subject.next.location.y))
-                            as i16,
-                    );
-                    if normalize_angle(i32::from(travel) - i32::from(direction) + OCTANT_ANGLE)
-                        <= QUADRANT_ANGLE
-                    {
-                        cx.ship_state_mut(ss).input |= WEAPON as u8;
-                    }
-                }
-            }
+        if cx.ship_state(ss).input & SPECIAL as u8 == 0
+            && cx.ship_state(ss).weapon_counter == 0
+            && bubble_can_hit(cx, concerns)
+        {
+            cx.ship_state_mut(ss).input |= WEAPON as u8;
         }
+    }
+
+    /// Whether changing into a blazer would dodge a shot or catch the enemy.
+    fn blazer_pays_off(cx: &Cx<'_>, ss: ShipId, concerns: &Concerns) -> bool {
+        let weapon = &concerns.objects[ENEMY_WEAPON_INDEX as usize];
+        if weapon.object.is_some() && weapon.which_turn <= 4 {
+            return true;
+        }
+        let enemy = &concerns.objects[ENEMY_SHIP_INDEX as usize];
+        enemy.object.is_some_and(|target| {
+            if i32::from(cx.race_stats(ss).ship_info.energy_level) < i32::from(MAX_ENERGY) / 3 {
+                return false;
+            }
+            let intel = cx.race_stats(cx.owner(target)).intelligence;
+            let crew = i32::from(cx.element(target).hit_points());
+            i32::from(intel.weapon_range)
+                >= i32::from(cx.race_stats(ss).intelligence.weapon_range) << 1
+                || (enemy.which_turn < 16
+                    && (i32::from(intel.weapon_range) > CLOSE_RANGE_WEAPON
+                        || crew <= i32::from(BLAZER_DAMAGE))
+                    && (crew <= i32::from(BLAZER_DAMAGE) * 3
+                        || u32::from(intel.maneuverability) <= SLOW_SHIP))
+        })
+    }
+
+    /// Whether the enemy is close, or near enough and closing on the ship.
+    fn bubble_can_hit(cx: &Cx<'_>, concerns: &Concerns) -> bool {
+        let enemy = &concerns.objects[ENEMY_SHIP_INDEX as usize];
+        let Some(target) = enemy.object else {
+            return false;
+        };
+        if enemy.which_turn <= 4 {
+            return true;
+        }
+        if enemy.movement == MOVEMENT_STATE_PURSUE || enemy.which_turn > 12 {
+            return false;
+        }
+        let other = cx.element(target);
+        let (dx, dy) = concerns.subject.velocity.get_current_components();
+        let (other_dx, other_dy) = other.velocity.get_current_components();
+        let travel = uqm_engine::math::arctan((dx - other_dx) as i16, (dy - other_dy) as i16);
+        let from = concerns.subject.next.location;
+        let direction = uqm_engine::math::arctan(
+            (i32::from(other.next.location.x) - i32::from(from.x)) as i16,
+            (i32::from(other.next.location.y) - i32::from(from.y)) as i16,
+        );
+        normalize_angle(i32::from(travel) - i32::from(direction) + OCTANT_ANGLE) <= QUADRANT_ANGLE
     }
 
     pub fn androsynth_postprocess(cx: &mut Cx<'_>, ss: ShipId) {
