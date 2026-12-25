@@ -136,6 +136,7 @@ pub(super) fn apple_timestamp_micros(text: &str) -> Option<u64> {
         .checked_add(fraction_micros(fraction)?)
 }
 
+#[cfg(target_os = "macos")]
 fn three_numbers(text: &str, separator: char) -> Option<[i64; 3]> {
     let numbers = text
         .split(separator)
@@ -145,6 +146,7 @@ fn three_numbers(text: &str, separator: char) -> Option<[i64; 3]> {
     numbers.try_into().ok()
 }
 
+#[cfg(target_os = "macos")]
 fn days_since_epoch([year, month, day]: [i64; 3]) -> Option<i64> {
     if !(1970..=9999).contains(&year) {
         return None;
@@ -171,11 +173,13 @@ fn days_since_epoch([year, month, day]: [i64; 3]) -> Option<i64> {
     )
 }
 
+#[cfg(target_os = "macos")]
 fn seconds_of_day([hour, minute, second]: [i64; 3]) -> Option<i64> {
     let valid = (0..24).contains(&hour) && (0..60).contains(&minute) && (0..60).contains(&second);
     valid.then_some(hour * 3600 + minute * 60 + second)
 }
 
+#[cfg(target_os = "macos")]
 fn fraction_micros(fraction: &str) -> Option<u64> {
     if !(1..=6).contains(&fraction.len()) || !fraction.bytes().all(|b| b.is_ascii_digit()) {
         return None;
@@ -187,6 +191,7 @@ fn fraction_micros(fraction: &str) -> Option<u64> {
 }
 
 /// Reads a `+HHMM` or `-HHMM` offset.
+#[cfg(target_os = "macos")]
 fn zone_offset_seconds(zone: &str) -> Option<i64> {
     if zone.len() != 5 {
         return None;

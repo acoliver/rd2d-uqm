@@ -227,23 +227,30 @@ pub fn check(root: &Path) -> Result<(), String> {
     Ok(())
 }
 
-fn collect_files(directory: &Path, paths: &mut Vec<PathBuf>) -> Result<(), String> {
-    for entry in
-        fs::read_dir(directory).map_err(|error| format!("{}: {error}", directory.display()))?
-    {
-        let entry = entry.map_err(|error| error.to_string())?;
-        let path = entry.path();
-        let file_type = entry.file_type().map_err(|error| error.to_string())?;
-        if file_type.is_dir() {
-            if path
-                .file_name()
-                .is_some_and(|n| n == ".git" || n == "target")
+/// Lists the files of the gate's extracted copy, which has no Git index.
+///
+/// The runner keeps its temporary directory in the root of that copy, and
+/// tests running at the same time delete folders from it during the walk.
+pub(super) fn collect_files(root: &Path, paths: &mut Vec<PathBuf>) -> Result<(), String> {
+    let runner_temporary = root.join(".hn-runner-tmp");
+    let mut pending = vec![root.to_path_buf()];
+    while let Some(directory) = pending.pop() {
+        for entry in
+            fs::read_dir(&directory).map_err(|error| format!("{}: {error}", directory.display()))?
+        {
+            let entry = entry.map_err(|error| error.to_string())?;
+            let path = entry.path();
+            let file_type = entry.file_type().map_err(|error| error.to_string())?;
+            if file_type.is_file() {
+                paths.push(path);
+            } else if file_type.is_dir()
+                && path != runner_temporary
+                && !path
+                    .file_name()
+                    .is_some_and(|name| name == ".git" || name == "target")
             {
-                continue;
+                pending.push(path);
             }
-            collect_files(&path, paths)?;
-        } else if file_type.is_file() {
-            paths.push(path);
         }
     }
     Ok(())
@@ -252,6 +259,23 @@ fn collect_files(directory: &Path, paths: &mut Vec<PathBuf>) -> Result<(), Strin
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn fallback_file_walk_keeps_nested_runner_named_directories() {
+        let root = super::super::tool::fixture_directory();
+        let runner = root.path().join(".hn-runner-tmp");
+        let nested = root.path().join("nested/.hn-runner-tmp");
+        fs::create_dir_all(&runner).unwrap();
+        fs::create_dir_all(&nested).unwrap();
+        fs::write(runner.join("Cargo.toml"), "[package]\n").unwrap();
+        fs::write(nested.join("Cargo.toml"), "[package]\n").unwrap();
+
+        let mut paths = Vec::new();
+        collect_files(root.path(), &mut paths).unwrap();
+
+        assert!(!paths.contains(&runner.join("Cargo.toml")));
+        assert!(paths.contains(&nested.join("Cargo.toml")));
+    }
     #[test]
     fn patches_replacements_and_source_overrides_fail_even_if_empty() {
         for table in ["patch", "replace", "source"] {
