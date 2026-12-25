@@ -207,112 +207,122 @@ pub(super) enum Reply {
 /// Apply one committed plan effect. Handles and callback addresses come from
 /// the just-dropped live graph; no borrowed record crosses this call.
 fn apply(cx: &mut Cx<'_>, effect: Effect) -> Result<Reply, String> {
-    {
-        match effect {
-            Effect::ClearStar => {
-                cx.world.select_star(None);
-                return Ok(Reply::None);
-            }
-            Effect::Remove(_) | Effect::ZoomProof(..) => cx.kernel.renderer.drain(),
-            _ => {}
+    match effect {
+        Effect::ClearStar => {
+            cx.world.select_star(None);
+            return Ok(Reply::None);
         }
-        {
-            match effect {
-                Effect::Intersect(id) => cx.init_intersect(id),
-                Effect::Charge(id, delta) => {
-                    assert!(cx.delta_energy(id, delta), "fixture charged weapon setup")
-                }
-                Effect::Damage(id, delta) => cx.fixture_damage(id, delta),
-                Effect::Crew(id, delta) => {
-                    cx.delta_crew(id, delta);
-                }
-                Effect::Remove(ids) => {
-                    for id in ids {
-                        uqm_modes::battle::sounds::engine::unlink(cx, id);
-                        cx.dispose(id);
-                    }
-                }
-                Effect::Spawn(ship) => return Ok(Reply::Loaded(cx.fixture_spawn(ship))),
-                Effect::PhoenixFirst(id) => {
-                    uqm_modes::battle::sounds::engine::unlink(cx, id);
-                    let head = cx.elements().head();
-                    cx.insert_before(id, head);
-                }
-                Effect::ProbePool => {
-                    return Ok(Reply::Check(
-                        "allocation-failed",
-                        cx.alloc_element().is_none(),
-                    ))
-                }
-                Effect::ProbeRecovery => {
-                    let id = cx.alloc_element();
-                    if let Some(id) = id {
-                        cx.dispose(id);
-                    }
-                    return Ok(Reply::Check("pool-recovered", id.is_some()));
-                }
-                Effect::ZoomProof(frames, id, view, index) => {
-                    let (selected, expected, mipmap) = cx.zoom_sample(frames, id, view, index);
-                    return Ok(Reply::Check(
-                        ["trilinear-large", "trilinear-medium", "trilinear-small"][view],
-                        zoom_matches(view, cx.b.zoom_out, selected, expected, mipmap),
-                    ));
-                }
-                Effect::Captain(frame) => {
-                    return Ok(Reply::Captain(
-                        cx.absolute_frame(frame.view(), cx.frame_count(frame.view()) - 4),
-                    ))
-                }
-                Effect::RaceProcess(post, id) => {
-                    let ship = cx.owner(id);
-                    cx.invoke_ship_process(ship, post);
-                }
-                Effect::NativeShip(callback, id) => {
-                    let ship = cx.owner(id);
-                    invoke(cx, callback.id, Some(ship.slot_key()), |cx| {
-                        (callback.call)(cx, ship)
-                    });
-                }
-                Effect::Weapon(id) => uqm_modes::battle::ship_native::ship_postprocess(cx, id),
-                Effect::Death(id) => {
-                    let hook = cx
-                        .element(id)
-                        .death
-                        .ok_or("fixture ship has no production death callback")?;
-                    invoke_element(cx, hook, id);
-                }
-                Effect::Invoke(hook, id) => invoke_element(
-                    cx,
-                    hook.ok_or("fixture is missing its production callback")?,
-                    id,
-                ),
-                Effect::Collide(a, b) => {
-                    let hook = cx
-                        .element(a)
-                        .collide
-                        .ok_or("fixture projectile has no collision callback")?;
-                    let point = |p: Point| Point {
-                        x: p.x >> ONE_SHIFT,
-                        y: p.y >> ONE_SHIFT,
-                    };
-                    let mut pa = point(cx.element(a).next.location);
-                    let mut pb = point(cx.element(b).next.location);
-                    invoke_collision(cx, hook, a, &mut pa, b, &mut pb);
-                }
-                Effect::Think(active) => {
-                    for (id, crew) in active {
-                        let ship = cx.owner(id);
-                        cx.fixture_think(ship, crew);
-                    }
-                }
-                Effect::Intelligence(id, concerns) => {
-                    cx.fixture_intelligence(id, concerns);
-                }
-                _ => unreachable!(),
-            }
-            Ok(Reply::None)
-        }
+        Effect::Remove(_) | Effect::ZoomProof(..) => cx.kernel.renderer.drain(),
+        _ => {}
     }
+    match effect {
+        Effect::Intersect(id) => cx.init_intersect(id),
+        Effect::Charge(id, delta) => {
+            assert!(cx.delta_energy(id, delta), "fixture charged weapon setup")
+        }
+        Effect::Damage(id, delta) => cx.fixture_damage(id, delta),
+        Effect::Crew(id, delta) => {
+            cx.delta_crew(id, delta);
+        }
+        Effect::Remove(ids) => {
+            for id in ids {
+                uqm_modes::battle::sounds::engine::unlink(cx, id);
+                cx.dispose(id);
+            }
+        }
+        Effect::Spawn(ship) => return Ok(Reply::Loaded(cx.fixture_spawn(ship))),
+        Effect::PhoenixFirst(id) => {
+            uqm_modes::battle::sounds::engine::unlink(cx, id);
+            let head = cx.elements().head();
+            cx.insert_before(id, head);
+        }
+        Effect::ProbePool => {
+            return Ok(Reply::Check(
+                "allocation-failed",
+                cx.alloc_element().is_none(),
+            ))
+        }
+        Effect::ProbeRecovery => {
+            let id = cx.alloc_element();
+            if let Some(id) = id {
+                cx.dispose(id);
+            }
+            return Ok(Reply::Check("pool-recovered", id.is_some()));
+        }
+        Effect::ZoomProof(frames, id, view, index) => {
+            let (selected, expected, mipmap) = cx.zoom_sample(frames, id, view, index);
+            return Ok(Reply::Check(
+                ["trilinear-large", "trilinear-medium", "trilinear-small"][view],
+                zoom_matches(view, cx.b.zoom_out, selected, expected, mipmap),
+            ));
+        }
+        Effect::Captain(frame) => {
+            return Ok(Reply::Captain(
+                cx.absolute_frame(frame.view(), cx.frame_count(frame.view()) - 4),
+            ))
+        }
+        effect @ (Effect::RaceProcess(..)
+        | Effect::NativeShip(..)
+        | Effect::Weapon(_)
+        | Effect::Death(_)
+        | Effect::Invoke(..)
+        | Effect::Collide(..)) => run_callback(cx, effect)?,
+        Effect::Think(active) => {
+            for (id, crew) in active {
+                let ship = cx.owner(id);
+                cx.fixture_think(ship, crew);
+            }
+        }
+        Effect::Intelligence(id, concerns) => {
+            cx.fixture_intelligence(id, concerns);
+        }
+        _ => unreachable!(),
+    }
+    Ok(Reply::None)
+}
+
+/// Call the production code a ship or element would call in battle.
+fn run_callback(cx: &mut Cx<'_>, effect: Effect) -> Result<(), String> {
+    match effect {
+        Effect::RaceProcess(post, id) => {
+            let ship = cx.owner(id);
+            cx.invoke_ship_process(ship, post);
+        }
+        Effect::NativeShip(callback, id) => {
+            let ship = cx.owner(id);
+            invoke(cx, callback.id, Some(ship.slot_key()), |cx| {
+                (callback.call)(cx, ship)
+            });
+        }
+        Effect::Weapon(id) => uqm_modes::battle::ship_native::ship_postprocess(cx, id),
+        Effect::Death(id) => {
+            let hook = cx
+                .element(id)
+                .death
+                .ok_or("fixture ship has no production death callback")?;
+            invoke_element(cx, hook, id);
+        }
+        Effect::Invoke(hook, id) => invoke_element(
+            cx,
+            hook.ok_or("fixture is missing its production callback")?,
+            id,
+        ),
+        Effect::Collide(a, b) => {
+            let hook = cx
+                .element(a)
+                .collide
+                .ok_or("fixture projectile has no collision callback")?;
+            let point = |p: Point| Point {
+                x: p.x >> ONE_SHIFT,
+                y: p.y >> ONE_SHIFT,
+            };
+            let mut pa = point(cx.element(a).next.location);
+            let mut pb = point(cx.element(b).next.location);
+            invoke_collision(cx, hook, a, &mut pa, b, &mut pb);
+        }
+        _ => unreachable!(),
+    }
+    Ok(())
 }
 
 /// A production redraw is a battle frame; `check` also takes a checkpoint.

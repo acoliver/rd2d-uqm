@@ -35,6 +35,8 @@ pub(crate) mod joystick;
 mod open;
 mod present;
 mod restore_surface;
+#[cfg(test)]
+mod test_gpu;
 mod upscale;
 mod window;
 use gpu::{Gpu, PresentStage};

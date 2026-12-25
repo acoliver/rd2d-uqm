@@ -172,14 +172,7 @@ mod tests {
     /// when the drawable is the upscaled size.
     #[test]
     fn presenter_shows_the_xbr_upscale_of_the_logical_frame() {
-        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
-            backends: wgpu::Backends::METAL,
-            ..wgpu::InstanceDescriptor::new_without_display_handle()
-        });
-        let adapter = pollster::block_on(instance.request_adapter(&Default::default()))
-            .expect("offscreen Metal adapter");
-        let (device, queue) = pollster::block_on(adapter.request_device(&Default::default()))
-            .expect("offscreen Metal device");
+        let (device, queue) = super::super::test_gpu::offscreen_device();
         let [w, h] = LOGICAL;
         let rgba = pixel_art();
         let frame = device.create_texture(&wgpu::TextureDescriptor {

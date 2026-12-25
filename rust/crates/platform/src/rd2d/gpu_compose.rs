@@ -505,21 +505,13 @@ mod tests {
     }
 
     #[test]
-    fn offscreen_metal_composes_sprite_destination_between_normal_frames() {
+    fn offscreen_composes_sprite_destination_between_normal_frames() {
         use super::super::{gpu_sprites::GpuSprites, SOURCE_FORMAT};
         use uqm_engine::host::SpriteStamp;
         use worldrunner_render_gpu::submission::SubmissionAuthority;
         use worldrunner_render_post::{FrameConfig, Readback};
 
-        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
-            backends: wgpu::Backends::METAL,
-            ..wgpu::InstanceDescriptor::new_without_display_handle()
-        });
-        let adapter = pollster::block_on(instance.request_adapter(&Default::default()))
-            .expect("offscreen Metal adapter");
-        assert_eq!(adapter.get_info().backend, wgpu::Backend::Metal);
-        let (device, queue) = pollster::block_on(adapter.request_device(&Default::default()))
-            .expect("offscreen Metal device");
+        let (device, queue) = super::super::test_gpu::offscreen_device();
         let [width, height] = LOGICAL;
         let texture = device.create_texture(&wgpu::TextureDescriptor {
             label: Some("offscreen RD2D sprite composition"),

@@ -268,35 +268,7 @@ pub mod engine {
     pub fn chmmr_postprocess(cx: &mut Cx<'_>, ss: ShipId) {
         let ship = cx.ship_element(ss);
         if cx.ship_state(ss).status & WEAPON as u16 != 0 {
-            let last = cx
-                .elements()
-                .tail()
-                .unwrap_or_else(|| panic!("ship queue tail"));
-            if last != ship
-                && cx.element(last).player == cx.element(ship).player
-                && cx.element(last).flags & APPEARING as u16 != 0
-                && cx.primitive_style(last).kind == LINE_PRIMITIVE
-                && cx.ship_state(ss).special_counter & 1 == 0
-            {
-                if let Some(flash) = cx.alloc_element() {
-                    cx.element_mut(flash).player = cx.element(ship).player;
-                    cx.element_mut(flash).flags =
-                        (FINITE_LIFE | NONSOLID | IGNORE_SIMILAR | APPEARING) as u16;
-                    cx.element_mut(flash).life = 1;
-                    cx.element_mut(flash).current.location = cx.element(ship).next.location;
-                    cx.copy_image_to_current(flash, cx.element(ship).next.image);
-                    cx.set_frames(flash, false, cx.ship_frame_set(ss, 1));
-                    let frame = cx.absolute_frame(
-                        cx.ship_frame(ss, 1),
-                        (cx.ship_state(ss).facing as i32 + angle_to_facing(FULL_CIRCLE as i32))
-                            as u16,
-                    );
-                    cx.set_frame(flash, false, frame);
-                    cx.set_parent(flash, Some(ss));
-                    cx.primitive_style_mut(flash).kind = STAMP_PRIMITIVE;
-                    cx.put(flash);
-                }
-            }
+            muzzle_flash(cx, ss, ship);
         }
         if cx.ship_state(ss).status & SPECIAL as u16 != 0 && cx.delta_energy(ship, -1) {
             cx.observe_special(ss, "ships::races::chmmr_native::special");
@@ -309,75 +281,111 @@ pub mod engine {
                     .unwrap_or_else(|| panic!("tracked ship target"));
                 let collision_mass = i32::from(cx.element(target).mass) + 1;
                 if collision_mass <= MAX_SHIP_MASS as i32 * 10 {
-                    let a = facing_to_angle(i32::from(cx.ship_state(ss).facing));
-                    let dx = (i32::from(cx.element(ship).next.location.x)
-                        + i32::from(cosine(a, LASER_RANGE / 3 + (CHMMR_OFFSET << ONE_SHIFT)))
-                        - i32::from(cx.element(target).next.location.x))
-                        as i16;
-                    let dy = (i32::from(cx.element(ship).next.location.y)
-                        + i32::from(sine(a, LASER_RANGE / 3 + (CHMMR_OFFSET << ONE_SHIFT)))
-                        - i32::from(cx.element(target).next.location.y))
-                        as i16;
-                    let angle = i32::from(uqm_engine::math::arctan(dx, dy));
-                    let magnitude =
-                        ((12 << VELOCITY_SHIFT) / i32::from(cx.element(target).mass)) as u16;
-                    cx.element_mut(target).velocity.delta_components(
-                        i32::from((cosine(angle, i32::from(magnitude))) as i16),
-                        i32::from((sine(angle, i32::from(magnitude))) as i16),
-                    );
-                    let (vx, vy) = cx.element(target).velocity.get_current_components();
-                    let (vx, vy) = (vx as i16, vy as i16);
-                    let enemy_ss = cx.owner(target);
-                    let speed =
-                        (i64::from(vx) * i64::from(vx) + i64::from(vy) * i64::from(vy)) as u32;
-                    let max_velocity =
-                        (i32::from(cx.race_stats(enemy_ss).characteristics.max_thrust)
-                            << VELOCITY_SHIFT) as i16;
-                    let max_speed = (i64::from(max_velocity) * i64::from(max_velocity)) as u32;
-                    cx.ship_state_mut(enemy_ss).status &=
-                        !((SHIP_AT_MAX_SPEED | SHIP_BEYOND_MAX_SPEED) as u16);
-                    if speed > max_speed {
-                        cx.ship_state_mut(enemy_ss).status |=
-                            (SHIP_AT_MAX_SPEED | SHIP_BEYOND_MAX_SPEED) as u16;
-                    } else if speed == max_speed {
-                        cx.ship_state_mut(enemy_ss).status |= SHIP_AT_MAX_SPEED as u16;
-                    }
-                    let offsets = [8, 17, 28, 42, 60];
-                    let colors = [0x10, 0x0e, 0x0c, 9, 7];
-                    for i in 0..5 {
-                        if let Some(shadow) = cx.alloc_element() {
-                            cx.element_mut(shadow).player = cx.element(target).player;
-                            cx.element_mut(shadow).flags = super::tractor_shadow_flags();
-                            cx.element_mut(shadow).life = 1;
-                            cx.element_mut(shadow).current.location =
-                                cx.element(target).next.location;
-                            cx.copy_image_to_current(shadow, cx.element(target).next.image);
-                            cx.element_mut(shadow).current.location.x = cx
-                                .element(shadow)
-                                .current
-                                .location
-                                .x
-                                .wrapping_add(cosine(angle, offsets[i] << ONE_SHIFT));
-                            cx.element_mut(shadow).current.location.y = cx
-                                .element(shadow)
-                                .current
-                                .location
-                                .y
-                                .wrapping_add(sine(angle, offsets[i] << ONE_SHIFT));
-                            cx.copy_visual_to_next(shadow, cx.element(shadow).current);
-                            cx.set_parent(shadow, Some(enemy_ss));
-                            cx.element_mut(shadow)
-                                .velocity
-                                .set_components(i32::from(vx), i32::from(vy));
-                            cx.primitive_style_mut(shadow).kind = STAMPFILL_PRIMITIVE;
-                            cx.primitive_style_mut(shadow).color = color(0, 0, colors[i]);
-                            cx.insert_before(shadow, cx.elements().head());
-                        }
-                    }
+                    pull_target(cx, ss, ship, target);
                 }
             }
         }
         cx.ship_state_mut(ss).special_counter = 0;
+    }
+
+    /// Draws the flash at the muzzle on the frame a laser is fired.
+    fn muzzle_flash(cx: &mut Cx<'_>, ss: ShipId, ship: ElementId) {
+        let last = cx
+            .elements()
+            .tail()
+            .unwrap_or_else(|| panic!("ship queue tail"));
+        if last != ship
+            && cx.element(last).player == cx.element(ship).player
+            && cx.element(last).flags & APPEARING as u16 != 0
+            && cx.primitive_style(last).kind == LINE_PRIMITIVE
+            && cx.ship_state(ss).special_counter & 1 == 0
+        {
+            if let Some(flash) = cx.alloc_element() {
+                cx.element_mut(flash).player = cx.element(ship).player;
+                cx.element_mut(flash).flags =
+                    (FINITE_LIFE | NONSOLID | IGNORE_SIMILAR | APPEARING) as u16;
+                cx.element_mut(flash).life = 1;
+                cx.element_mut(flash).current.location = cx.element(ship).next.location;
+                cx.copy_image_to_current(flash, cx.element(ship).next.image);
+                cx.set_frames(flash, false, cx.ship_frame_set(ss, 1));
+                let frame = cx.absolute_frame(
+                    cx.ship_frame(ss, 1),
+                    (cx.ship_state(ss).facing as i32 + angle_to_facing(FULL_CIRCLE as i32)) as u16,
+                );
+                cx.set_frame(flash, false, frame);
+                cx.set_parent(flash, Some(ss));
+                cx.primitive_style_mut(flash).kind = STAMP_PRIMITIVE;
+                cx.put(flash);
+            }
+        }
+    }
+
+    /// Drags the target towards the point ahead of the ship.
+    fn pull_target(cx: &mut Cx<'_>, ss: ShipId, ship: ElementId, target: ElementId) {
+        let a = facing_to_angle(i32::from(cx.ship_state(ss).facing));
+        let dx = (i32::from(cx.element(ship).next.location.x)
+            + i32::from(cosine(a, LASER_RANGE / 3 + (CHMMR_OFFSET << ONE_SHIFT)))
+            - i32::from(cx.element(target).next.location.x)) as i16;
+        let dy = (i32::from(cx.element(ship).next.location.y)
+            + i32::from(sine(a, LASER_RANGE / 3 + (CHMMR_OFFSET << ONE_SHIFT)))
+            - i32::from(cx.element(target).next.location.y)) as i16;
+        let angle = i32::from(uqm_engine::math::arctan(dx, dy));
+        let magnitude = ((12 << VELOCITY_SHIFT) / i32::from(cx.element(target).mass)) as u16;
+        cx.element_mut(target).velocity.delta_components(
+            i32::from((cosine(angle, i32::from(magnitude))) as i16),
+            i32::from((sine(angle, i32::from(magnitude))) as i16),
+        );
+        let (vx, vy) = cx.element(target).velocity.get_current_components();
+        let (vx, vy) = (vx as i16, vy as i16);
+        let enemy_ss = cx.owner(target);
+        let speed = (i64::from(vx) * i64::from(vx) + i64::from(vy) * i64::from(vy)) as u32;
+        let max_velocity = (i32::from(cx.race_stats(enemy_ss).characteristics.max_thrust)
+            << VELOCITY_SHIFT) as i16;
+        let max_speed = (i64::from(max_velocity) * i64::from(max_velocity)) as u32;
+        cx.ship_state_mut(enemy_ss).status &= !((SHIP_AT_MAX_SPEED | SHIP_BEYOND_MAX_SPEED) as u16);
+        if speed > max_speed {
+            cx.ship_state_mut(enemy_ss).status |=
+                (SHIP_AT_MAX_SPEED | SHIP_BEYOND_MAX_SPEED) as u16;
+        } else if speed == max_speed {
+            cx.ship_state_mut(enemy_ss).status |= SHIP_AT_MAX_SPEED as u16;
+        }
+        trail_shadows(cx, target, angle, (vx, vy));
+    }
+
+    /// Leaves fading copies of the target along the direction of the pull.
+    fn trail_shadows(cx: &mut Cx<'_>, target: ElementId, angle: i32, (vx, vy): (i16, i16)) {
+        let owner = cx.owner(target);
+        let offsets = [8, 17, 28, 42, 60];
+        let colors = [0x10, 0x0e, 0x0c, 9, 7];
+        for i in 0..5 {
+            if let Some(shadow) = cx.alloc_element() {
+                cx.element_mut(shadow).player = cx.element(target).player;
+                cx.element_mut(shadow).flags = super::tractor_shadow_flags();
+                cx.element_mut(shadow).life = 1;
+                cx.element_mut(shadow).current.location = cx.element(target).next.location;
+                cx.copy_image_to_current(shadow, cx.element(target).next.image);
+                cx.element_mut(shadow).current.location.x = cx
+                    .element(shadow)
+                    .current
+                    .location
+                    .x
+                    .wrapping_add(cosine(angle, offsets[i] << ONE_SHIFT));
+                cx.element_mut(shadow).current.location.y = cx
+                    .element(shadow)
+                    .current
+                    .location
+                    .y
+                    .wrapping_add(sine(angle, offsets[i] << ONE_SHIFT));
+                cx.copy_visual_to_next(shadow, cx.element(shadow).current);
+                cx.set_parent(shadow, Some(owner));
+                cx.element_mut(shadow)
+                    .velocity
+                    .set_components(i32::from(vx), i32::from(vy));
+                cx.primitive_style_mut(shadow).kind = STAMPFILL_PRIMITIVE;
+                cx.primitive_style_mut(shadow).color = color(0, 0, colors[i]);
+                cx.insert_before(shadow, cx.elements().head());
+            }
+        }
     }
 
     pub fn satellite_preprocess(cx: &mut Cx<'_>, e: ElementId) {
@@ -439,6 +447,45 @@ pub mod engine {
         let ss = cx.owner(e);
         let ship = cx.ship_element(ss);
         let satellite = cx.target(e).unwrap_or_else(|| panic!("defense satellite"));
+        if let Some(object) = weakest_in_range(cx, e, ship, satellite) {
+            let beam = cx.spawn_laser(Laser {
+                origin: cx.element(satellite).next.location,
+                end: Point {
+                    x: cx
+                        .element(object)
+                        .next
+                        .location
+                        .x
+                        .wrapping_sub(cx.element(satellite).next.location.x),
+                    y: cx
+                        .element(object)
+                        .next
+                        .location
+                        .y
+                        .wrapping_sub(cx.element(satellite).next.location.y),
+                },
+                sender: cx.element(satellite).player,
+                flags: IGNORE_SIMILAR as u16,
+                pixoffs: 0,
+                face: 0,
+                color: color(0, 1, 0x1f),
+            });
+            if let Some(beam) = beam {
+                cx.set_parent(beam, Some(ss));
+                cx.set_target(beam, None);
+                cx.put(beam);
+                cx.element_mut(satellite).thrust = 2;
+            }
+        }
+    }
+
+    /// The weakest enemy object the satellite can reach, nearest first on a tie.
+    fn weakest_in_range(
+        cx: &mut Cx<'_>,
+        e: ElementId,
+        ship: ElementId,
+        satellite: ElementId,
+    ) -> Option<ElementId> {
         let mut best = None;
         let mut best_dist: u16 = DEFENSE_RANGE + 1;
         let mut weakest: u8 = 255;
@@ -491,36 +538,7 @@ pub mod engine {
             }
             h = previous;
         }
-        if let Some(object) = best {
-            let beam = cx.spawn_laser(Laser {
-                origin: cx.element(satellite).next.location,
-                end: Point {
-                    x: cx
-                        .element(object)
-                        .next
-                        .location
-                        .x
-                        .wrapping_sub(cx.element(satellite).next.location.x),
-                    y: cx
-                        .element(object)
-                        .next
-                        .location
-                        .y
-                        .wrapping_sub(cx.element(satellite).next.location.y),
-                },
-                sender: cx.element(satellite).player,
-                flags: IGNORE_SIMILAR as u16,
-                pixoffs: 0,
-                face: 0,
-                color: color(0, 1, 0x1f),
-            });
-            if let Some(beam) = beam {
-                cx.set_parent(beam, Some(ss));
-                cx.set_target(beam, None);
-                cx.put(beam);
-                cx.element_mut(satellite).thrust = 2;
-            }
-        }
+        best
     }
 
     pub fn satellite_postprocess(cx: &mut Cx<'_>, e: ElementId) {
