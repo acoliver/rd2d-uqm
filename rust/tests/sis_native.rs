@@ -316,6 +316,52 @@ fn point_defense_zaps_each_nearby_target_and_pays_energy_once() {
 }
 
 #[test]
+fn point_defense_with_eight_modules_fires_in_the_last_color() {
+    battle_context::run(|_| {
+        let battle = Battle::new(32);
+        {
+            modules();
+            crate::battle_context::with(|cx| {
+                cx.world.data.flagship.module_slots[..8].fill(13);
+            });
+            let mut ship = Ship::with_frames(
+                &battle,
+                SPECIES_ID_SIS_SHIP_ID,
+                RPG_PLAYER_NUM as i16,
+                [16, 32, 16],
+                [4, 4],
+            );
+            assert_eq!(
+                ship.descriptor_mut()
+                    .stats
+                    .characteristics
+                    .special_energy_cost,
+                8
+            );
+            {
+                let mut element = ship.element_mut();
+                element.state.next = element.state.current.clone();
+            }
+            let origin = ship.id;
+            let near = target(origin, 30, 40);
+            ship.ship_mut().state.status = SPECIAL as u16;
+            ship.ship_mut().state.special_counter = 0;
+            ship.postprocess();
+            let defense = battle::tail().unwrap();
+            assert_ne!(defense, origin);
+            let before = queued().len();
+            call_element("ships::races::sis_native::spawn_point_defense", defense);
+            let beams = queued()[before..].to_vec();
+            assert_eq!(beams.len(), 1);
+            assert_eq!(battle::get(beams[0]).state.mass, 8);
+            let color = battle::prim(beams[0]).color;
+            assert_eq!((color.r, color.g, color.b), (255, 231, 0));
+            drop(near);
+        }
+    })
+}
+
+#[test]
 fn point_defense_fires_nothing_when_the_flagship_cannot_pay() {
     battle_context::run(|_| {
         let battle = Battle::new(32);

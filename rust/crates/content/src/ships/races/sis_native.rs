@@ -228,7 +228,8 @@ pub mod engine {
         } else {
             let colors = [3, 7, 10, 14, 17, 21, 24, 28];
             let cost = cx.race_stats(ss).characteristics.special_energy_cost;
-            let g = colors[cost as usize];
+            // Eight modules cost 8, one past the last colour.
+            let g = colors[usize::from(cost).min(colors.len() - 1)];
             let color = Color {
                 r: 255,
                 g: (g << 3) | (g >> 2),
