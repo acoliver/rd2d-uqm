@@ -162,8 +162,8 @@ pub mod live {
         stamp.origin = cx.ip_group(element).loc;
         cx.set_primitive_stamp(element, stamp);
         let zoom = radius(cx, location);
-        let mut destination = display(cx, cx.ip_group(element).loc, zoom);
-        cx.element_mut(element).current.location = world(cx, destination);
+        cx.element_mut(element).current.location =
+            world(cx, display(cx, cx.ip_group(element).loc, zoom));
         cx.init_intersect_start(element);
         let flagship = flagship_location(cx);
         let mut task = reform_group(cx, element);
@@ -172,170 +172,244 @@ pub mod live {
         {
             cx.element_mut(element).flags |= NONSOLID;
         }
-        let (pursuit_task, mut target) = pursuit_target(cx, element, location, flagship, task);
-        task = pursuit_task;
+        let (pursuit_task, target) = pursuit_target(cx, element, location, flagship, task);
+        task = pursuit_task & !IP_GROUP::IGNORE_FLAGSHIP;
         let (current_x, current_y) = cx.element_mut(element).velocity.get_current_components();
-        let (mut vx, mut vy) = (current_x as i16, current_y as i16);
-        task &= !IP_GROUP::IGNORE_FLAGSHIP;
+        let mut velocity = (current_x as i16, current_y as i16);
         if task <= IP_GROUP::ON_STATION {
-            if task == IP_GROUP::FLEE {
-                destination = Point {
-                    x: cx.ip_group_mut(element).loc.x.wrapping_mul(2),
-                    y: cx.ip_group_mut(element).loc.y.wrapping_mul(2),
-                };
-            } else if ((task != IP_GROUP::ON_STATION || cx.ip_group_mut(element).dest_loc == 0)
-                && location == target)
-                || (task == IP_GROUP::ON_STATION
-                    && cx.ip_group_mut(element).dest_loc != 0
-                    && location == 0)
-            {
-                if cx.ip_group_mut(element).dest_loc == 0 {
-                    destination = cx.navigation().game.ip_location;
-                } else {
-                    let (distance, origin) = if task != IP_GROUP::ON_STATION {
-                        (ORBIT_RADIUS as i32, Point { x: 0, y: 0 })
-                    } else {
-                        (
-                            STATION_RADIUS as i32,
-                            cx.planet_outer_location(target as u16 - 1),
-                        )
-                    };
-                    let mut angle = (cx.ip_group_mut(element).orbit_pos as u16 + 1) << 2;
-                    destination = Point {
-                        x: origin.x.wrapping_add(cosine(i32::from(angle), distance)),
-                        y: origin.y.wrapping_add(sine(i32::from(angle), distance)),
-                    };
-                    if cx.ip_group_mut(element).loc.x == destination.x
-                        && cx.ip_group_mut(element).loc.y == destination.y
-                    {
-                        cx.ip_group_mut(element).orbit_pos = (((angle + 2) >> 2) & 15) as u8;
-                        angle += 4;
-                        destination = Point {
-                            x: origin.x.wrapping_add(cosine(i32::from(angle), distance)),
-                            y: origin.y.wrapping_add(sine(i32::from(angle), distance)),
-                        };
-                        cx.element_mut(element).thrust = u8::MAX;
-                        if cx.ip_group_mut(element).group_counter != 0 {
-                            cx.ip_group_mut(element).group_counter -= 1;
-                        } else if task == IP_GROUP::EXPLORE {
-                            let next = ((cx.random() as u16
-                                % cx.solar_geometry().planet_count as u16)
-                                + 1) as u8;
-                            if next != target {
-                                cx.element_mut(element).thrust = 0;
-                                target = next;
-                                cx.ip_group_mut(element).dest_loc = next;
-                            }
-                        }
-                    }
-                }
-            } else if location == 0 {
-                destination = if cx.ip_group_mut(element).dest_loc == 0 {
-                    cx.solar_geometry().sun_location
-                } else {
-                    cx.planet_outer_location(target as u16 - 1)
-                };
+            let Some(step) = travel(cx, element, task, location, target, velocity) else {
+                return;
+            };
+            (location, velocity) = step;
+        }
+        place_group(cx, element, task, location, flagship, velocity);
+    }
+
+    /// Flies one step towards the group's destination. Returns its location and
+    /// velocity, or `None` once it has left the system.
+    fn travel(
+        cx: &mut uqm_engine::battle::Cx<'_>,
+        element: uqm_engine::battle::ElementId,
+        task: u8,
+        location: u8,
+        target: u8,
+        velocity: (i16, i16),
+    ) -> Option<(u8, (i16, i16))> {
+        let zoom = radius(cx, location);
+        let (destination, target) = choose_destination(cx, element, task, location, target);
+        let from = cx.ip_group(element).loc;
+        let delta_x = destination.x.wrapping_sub(from.x);
+        let delta_y = destination.y.wrapping_sub(from.y);
+        let angle = ARCTAN(delta_x, delta_y);
+        let velocity = steer(cx, element, task, angle, velocity);
+        let (mut dx, mut dy) = velocity;
+        if location == 0 && target != 0 {
+            adjust_zoom(zoom, &mut dx, &mut dy);
+        }
+        let arrives = reaches(dx, dy, delta_x, delta_y);
+        let dest_loc = cx.ip_group(element).dest_loc;
+        let stops = if location == target {
+            target != 0 && target == dest_loc
+        } else {
+            location == 0 && task == IP_GROUP::ON_STATION && dest_loc != 0
+        };
+        if stops {
+            if !arrives {
+                return Some((location, velocity));
+            }
+            cx.ip_group_mut(element).loc = destination;
+            cx.element_mut(element).velocity.zero();
+            return Some((location, (0, 0)));
+        }
+        let crosses = if location == target {
+            target == 0 && task == IP_GROUP::FLEE && is_off_screen(cx, element, zoom)
+        } else if location == 0 {
+            arrives
+        } else {
+            is_off_screen(cx, element, zoom)
+        };
+        if !crosses {
+            return Some((location, velocity));
+        }
+        cx.element_mut(element).flags |= NONSOLID;
+        cx.element_mut(element).velocity.zero();
+        change_location(cx, element, location, target, angle).map(|location| (location, (0, 0)))
+    }
+
+    /// Where the group is heading, and its target location, which can change.
+    fn choose_destination(
+        cx: &mut uqm_engine::battle::Cx<'_>,
+        element: uqm_engine::battle::ElementId,
+        task: u8,
+        location: u8,
+        target: u8,
+    ) -> (Point, u8) {
+        let on_station = task == IP_GROUP::ON_STATION;
+        let dest_loc = cx.ip_group(element).dest_loc;
+        let from = cx.ip_group(element).loc;
+        let outward = Point {
+            x: from.x.wrapping_mul(2),
+            y: from.y.wrapping_mul(2),
+        };
+        if task == IP_GROUP::FLEE {
+            return (outward, target);
+        }
+        let in_place = if on_station && dest_loc != 0 {
+            location == 0
+        } else {
+            location == target
+        };
+        if in_place {
+            if dest_loc == 0 {
+                (cx.navigation().game.ip_location, target)
             } else {
-                if task == IP_GROUP::ON_STATION {
-                    target = 0;
-                }
-                destination = Point {
-                    x: cx.ip_group_mut(element).loc.x.wrapping_mul(2),
-                    y: cx.ip_group_mut(element).loc.y.wrapping_mul(2),
-                };
+                circle(cx, element, task, target)
             }
-            let delta_x = destination.x.wrapping_sub(cx.ip_group_mut(element).loc.x);
-            let delta_y = destination.y.wrapping_sub(cx.ip_group_mut(element).loc.y);
-            let angle = ARCTAN(delta_x, delta_y);
-            let wait = cx.element_mut(element).thrust;
-            if wait != 0 && wait != u8::MAX {
-                cx.element_mut(element).thrust -= 1;
-            } else if (vx == 0 && vy == 0) || angle != cx.element(element).velocity.travel_angle {
-                let speed = if wait != 0 && cx.ip_group_mut(element).dest_loc != 0 {
-                    if task == IP_GROUP::ON_STATION {
-                        30
-                    } else {
-                        60
-                    }
-                } else {
-                    cx.element_mut(element).thrust = 5;
-                    IP_SPEED[cx.ip_group_mut(element).race_id as usize]
-                };
-                vx = cosine(i32::from(angle), speed as i32);
-                vy = sine(i32::from(angle), speed as i32);
-                cx.element_mut(element)
-                    .velocity
-                    .set_components(i32::from(vx), i32::from(vy));
-            }
-            let (mut dx, mut dy) = (vx, vy);
-            let mut transition = false;
-            let mut partial = false;
-            let mut escape = false;
-            if location == target {
-                if target == 0 {
-                    if task == IP_GROUP::FLEE {
-                        escape = true;
-                    }
-                } else if target == cx.ip_group_mut(element).dest_loc {
-                    partial = true;
-                }
-            } else if location == 0 {
-                adjust_zoom(zoom, &mut dx, &mut dy);
-                if task == IP_GROUP::ON_STATION && cx.ip_group_mut(element).dest_loc != 0 {
-                    partial = true;
-                } else {
-                    transition = reaches(dx, dy, delta_x, delta_y);
-                }
-            } else {
-                escape = true;
-            }
-            if partial && reaches(dx, dy, delta_x, delta_y) {
-                cx.ip_group_mut(element).loc = destination;
-                vx = 0;
-                vy = 0;
-                cx.element_mut(element).velocity.zero();
-            }
-            if escape {
-                let display = display(cx, cx.ip_group(element).loc, zoom);
-                transition = display.x < 0
-                    || display.x as i32 >= cx.screen_dimensions().0 - 64 - 14
-                    || display.y < 0
-                    || display.y as i32 >= cx.screen_dimensions().1 - 13;
-            }
-            if transition {
-                cx.element_mut(element).flags |= NONSOLID;
-                vx = 0;
-                vy = 0;
-                cx.element_mut(element).velocity.zero();
-                if location != 0 {
-                    cx.ip_group_mut(element).loc = cx.planet_outer_location(location as u16 - 1);
-                    location = 0;
-                    cx.ip_group_mut(element).sys_loc = 0;
-                } else if target == 0 {
-                    cx.element_mut(element).life = 0;
-                    cx.element_mut(element).flags |= DISAPPEARING | NONSOLID;
-                    cx.ip_group_mut(element).in_system = 0;
-                    return;
-                } else {
-                    if target == cx.ip_group_mut(element).dest_loc {
-                        cx.ip_group_mut(element).orbit_pos =
-                            (((angle + HALF_CIRCLE + 2) >> 2) & 15) as u8;
-                        cx.ip_group_mut(element).group_counter =
-                            (cx.random() as u16 % MAX_REVOLUTIONS as u16) << FACING_SHIFT;
-                    }
-                    let width = cx.screen_dimensions().0 - 64 - 14;
-                    let height = cx.screen_dimensions().1 - 13;
-                    let entry = Point {
-                        x: ((width >> 1) - cosine(i32::from(angle), width * 9 / 16) as i32) as i16,
-                        y: ((height >> 1) - sine(i32::from(angle), height * 9 / 16) as i32) as i16,
-                    };
-                    cx.ip_group_mut(element).loc =
-                        SolarCoordinates::new(cx.screen_dimensions()).to_location(entry, MAX_ZOOM);
-                    location = target;
-                    cx.ip_group_mut(element).sys_loc = target;
+        } else if location != 0 {
+            (outward, if on_station { 0 } else { target })
+        } else if dest_loc == 0 {
+            (cx.solar_geometry().sun_location, target)
+        } else {
+            (cx.planet_outer_location(target as u16 - 1), target)
+        }
+    }
+
+    /// Follows the orbit around the target. An exploring group picks another
+    /// planet when its revolutions run out.
+    fn circle(
+        cx: &mut uqm_engine::battle::Cx<'_>,
+        element: uqm_engine::battle::ElementId,
+        task: u8,
+        mut target: u8,
+    ) -> (Point, u8) {
+        let (distance, origin) = if task != IP_GROUP::ON_STATION {
+            (ORBIT_RADIUS as i32, Point { x: 0, y: 0 })
+        } else {
+            (
+                STATION_RADIUS as i32,
+                cx.planet_outer_location(target as u16 - 1),
+            )
+        };
+        let mut angle = (cx.ip_group_mut(element).orbit_pos as u16 + 1) << 2;
+        let mut destination = Point {
+            x: origin.x.wrapping_add(cosine(i32::from(angle), distance)),
+            y: origin.y.wrapping_add(sine(i32::from(angle), distance)),
+        };
+        if cx.ip_group_mut(element).loc.x == destination.x
+            && cx.ip_group_mut(element).loc.y == destination.y
+        {
+            cx.ip_group_mut(element).orbit_pos = (((angle + 2) >> 2) & 15) as u8;
+            angle += 4;
+            destination = Point {
+                x: origin.x.wrapping_add(cosine(i32::from(angle), distance)),
+                y: origin.y.wrapping_add(sine(i32::from(angle), distance)),
+            };
+            cx.element_mut(element).thrust = u8::MAX;
+            if cx.ip_group_mut(element).group_counter != 0 {
+                cx.ip_group_mut(element).group_counter -= 1;
+            } else if task == IP_GROUP::EXPLORE {
+                let next =
+                    ((cx.random() as u16 % cx.solar_geometry().planet_count as u16) + 1) as u8;
+                if next != target {
+                    cx.element_mut(element).thrust = 0;
+                    target = next;
+                    cx.ip_group_mut(element).dest_loc = next;
                 }
             }
         }
+        (destination, target)
+    }
+
+    /// Sets a new velocity when the heading changed and the group may turn.
+    fn steer(
+        cx: &mut uqm_engine::battle::Cx<'_>,
+        element: uqm_engine::battle::ElementId,
+        task: u8,
+        angle: u16,
+        (mut vx, mut vy): (i16, i16),
+    ) -> (i16, i16) {
+        let wait = cx.element_mut(element).thrust;
+        if wait != 0 && wait != u8::MAX {
+            cx.element_mut(element).thrust -= 1;
+        } else if (vx == 0 && vy == 0) || angle != cx.element(element).velocity.travel_angle {
+            let speed = if wait != 0 && cx.ip_group_mut(element).dest_loc != 0 {
+                if task == IP_GROUP::ON_STATION {
+                    30
+                } else {
+                    60
+                }
+            } else {
+                cx.element_mut(element).thrust = 5;
+                IP_SPEED[cx.ip_group_mut(element).race_id as usize]
+            };
+            vx = cosine(i32::from(angle), speed as i32);
+            vy = sine(i32::from(angle), speed as i32);
+            cx.element_mut(element)
+                .velocity
+                .set_components(i32::from(vx), i32::from(vy));
+        }
+        (vx, vy)
+    }
+
+    fn is_off_screen(
+        cx: &uqm_engine::battle::Cx<'_>,
+        element: uqm_engine::battle::ElementId,
+        zoom: i16,
+    ) -> bool {
+        let position = display(cx, cx.ip_group(element).loc, zoom);
+        let (width, height) = cx.screen_dimensions();
+        position.x < 0
+            || position.x as i32 >= width - 64 - 14
+            || position.y < 0
+            || position.y as i32 >= height - 13
+    }
+
+    /// Moves the group between a planet and the outer system. Returns the new
+    /// location, or `None` when it leaves the system.
+    fn change_location(
+        cx: &mut uqm_engine::battle::Cx<'_>,
+        element: uqm_engine::battle::ElementId,
+        location: u8,
+        target: u8,
+        angle: u16,
+    ) -> Option<u8> {
+        if location != 0 {
+            cx.ip_group_mut(element).loc = cx.planet_outer_location(location as u16 - 1);
+            cx.ip_group_mut(element).sys_loc = 0;
+            return Some(0);
+        }
+        if target == 0 {
+            cx.element_mut(element).life = 0;
+            cx.element_mut(element).flags |= DISAPPEARING | NONSOLID;
+            cx.ip_group_mut(element).in_system = 0;
+            return None;
+        }
+        if target == cx.ip_group_mut(element).dest_loc {
+            cx.ip_group_mut(element).orbit_pos = (((angle + HALF_CIRCLE + 2) >> 2) & 15) as u8;
+            cx.ip_group_mut(element).group_counter =
+                (cx.random() as u16 % MAX_REVOLUTIONS as u16) << FACING_SHIFT;
+        }
+        let width = cx.screen_dimensions().0 - 64 - 14;
+        let height = cx.screen_dimensions().1 - 13;
+        let entry = Point {
+            x: ((width >> 1) - cosine(i32::from(angle), width * 9 / 16) as i32) as i16,
+            y: ((height >> 1) - sine(i32::from(angle), height * 9 / 16) as i32) as i16,
+        };
+        cx.ip_group_mut(element).loc =
+            SolarCoordinates::new(cx.screen_dimensions()).to_location(entry, MAX_ZOOM);
+        cx.ip_group_mut(element).sys_loc = target;
+        Some(target)
+    }
+
+    /// Applies the velocity and shows the group where the flagship can see it.
+    fn place_group(
+        cx: &mut uqm_engine::battle::Cx<'_>,
+        element: uqm_engine::battle::ElementId,
+        task: u8,
+        location: u8,
+        flagship: u8,
+        (mut vx, mut vy): (i16, i16),
+    ) {
         let zoom = radius(cx, location);
         adjust_zoom(zoom, &mut vx, &mut vy);
         cx.ip_group_mut(element).loc.x = cx.ip_group_mut(element).loc.x.wrapping_add(vx);

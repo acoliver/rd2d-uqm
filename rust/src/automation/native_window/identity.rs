@@ -8,10 +8,10 @@
 //! `sdl_window_id` only exists in sealed SDL-era bundles and is read, never
 //! written.
 
+use super::files::is_lower_hex;
 use super::{
-    is_lower_hex, NativeWindowChildState, ObservedNativeWindow,
-    COMMITTED_NATIVE_WINDOW_STATE_SCHEMA, COMMITTED_WINDOW_STATE_SCHEMA,
-    NATIVE_WINDOW_STATE_SCHEMA,
+    NativeWindowChildState, ObservedNativeWindow, COMMITTED_NATIVE_WINDOW_STATE_SCHEMA,
+    COMMITTED_WINDOW_STATE_SCHEMA, NATIVE_WINDOW_STATE_SCHEMA,
 };
 use serde::{Deserialize, Serialize};
 

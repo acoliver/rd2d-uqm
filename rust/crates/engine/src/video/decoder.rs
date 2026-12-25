@@ -466,118 +466,38 @@ impl DukVideoDecoder {
         payload_start: usize,
         payload_end: usize,
     ) -> Result<(), VideoError> {
-        if payload_start >= payload_end {
-            return Err(VideoError::BadFile("Empty frame data".into()));
-        }
-
+        let mut vectors =
+            VectorReader::new(&self.duk_data[payload_start..payload_end], &self.deltas)?;
         let wb = self.header.block_dimensions.0 as usize;
         let hb = self.header.block_dimensions.1 as usize;
         let w = wb * 4;
 
-        let mut src_idx = payload_start;
-        let mut ivec = self.duk_data[src_idx] as usize;
-        src_idx += 1;
-        let mut iseq = 0;
-
         for y in 0..hb {
-            let d_p0_base = y * w * 2;
-            let d_p1_base = d_p0_base + w;
-
-            let mut accum0: i32 = 0;
-            let mut accum1: i32 = 0;
-            let mut corr0: i32 = 0;
-            let mut corr1: i32 = 0;
+            let mut lines = [V2Line::default(); 2];
 
             for x in 0..wb {
+                let block = y * w * 2 + x * 4;
                 // Get previous row pixels or zero
-                let mut pix: [i32; 4] = if y == 0 {
-                    [0, 0, 0, 0]
-                } else {
-                    let prev_base = (y - 1) * w * 2 + x * 4;
-                    [
-                        self.decode_buffer[prev_base] as i32,
-                        self.decode_buffer[prev_base + 1] as i32,
-                        self.decode_buffer[prev_base + 2] as i32,
-                        self.decode_buffer[prev_base + 3] as i32,
-                    ]
-                };
+                let mut pix = [0i32; 4];
+                if y > 0 {
+                    let above = &self.decode_buffer[block - w * 2..][..4];
+                    for (pixel, &value) in pix.iter_mut().zip(above) {
+                        *pixel = value as i32;
+                    }
+                }
 
                 // A vector that never marks its end would walk past the 16-item
                 // table; the table comes from the content package, so refuse it.
-                if iseq + 1 >= NUM_VEC_ITEMS {
+                if vectors.is_exhausted() {
                     return Err(VideoError::BadFile(
                         "Vector sequence has no end marker".into(),
                     ));
                 }
+                lines[0].accum = lines[0].accum.wrapping_add(vectors.next_chroma());
 
-                // Start with chroma delta (matches C: iSeq++ then iSeq++)
-                let delta = self.deltas.chromas[ivec][iseq];
-                iseq += 1;
-                // skip corrector (matches C: iSeq++;)
-                iseq += 1;
-
-                accum0 = accum0.wrapping_add(delta >> 1);
-
-                if (delta & DUCK_END_OF_SEQUENCE) != 0 {
-                    if src_idx < payload_end {
-                        ivec = self.duk_data[src_idx] as usize;
-                        src_idx += 1;
-                    }
-                    iseq = 0;
-                }
-
-                // Line 0 (4 pixels)
-                for (i, pixel) in pix.iter_mut().enumerate() {
-                    // Bounds check for iseq
-                    if iseq + 1 >= NUM_VEC_ITEMS {
-                        break;
-                    }
-                    let delta = self.deltas.lumas[ivec][iseq];
-                    iseq += 1;
-                    let corr = self.deltas.lumas[ivec][iseq];
-                    iseq += 1;
-
-                    accum0 = accum0.wrapping_add(delta >> 1);
-                    corr0 ^= corr;
-                    *pixel = pixel.wrapping_add(accum0);
-                    *pixel ^= corr0;
-
-                    if (delta & DUCK_END_OF_SEQUENCE) != 0 {
-                        if src_idx < payload_end {
-                            ivec = self.duk_data[src_idx] as usize;
-                            src_idx += 1;
-                        }
-                        iseq = 0;
-                    }
-
-                    self.decode_buffer[d_p0_base + x * 4 + i] = *pixel as u32;
-                }
-
-                // Line 1 (4 pixels)
-                for (i, pixel) in pix.iter_mut().enumerate() {
-                    // Bounds check for iseq
-                    if iseq + 1 >= NUM_VEC_ITEMS {
-                        break;
-                    }
-                    let delta = self.deltas.lumas[ivec][iseq];
-                    iseq += 1;
-                    let corr = self.deltas.lumas[ivec][iseq];
-                    iseq += 1;
-
-                    accum1 = accum1.wrapping_add(delta >> 1);
-                    corr1 ^= corr;
-                    *pixel = pixel.wrapping_add(accum1);
-                    *pixel ^= corr1;
-
-                    if (delta & DUCK_END_OF_SEQUENCE) != 0 {
-                        if src_idx < payload_end {
-                            ivec = self.duk_data[src_idx] as usize;
-                            src_idx += 1;
-                        }
-                        iseq = 0;
-                    }
-
-                    self.decode_buffer[d_p1_base + x * 4 + i] = *pixel as u32;
+                for (row, line) in lines.iter_mut().enumerate() {
+                    let output = &mut self.decode_buffer[block + row * w..][..4];
+                    line.decode(&mut vectors, &mut pix, output);
                 }
             }
         }
@@ -593,78 +513,126 @@ impl DukVideoDecoder {
         payload_start: usize,
         payload_end: usize,
     ) -> Result<(), VideoError> {
-        if payload_start >= payload_end {
-            return Err(VideoError::BadFile("Empty frame data".into()));
-        }
-
+        let mut vectors =
+            VectorReader::new(&self.duk_data[payload_start..payload_end], &self.deltas)?;
         let wb = self.header.block_dimensions.0 as usize;
         let hb = self.header.block_dimensions.1 as usize * 2; // V3 doubles hb
         let w = wb * 4;
 
-        let mut src_idx = payload_start;
-        let mut ivec = self.duk_data[src_idx] as usize;
-        src_idx += 1;
-        let mut iseq = 0;
-
         for y in 0..hb {
-            let d_p_base = y * w;
             let mut accum: i32 = 0;
 
             for x in 0..wb {
-                // Bounds check for iseq (chroma)
-                if iseq + 1 >= NUM_VEC_ITEMS {
-                    // Reset when running out of delta items
-                    iseq = 0;
+                if vectors.is_exhausted() {
+                    vectors.restart();
                 }
+                accum = accum.wrapping_add(vectors.next_chroma());
 
-                // Start with chroma delta (C: iseq += 2 total)
-                let delta = self.deltas.chromas[ivec][iseq];
-                iseq += 2; // Skip corrector
-
-                accum = accum.wrapping_add(delta >> 1);
-
-                if (delta & DUCK_END_OF_SEQUENCE) != 0 {
-                    if src_idx < payload_end {
-                        ivec = self.duk_data[src_idx] as usize;
-                        src_idx += 1;
-                    }
-                    iseq = 0;
-                }
-
-                // 4 pixels per block
-                for i in 0..4 {
-                    let pix = if y == 0 {
-                        0i32
-                    } else {
-                        self.decode_buffer[d_p_base - w + x * 4 + i] as i32
-                    };
-
-                    // Bounds check for iseq
-                    if iseq + 1 >= NUM_VEC_ITEMS {
+                let block = y * w + x * 4;
+                for i in block..block + 4 {
+                    let Some((delta, _)) = vectors.next_luma() else {
                         break;
-                    }
-
-                    // Get next luma delta
-                    let delta = self.deltas.lumas[ivec][iseq];
-                    iseq += 2; // Skip corrector
-
-                    accum = accum.wrapping_add(delta >> 1);
-                    let result = pix.wrapping_add(accum);
-
-                    if (delta & DUCK_END_OF_SEQUENCE) != 0 {
-                        if src_idx < payload_end {
-                            ivec = self.duk_data[src_idx] as usize;
-                            src_idx += 1;
-                        }
-                        iseq = 0;
-                    }
-
-                    self.decode_buffer[d_p_base + x * 4 + i] = result as u32;
+                    };
+                    let above = if y == 0 {
+                        0
+                    } else {
+                        self.decode_buffer[i - w] as i32
+                    };
+                    accum = accum.wrapping_add(delta);
+                    self.decode_buffer[i] = above.wrapping_add(accum) as u32;
                 }
             }
         }
 
         Ok(())
+    }
+}
+
+/// Walks the delta vectors that a frame's payload selects.
+struct VectorReader<'a> {
+    payload: std::slice::Iter<'a, u8>,
+    deltas: &'a DukVideoDeltas,
+    vector: usize,
+    item: usize,
+}
+
+impl<'a> VectorReader<'a> {
+    fn new(payload: &'a [u8], deltas: &'a DukVideoDeltas) -> Result<Self, VideoError> {
+        let mut payload = payload.iter();
+        let Some(&first) = payload.next() else {
+            return Err(VideoError::BadFile("Empty frame data".into()));
+        };
+        Ok(Self {
+            payload,
+            deltas,
+            vector: usize::from(first),
+            item: 0,
+        })
+    }
+
+    /// Whether the current vector has no delta and corrector pair left.
+    fn is_exhausted(&self) -> bool {
+        self.item + 1 >= NUM_VEC_ITEMS
+    }
+
+    fn restart(&mut self) {
+        self.item = 0;
+    }
+
+    /// The next chroma delta. Its corrector is unused.
+    fn next_chroma(&mut self) -> i32 {
+        let delta = self.deltas.chromas[self.vector][self.item];
+        self.advance(delta);
+        delta >> 1
+    }
+
+    /// The next luma delta and corrector, or `None` when the vector has run out.
+    fn next_luma(&mut self) -> Option<(i32, i32)> {
+        if self.is_exhausted() {
+            return None;
+        }
+        let lumas = &self.deltas.lumas[self.vector];
+        let (delta, corr) = (lumas[self.item], lumas[self.item + 1]);
+        self.advance(delta);
+        Some((delta >> 1, corr))
+    }
+
+    /// Steps past a pair. An end marker selects the next vector, or repeats the
+    /// current one when the payload has run out.
+    fn advance(&mut self, delta: i32) {
+        self.item += 2;
+        if (delta & DUCK_END_OF_SEQUENCE) != 0 {
+            if let Some(&next) = self.payload.next() {
+                self.vector = usize::from(next);
+            }
+            self.item = 0;
+        }
+    }
+}
+
+/// Running state of one of the two lines in a row of V2 blocks.
+#[derive(Clone, Copy, Default)]
+struct V2Line {
+    accum: i32,
+    corr: i32,
+}
+
+impl V2Line {
+    fn decode(
+        &mut self,
+        vectors: &mut VectorReader<'_>,
+        pixels: &mut [i32; 4],
+        output: &mut [u32],
+    ) {
+        for (pixel, out) in pixels.iter_mut().zip(output) {
+            let Some((delta, corr)) = vectors.next_luma() else {
+                break;
+            };
+            self.accum = self.accum.wrapping_add(delta);
+            self.corr ^= corr;
+            *pixel = pixel.wrapping_add(self.accum) ^ self.corr;
+            *out = *pixel as u32;
+        }
     }
 }
 

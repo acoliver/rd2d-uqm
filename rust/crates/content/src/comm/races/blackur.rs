@@ -40,7 +40,7 @@ impl<A: BlackurApi> Dialogue<'_, A> {
     pub(crate) fn combat(&mut self, r: i32) {
         self.api.segue(1);
         match r {
-            x if x == BYE => {
+            BYE => {
                 self.api.npc(if self.api.get(StoryKey::KOHR_AH_BYES) == 0 {
                     GOODBYE_AND_DIE
                 } else {
@@ -48,20 +48,20 @@ impl<A: BlackurApi> Dialogue<'_, A> {
                 });
                 self.api.set(StoryKey::KOHR_AH_BYES, 1);
             }
-            x if x == GUESS_THATS_ALL => self.api.npc(THEN_DIE),
-            x if x == WHAT_ARE_YOU_HOVERING_OVER => {
+            GUESS_THATS_ALL => self.api.npc(THEN_DIE),
+            WHAT_ARE_YOU_HOVERING_OVER => {
                 self.api.npc(BONE_PILE);
                 self.api.set(StoryKey::KOHR_AH_INFO, 1);
             }
-            x if x == YOU_SURE_ARE_CREEPY => {
+            YOU_SURE_ARE_CREEPY => {
                 self.api.npc(YES_CREEPY);
                 self.api.set(StoryKey::KOHR_AH_INFO, 2);
             }
-            x if x == STOP_THAT_GROSS_BLINKING => {
+            STOP_THAT_GROSS_BLINKING => {
                 self.api.npc(DIE_HUMAN);
                 self.api.set(StoryKey::KOHR_AH_INFO, 3);
             }
-            x if [THREAT_1, THREAT_2, THREAT_3, THREAT_4].contains(&x) => self.advance_sequence(
+            THREAT_1 | THREAT_2 | THREAT_3 | THREAT_4 => self.advance_sequence(
                 StoryKey::KOHR_AH_REASONS,
                 &[
                     RESISTANCE_IS_USELESS_1,
@@ -70,32 +70,27 @@ impl<A: BlackurApi> Dialogue<'_, A> {
                     RESISTANCE_IS_USELESS_4,
                 ],
             ),
-            x if [PLEAD_1, PLEAD_2, PLEAD_3, PLEAD_4].contains(&x) => {
-                let n = self.api.get(StoryKey::KOHR_AH_PLEAD);
-                match n {
-                    0 => self.api.npc(PLEADING_IS_USELESS_1),
-                    1 => self.api.npc(PLEADING_IS_USELESS_2),
-                    2 | 3 => self.api.npc(PLEADING_IS_USELESS_4),
-                    _ => {}
-                }
-                self.api.set(
-                    StoryKey::KOHR_AH_PLEAD,
-                    if matches!(n, 2 | 3) {
-                        n
-                    } else {
-                        n.wrapping_add(1)
-                    },
-                );
-            }
-            x if [
-                WHY_KILL_ALL_1,
-                WHY_KILL_ALL_2,
-                WHY_KILL_ALL_3,
-                WHY_KILL_ALL_4,
-            ]
-            .contains(&x) =>
-            {
-                self.advance_sequence(
+            PLEAD_1 | PLEAD_2 | PLEAD_3 | PLEAD_4 => self.answer_plea(),
+            _ => self.answer_during_frenzy(r),
+        }
+    }
+    fn answer_plea(&mut self) {
+        let pleas = self.api.get(StoryKey::KOHR_AH_PLEAD);
+        let (answer, next) = match pleas {
+            0 => (Some(PLEADING_IS_USELESS_1), 1),
+            1 => (Some(PLEADING_IS_USELESS_2), 2),
+            2 | 3 => (Some(PLEADING_IS_USELESS_4), pleas),
+            _ => (None, pleas.wrapping_add(1)),
+        };
+        if let Some(answer) = answer {
+            self.api.npc(answer);
+        }
+        self.api.set(StoryKey::KOHR_AH_PLEAD, next);
+    }
+    fn answer_during_frenzy(&mut self, r: i32) {
+        match r {
+            WHY_KILL_ALL_1 | WHY_KILL_ALL_2 | WHY_KILL_ALL_3 | WHY_KILL_ALL_4 => self
+                .advance_sequence(
                     StoryKey::KOHR_AH_REASONS,
                     &[
                         KILL_BECAUSE_1,
@@ -103,31 +98,22 @@ impl<A: BlackurApi> Dialogue<'_, A> {
                         KILL_BECAUSE_3,
                         KILL_BECAUSE_4,
                     ],
-                )
-            }
-            x if [
-                PLEASE_DONT_KILL_1,
-                PLEASE_DONT_KILL_2,
-                PLEASE_DONT_KILL_3,
-                PLEASE_DONT_KILL_4,
-            ]
-            .contains(&x) =>
-            {
+                ),
+            PLEASE_DONT_KILL_1 | PLEASE_DONT_KILL_2 | PLEASE_DONT_KILL_3 | PLEASE_DONT_KILL_4 => {
                 self.advance_sequence(
                     StoryKey::KOHR_AH_PLEAD,
                     &[WILL_KILL_1, WILL_KILL_2, WILL_KILL_3, WILL_KILL_4],
-                )
+                );
             }
-            x if [BYE_FRENZY_1, BYE_FRENZY_2, BYE_FRENZY_3, BYE_FRENZY_4].contains(&x) => self
-                .advance_sequence(
-                    StoryKey::KOHR_AH_INFO,
-                    &[
-                        GOODBYE_AND_DIE_FRENZY_1,
-                        GOODBYE_AND_DIE_FRENZY_2,
-                        GOODBYE_AND_DIE_FRENZY_3,
-                        GOODBYE_AND_DIE_FRENZY_4,
-                    ],
-                ),
+            BYE_FRENZY_1 | BYE_FRENZY_2 | BYE_FRENZY_3 | BYE_FRENZY_4 => self.advance_sequence(
+                StoryKey::KOHR_AH_INFO,
+                &[
+                    GOODBYE_AND_DIE_FRENZY_1,
+                    GOODBYE_AND_DIE_FRENZY_2,
+                    GOODBYE_AND_DIE_FRENZY_3,
+                    GOODBYE_AND_DIE_FRENZY_4,
+                ],
+            ),
             _ => {}
         }
     }

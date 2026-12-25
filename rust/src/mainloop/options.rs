@@ -269,6 +269,11 @@ fn apply_config_value(opts: &mut ParsedOptions, key: &str, raw_val: &str) {
 
 fn apply_boolean_config(opts: &mut ParsedOptions, key: &str, vstr: &str) {
     let enabled = vstr == "true";
+    let (pc_when_on, three_do_when_on) = if enabled {
+        (OPT_PC, OPT_3DO)
+    } else {
+        (OPT_3DO, OPT_PC)
+    };
     match key {
         // alwaysgl only applies when true
         "alwaysgl" if enabled => opts.opengl = true,
@@ -278,12 +283,12 @@ fn apply_boolean_config(opts: &mut ParsedOptions, key: &str, vstr: &str) {
         "showfps" => opts.show_fps = enabled,
         "keepaspectratio" => opts.keep_aspect_ratio = enabled,
         "subtitles" => opts.subtitles = enabled,
-        "textmenu" => opts.which_menu = if enabled { OPT_PC } else { OPT_3DO },
-        "textgradients" => opts.which_fonts = if enabled { OPT_PC } else { OPT_3DO },
-        "iconicscan" => opts.which_coarse_scan = if enabled { OPT_3DO } else { OPT_PC },
-        "smoothscroll" => opts.smooth_scroll = if enabled { OPT_3DO } else { OPT_PC },
-        "pulseshield" => opts.which_shield = if enabled { OPT_3DO } else { OPT_PC },
-        "3domovies" => opts.which_intro = if enabled { OPT_3DO } else { OPT_PC },
+        "textmenu" => opts.which_menu = pc_when_on,
+        "textgradients" => opts.which_fonts = pc_when_on,
+        "iconicscan" => opts.which_coarse_scan = three_do_when_on,
+        "smoothscroll" => opts.smooth_scroll = three_do_when_on,
+        "pulseshield" => opts.which_shield = three_do_when_on,
+        "3domovies" => opts.which_intro = three_do_when_on,
         "3domusic" => opts.use_3do_music = enabled,
         "remixmusic" => opts.use_remix_music = enabled,
         "speech" => opts.use_speech = enabled,

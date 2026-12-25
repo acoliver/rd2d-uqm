@@ -19,6 +19,25 @@ pub use uqm_engine::math::{cosine, sine};
 
 pub use uqm_engine::math::wrap_delta;
 
+/// Whether the nearest enemy shot arrives within two turns. `certain` skips the
+/// collision test for a shot already known to be on course.
+pub fn shot_will_land(
+    cx: &mut uqm_engine::battle::Cx<'_>,
+    concerns: &uqm_engine::battle::Concerns,
+    certain: bool,
+) -> bool {
+    use uqm_engine::battle::{ai_constants::ENEMY_WEAPON_INDEX, flags::PLAYER_SHIP};
+    let weapon = &concerns.objects[ENEMY_WEAPON_INDEX as usize];
+    if weapon.which_turn > 2 {
+        return false;
+    }
+    certain
+        || weapon.object.is_some_and(|object| {
+            cx.element(object).flags & PLAYER_SHIP as u16 != 0
+                || cx.plot_intercept(&cx.weapon_origin(object), &concerns.subject, 2, 0) != 0
+        })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

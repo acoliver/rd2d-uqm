@@ -222,16 +222,8 @@ mod tests {
     use uqm_engine::graphics::geometry::Color;
 
     #[test]
-    fn offscreen_metal_sprite_batch_matches_literal_canvas_bytes() {
-        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
-            backends: wgpu::Backends::METAL,
-            ..wgpu::InstanceDescriptor::new_without_display_handle()
-        });
-        let adapter = pollster::block_on(instance.request_adapter(&Default::default()))
-            .expect("offscreen Metal adapter");
-        assert_eq!(adapter.get_info().backend, wgpu::Backend::Metal);
-        let (device, queue) = pollster::block_on(adapter.request_device(&Default::default()))
-            .expect("offscreen Metal device");
+    fn offscreen_sprite_batch_matches_literal_canvas_bytes() {
+        let (device, queue) = super::super::test_gpu::offscreen_device();
 
         let mut target = Canvas::new(CanvasFormat::Rgbx, 4, 3);
         target.words_mut().copy_from_slice(&[

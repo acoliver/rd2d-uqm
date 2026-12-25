@@ -210,99 +210,117 @@ pub mod engine {
     }
 
     pub fn umgah_intelligence(cx: &mut Cx<'_>, ss: ShipId, concerns: &mut Concerns) {
-        let weapon = ENEMY_WEAPON_INDEX as usize;
-        if concerns.objects[weapon].object.is_some()
-            && concerns.objects[weapon].movement == MOVEMENT_STATE_ENTICE
-        {
-            let object = concerns.objects[weapon]
-                .object
-                .unwrap_or_else(|| panic!("weapon concern"));
-            if concerns.objects[weapon].which_turn > 3
-                || cx.ship_state(ss).old_status & SPECIAL as u16 != 0
+        judge_shot(cx, ss, concerns);
+        match concerns.objects[ENEMY_SHIP_INDEX as usize].object {
+            Some(target)
+                if cx.ship_state(ss).special_counter == 0
+                    && concerns.objects[GRAVITY_MASS_INDEX as usize]
+                        .object
+                        .is_none() =>
             {
-                concerns.objects[weapon].object = None;
-            } else if cx.element(object).flags & FINITE_LIFE as u16 != 0
-                && cx.element(object).flags & CREW_OBJECT as u16 == 0
-            {
-                concerns.objects[weapon].movement = MOVEMENT_STATE_AVOID;
-            } else {
-                concerns.objects[weapon].movement = MOVEMENT_STATE_PURSUE;
+                stalk(cx, ss, concerns, target);
             }
-        }
-        let enemy = ENEMY_SHIP_INDEX as usize;
-        let gravity = GRAVITY_MASS_INDEX as usize;
-        if cx.ship_state(ss).special_counter != 0
-            || concerns.objects[gravity].object.is_some()
-            || concerns.objects[enemy].object.is_none()
-        {
-            cx.race_stats_mut(ss).intelligence.weapon_range = CLOSE_RANGE_WEAPON;
-            cx.ship_intelligence(ss, concerns);
-            if concerns.objects[enemy].which_turn < 16 {
-                cx.ship_state_mut(ss).input |= WEAPON as u8;
-            }
-            cx.ship_state_mut(ss).input &= !(SPECIAL as u8);
-        } else {
-            let turn = concerns.objects[enemy].which_turn.min(255) as u8;
-            let enough = ((JUMP_DIST * i32::from(cx.race_stats(ss).ship_info.energy_level)) >> 6)
-                > i32::from(turn);
-            let enemy_id = concerns.objects[enemy]
-                .object
-                .unwrap_or_else(|| panic!("enemy ship"));
-            let location = cx.element(enemy_id).next.location;
-            let dx = location.x.wrapping_sub(concerns.subject.next.location.x);
-            let dy = location.y.wrapping_sub(concerns.subject.next.location.y);
-            let behind = normalize_angle(
-                uqm_engine::math::arctan(dx, dy) as i32
-                    - (facing_to_angle(i32::from(cx.ship_state(ss).facing)) + HALF_CIRCLE as i32)
-                    + OCTANT as i32
-                    + (OCTANT >> 2) as i32,
-            ) <= ((OCTANT as i32 + (OCTANT >> 2) as i32) << 1);
-            let enemy_ss = cx.owner(enemy_id);
-            cx.race_stats_mut(ss).intelligence.weapon_range = if enough
-                && (cx.ship_state(ss).old_status & SPECIAL as u16 != 0
-                    || behind
-                    || (turn > 6
-                        && cx.race_stats(enemy_ss).intelligence.maneuverability
-                            <= SLOW_SHIP as u16)
-                    || (16..=24).contains(&turn))
-            {
-                (LONG_RANGE_WEAPON << 3) as u16
-            } else {
-                CLOSE_RANGE_WEAPON
-            };
-            cx.ship_intelligence(ss, concerns);
-            if cx.race_stats(ss).intelligence.weapon_range == CLOSE_RANGE_WEAPON {
-                cx.ship_state_mut(ss).input &= !(SPECIAL as u8);
-            } else {
-                cx.ship_state_mut(ss).input &= !(THRUST as u8);
-                let lined = concerns.subject.turn == 0
-                    && cx.ship_state(ss).old_status & (LEFT | RIGHT) as u16 == 0;
-                if (cx.ship_state(ss).old_status & SPECIAL as u16 != 0
-                    && turn <= cx.race_stats(ss).characteristics.special_wait)
-                    || (cx.ship_state(ss).old_status & SPECIAL as u16 == 0
-                        && behind
-                        && (lined || turn < 16))
-                {
-                    cx.ship_state_mut(ss).input |= SPECIAL as u8;
-                    cx.race_stats_mut(ss).characteristics.special_wait = turn;
-                    if turn <= 8 && lined {
-                        if cx.random() & 1 != 0 {
-                            cx.ship_state_mut(ss).input |= LEFT as u8;
-                        } else {
-                            cx.ship_state_mut(ss).input |= RIGHT as u8;
-                        }
-                    }
-                } else if cx.ship_state(ss).old_status & SPECIAL as u16 != 0 {
-                    cx.ship_state_mut(ss).input &= !((SPECIAL | LEFT | RIGHT) as u8);
-                    cx.ship_state_mut(ss).input |= THRUST as u8;
-                }
-            }
-            if turn < 16 && !behind {
-                cx.ship_state_mut(ss).input |= WEAPON as u8;
-            }
+            _ => fight_close(cx, ss, concerns),
         }
         if cx.ship_state(ss).input & SPECIAL as u8 == 0 {
             cx.race_stats_mut(ss).characteristics.special_wait = 255;
+        }
+    }
+
+    /// Decides whether to ignore, dodge or chase the nearest enemy shot.
+    fn judge_shot(cx: &Cx<'_>, ss: ShipId, concerns: &mut Concerns) {
+        let weapon = &mut concerns.objects[ENEMY_WEAPON_INDEX as usize];
+        let Some(object) = weapon
+            .object
+            .filter(|_| weapon.movement == MOVEMENT_STATE_ENTICE)
+        else {
+            return;
+        };
+        if weapon.which_turn > 3 || cx.ship_state(ss).old_status & SPECIAL as u16 != 0 {
+            weapon.object = None;
+        } else if cx.element(object).flags & FINITE_LIFE as u16 != 0
+            && cx.element(object).flags & CREW_OBJECT as u16 == 0
+        {
+            weapon.movement = MOVEMENT_STATE_AVOID;
+        } else {
+            weapon.movement = MOVEMENT_STATE_PURSUE;
+        }
+    }
+
+    /// Fights with the cone alone.
+    fn fight_close(cx: &mut Cx<'_>, ss: ShipId, concerns: &mut Concerns) {
+        cx.race_stats_mut(ss).intelligence.weapon_range = CLOSE_RANGE_WEAPON;
+        cx.ship_intelligence(ss, concerns);
+        if concerns.objects[ENEMY_SHIP_INDEX as usize].which_turn < 16 {
+            cx.ship_state_mut(ss).input |= WEAPON as u8;
+        }
+        cx.ship_state_mut(ss).input &= !(SPECIAL as u8);
+    }
+
+    /// Lines up a backward jump onto the target when there is energy to reach it.
+    fn stalk(cx: &mut Cx<'_>, ss: ShipId, concerns: &mut Concerns, target: ElementId) {
+        let turn = concerns.objects[ENEMY_SHIP_INDEX as usize]
+            .which_turn
+            .min(255) as u8;
+        let enough = ((JUMP_DIST * i32::from(cx.race_stats(ss).ship_info.energy_level)) >> 6)
+            > i32::from(turn);
+        let behind = is_behind(cx, ss, concerns, target);
+        let enemy_ss = cx.owner(target);
+        cx.race_stats_mut(ss).intelligence.weapon_range = if enough
+            && (cx.ship_state(ss).old_status & SPECIAL as u16 != 0
+                || behind
+                || (turn > 6
+                    && cx.race_stats(enemy_ss).intelligence.maneuverability <= SLOW_SHIP as u16)
+                || (16..=24).contains(&turn))
+        {
+            (LONG_RANGE_WEAPON << 3) as u16
+        } else {
+            CLOSE_RANGE_WEAPON
+        };
+        cx.ship_intelligence(ss, concerns);
+        if cx.race_stats(ss).intelligence.weapon_range == CLOSE_RANGE_WEAPON {
+            cx.ship_state_mut(ss).input &= !(SPECIAL as u8);
+        } else {
+            steer_jump(cx, ss, concerns, turn, behind);
+        }
+        if turn < 16 && !behind {
+            cx.ship_state_mut(ss).input |= WEAPON as u8;
+        }
+    }
+
+    fn is_behind(cx: &Cx<'_>, ss: ShipId, concerns: &Concerns, target: ElementId) -> bool {
+        let location = cx.element(target).next.location;
+        let dx = location.x.wrapping_sub(concerns.subject.next.location.x);
+        let dy = location.y.wrapping_sub(concerns.subject.next.location.y);
+        normalize_angle(
+            uqm_engine::math::arctan(dx, dy) as i32
+                - (facing_to_angle(i32::from(cx.ship_state(ss).facing)) + HALF_CIRCLE as i32)
+                + OCTANT as i32
+                + (OCTANT >> 2) as i32,
+        ) <= ((OCTANT as i32 + (OCTANT >> 2) as i32) << 1)
+    }
+
+    /// Starts, holds or ends a backward jump.
+    fn steer_jump(cx: &mut Cx<'_>, ss: ShipId, concerns: &Concerns, turn: u8, behind: bool) {
+        cx.ship_state_mut(ss).input &= !(THRUST as u8);
+        let jumping = cx.ship_state(ss).old_status & SPECIAL as u16 != 0;
+        let lined =
+            concerns.subject.turn == 0 && cx.ship_state(ss).old_status & (LEFT | RIGHT) as u16 == 0;
+        if (jumping && turn <= cx.race_stats(ss).characteristics.special_wait)
+            || (!jumping && behind && (lined || turn < 16))
+        {
+            cx.ship_state_mut(ss).input |= SPECIAL as u8;
+            cx.race_stats_mut(ss).characteristics.special_wait = turn;
+            if turn <= 8 && lined {
+                if cx.random() & 1 != 0 {
+                    cx.ship_state_mut(ss).input |= LEFT as u8;
+                } else {
+                    cx.ship_state_mut(ss).input |= RIGHT as u8;
+                }
+            }
+        } else if jumping {
+            cx.ship_state_mut(ss).input &= !((SPECIAL | LEFT | RIGHT) as u8);
+            cx.ship_state_mut(ss).input |= THRUST as u8;
         }
     }
 }

@@ -150,51 +150,58 @@ impl<A: UrquanApi> Dialogue<'_, A> {
     }
 
     fn hypno(&mut self, response: i32) {
-        let subsequent = self.api.get(StoryKey::URQUAN_HYPNO_VISITS) != 0;
-        if !subsequent {
-            if response == 0 {
-                self.api.npc(INIT_URQUAN_WAKE_UP as i32);
-            } else if response == WHERE_AM_I as i32 {
-                self.api.npc(YOU_ARE_HERE as i32);
-                self.api.disable(WHERE_AM_I as u16);
-            } else if response == WHY_DOES_MY_HEAD_HURT as i32 {
-                self.api.npc(HURTS_BECAUSE as i32);
-                self.api.disable(WHY_DOES_MY_HEAD_HURT as u16);
-            } else if response == WHAT_ABOUT_2_WEEKS as i32 {
-                self.api.npc(ABOUT_2_WEEKS as i32);
-                self.api.disable(WHAT_ABOUT_2_WEEKS as u16);
+        if self.api.get(StoryKey::URQUAN_HYPNO_VISITS) == 0 {
+            self.first_awakening(response);
+        } else {
+            self.later_awakening(response);
+        }
+    }
+
+    fn first_awakening(&mut self, response: i32) {
+        if response == 0 {
+            self.api.npc(INIT_URQUAN_WAKE_UP as i32);
+        } else if response == WHERE_AM_I as i32 {
+            self.api.npc(YOU_ARE_HERE as i32);
+            self.api.disable(WHERE_AM_I as u16);
+        } else if response == WHY_DOES_MY_HEAD_HURT as i32 {
+            self.api.npc(HURTS_BECAUSE as i32);
+            self.api.disable(WHY_DOES_MY_HEAD_HURT as u16);
+        } else if response == WHAT_ABOUT_2_WEEKS as i32 {
+            self.api.npc(ABOUT_2_WEEKS as i32);
+            self.api.disable(WHAT_ABOUT_2_WEEKS as u16);
+        }
+        for phrase in [WHERE_AM_I, WHY_DOES_MY_HEAD_HURT, WHAT_ABOUT_2_WEEKS] {
+            if self.api.enabled(phrase as u16) {
+                self.api.response(phrase as u16, Handler::Hypno, &[]);
             }
-            for phrase in [WHERE_AM_I, WHY_DOES_MY_HEAD_HURT, WHAT_ABOUT_2_WEEKS] {
-                if self.api.enabled(phrase as u16) {
-                    self.api.response(phrase as u16, Handler::Hypno, &[]);
-                }
+        }
+        self.api
+            .response(COMPULSION as u16, Handler::MentionCompulsion, &[]);
+        self.api
+            .response(BYE_INIT_HYPNO as u16, Handler::Combat, &[]);
+    }
+
+    fn later_awakening(&mut self, response: i32) {
+        if response == 0 {
+            self.api.npc(SUBSEQUENT_URQUAN_WAKE_UP as i32);
+        } else if response == UH_OH as i32 {
+            self.api.npc(NO_UH_OH as i32);
+            self.api.disable(UH_OH as u16);
+        } else if response == STOP_MEETING as i32 {
+            self.api.npc(NO_STOP_MEETING as i32);
+            self.api.disable(STOP_MEETING as u16);
+        }
+        for phrase in [UH_OH, STOP_MEETING] {
+            if self.api.enabled(phrase as u16) {
+                self.api.response(phrase as u16, Handler::Hypno, &[]);
             }
+        }
+        if self.api.get(StoryKey::MENTIONED_PET_COMPULSION) == 0 {
             self.api
                 .response(COMPULSION as u16, Handler::MentionCompulsion, &[]);
-            self.api
-                .response(BYE_INIT_HYPNO as u16, Handler::Combat, &[]);
-        } else {
-            if response == 0 {
-                self.api.npc(SUBSEQUENT_URQUAN_WAKE_UP as i32);
-            } else if response == UH_OH as i32 {
-                self.api.npc(NO_UH_OH as i32);
-                self.api.disable(UH_OH as u16);
-            } else if response == STOP_MEETING as i32 {
-                self.api.npc(NO_STOP_MEETING as i32);
-                self.api.disable(STOP_MEETING as u16);
-            }
-            for phrase in [UH_OH, STOP_MEETING] {
-                if self.api.enabled(phrase as u16) {
-                    self.api.response(phrase as u16, Handler::Hypno, &[]);
-                }
-            }
-            if self.api.get(StoryKey::MENTIONED_PET_COMPULSION) == 0 {
-                self.api
-                    .response(COMPULSION as u16, Handler::MentionCompulsion, &[]);
-            }
-            self.api
-                .response(BYE_SUB_HYPNO as u16, Handler::Combat, &[]);
         }
+        self.api
+            .response(BYE_SUB_HYPNO as u16, Handler::Combat, &[]);
     }
 
     fn loser(&mut self, response: i32) {

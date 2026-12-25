@@ -278,7 +278,7 @@ pub fn splice_track(
     track_text: Option<&str>,
     timestamp: Option<&str>,
     mut callback: Option<std::sync::Arc<dyn Fn(i32) + Send + Sync>>,
-    mut decoders: Vec<Box<dyn Decoder>>,
+    decoders: Vec<Box<dyn Decoder>>,
 ) -> AudioResult<()> {
     let mut state = session().track.lock_arc();
 
@@ -287,34 +287,10 @@ pub fn splice_track(
         return Ok(());
     };
 
-    // Subtitle-only append (no track_name)
-    let Some(_) = track_name else {
-        if state.track_count == 0 {
-            return Ok(());
-        }
-        if let Some(last_sub) = state.last_sub {
-            let pages = split_sub_pages(text);
-            if let Some(first_page) = pages.first() {
-                append_text(&mut state.chunks[last_sub], &first_page.text);
-            }
-            for page in pages.iter().skip(1) {
-                let chunk = SoundChunk {
-                    decoder: None,
-                    length_ms: 0,
-                    start_time: state.dec_offset,
-                    run_time: ms_to_ticks(page.timestamp as u32) as i32,
-                    tag_me: true,
-                    track_num: state.track_count.saturating_sub(1),
-                    text: Some(page.text.clone()),
-                    text_cstr: None,
-                    callback: None,
-                };
-                state.chunks.push(chunk);
-                state.last_sub = Some(state.chunks.len() - 1);
-            }
-        }
+    if track_name.is_none() {
+        append_subtitle_pages(&mut state, text);
         return Ok(());
-    };
+    }
 
     // First track: create sound_sample (no decoder yet — chunks own decoders)
     if state.track_count == 0 {
@@ -336,6 +312,71 @@ pub fn splice_track(
         }
     }
 
+    let added_lengths = push_track_chunks(
+        &mut state,
+        &pages,
+        &timestamps,
+        decoders,
+        &mut callback,
+        appending_without_page_break,
+    );
+
+    state.no_page_break = false;
+
+    if !appending_without_page_break {
+        state.track_count += 1;
+    }
+    let sample_arc = state.sound_sample.clone();
+    drop(state);
+    if let Some(sample_arc) = sample_arc {
+        let mut sample = sample_arc.lock();
+        for length in added_lengths {
+            sample.length += length;
+        }
+    }
+    Ok(())
+}
+
+/// Append text with no track of its own to the last track's subtitles.
+fn append_subtitle_pages(state: &mut TrackPlayerState, text: &str) {
+    if state.track_count == 0 {
+        return;
+    }
+    let Some(last_sub) = state.last_sub else {
+        return;
+    };
+    let pages = split_sub_pages(text);
+    if let Some(first_page) = pages.first() {
+        append_text(&mut state.chunks[last_sub], &first_page.text);
+    }
+    for page in pages.iter().skip(1) {
+        let chunk = SoundChunk {
+            decoder: None,
+            length_ms: 0,
+            start_time: state.dec_offset,
+            run_time: ms_to_ticks(page.timestamp as u32) as i32,
+            tag_me: true,
+            track_num: state.track_count.saturating_sub(1),
+            text: Some(page.text.clone()),
+            text_cstr: None,
+            callback: None,
+        };
+        state.chunks.push(chunk);
+        state.last_sub = Some(state.chunks.len() - 1);
+    }
+}
+
+/// Add one chunk per page or decoder, whichever there are more of, and return
+/// the decoder lengths. The caller keeps an unused callback so that it is not
+/// dropped while the track is locked.
+fn push_track_chunks(
+    state: &mut TrackPlayerState,
+    pages: &[SubPage],
+    timestamps: &[f64],
+    mut decoders: Vec<Box<dyn Decoder>>,
+    callback: &mut Option<Arc<dyn Fn(i32) + Send + Sync>>,
+    appending_without_page_break: bool,
+) -> Vec<f32> {
     let decoder_count = decoders.len();
     let chunk_count = pages.len().max(decoder_count);
     let mut dec_iter = decoders.drain(..);
@@ -351,13 +392,7 @@ pub fn splice_track(
             continue;
         }
 
-        let run_time_ms = if i < timestamps.len() {
-            timestamps[i] as i32
-        } else if let Some(page) = page {
-            page.timestamp as i32
-        } else {
-            0
-        };
+        let run_time_ms = page_run_time_ms(timestamps.get(i), page);
 
         if let Some(ref dec) = page_decoder {
             added_lengths.push(dec.length());
@@ -401,20 +436,15 @@ pub fn splice_track(
         }
     }
 
-    state.no_page_break = false;
+    added_lengths
+}
 
-    if !appending_without_page_break {
-        state.track_count += 1;
-    }
-    let sample_arc = state.sound_sample.clone();
-    drop(state);
-    if let Some(sample_arc) = sample_arc {
-        let mut sample = sample_arc.lock();
-        for length in added_lengths {
-            sample.length += length;
-        }
-    }
-    Ok(())
+/// A given timestamp wins over the time estimated from the page's text.
+fn page_run_time_ms(timestamp: Option<&f64>, page: Option<&SubPage>) -> i32 {
+    timestamp
+        .copied()
+        .or(page.map(|page| page.timestamp))
+        .unwrap_or(0.0) as i32
 }
 
 /// Append decoded number clips to the preceding subtitle's audio.

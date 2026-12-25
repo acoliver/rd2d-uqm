@@ -4,6 +4,8 @@ use crate::comm::races::encounter::EncounterApi;
 use uqm_engine::world::activity::ActivityKind;
 use uqm_engine::StoryKey;
 
+mod menagerie;
+
 pub struct Dialogue<'a, A> {
     pub api: &'a mut A,
 }
@@ -99,142 +101,6 @@ impl<A: EncounterApi<Handler>> Dialogue<'_, A> {
                 self.api.set(StoryKey::VUX_STACK_1, visits.wrapping_add(1));
             }
         }
-    }
-
-    fn zex_greeting(&mut self) {
-        if self.api.get(StoryKey::ZEX_STACK_3) >= 2 {
-            self.counter(
-                StoryKey::ZEX_VISITS,
-                &[FIGHT_OR_TRADE_1, FIGHT_OR_TRADE_2],
-                1,
-            );
-        } else {
-            self.counter(
-                StoryKey::ZEX_VISITS,
-                &[ZEX_HELLO_1, ZEX_HELLO_2, ZEX_HELLO_3, ZEX_HELLO_4],
-                3,
-            );
-        }
-    }
-
-    pub(crate) fn menagerie(&mut self, response: i32) {
-        let response = response as u32;
-        if response == I_HAVE_BEAST || [WHY_TRUST_1, WHY_TRUST_2, WHY_TRUST_3].contains(&response) {
-            match response {
-                I_HAVE_BEAST => self.api.npc(GIVE_BEAST as i32),
-                WHY_TRUST_1 => {
-                    self.api.npc(TRUST_1 as i32);
-                    self.api.disable(WHY_TRUST_1 as u16);
-                }
-                WHY_TRUST_2 => {
-                    self.api.npc(TRUST_2 as i32);
-                    self.api.disable(WHY_TRUST_2 as u16);
-                }
-                WHY_TRUST_3 => {
-                    self.api.npc(TRUST_3 as i32);
-                    self.api.disable(WHY_TRUST_3 as u16);
-                }
-                _ => unreachable!(),
-            }
-            if self.api.enabled(WHY_TRUST_1 as u16) {
-                self.offer(WHY_TRUST_1, Handler::Menagerie);
-            } else if self.api.enabled(WHY_TRUST_2 as u16) {
-                self.offer(WHY_TRUST_2, Handler::Menagerie);
-            } else if self.api.enabled(WHY_TRUST_3 as u16) {
-                self.offer(WHY_TRUST_3, Handler::Menagerie);
-            }
-            self.offer(OK_TAKE_BEAST, Handler::Combat);
-            return;
-        }
-        if response == KILL_YOU {
-            self.api.npc(FIGHT_AGAIN as i32);
-            self.api.segue(1);
-            return;
-        }
-        if response == REGARDLESS {
-            self.api.npc(THEN_FIGHT as i32);
-            self.api.segue(1);
-            self.api.set(StoryKey::ZEX_STACK_3, 2);
-            self.api.set(StoryKey::ZEX_VISITS, 0);
-            return;
-        }
-
-        let mut stack = 0;
-        let mut phrases = [None; 3];
-        if response == NULL_PHRASE {
-            self.zex_greeting();
-        } else if response == WHAT_YOU_DO_HERE {
-            self.api.npc(MY_MENAGERIE as i32);
-            self.api.set(StoryKey::ZEX_STACK_1, 1);
-        } else if response == WHAT_ABOUT_MENAGERIE {
-            self.api.npc(NEED_NEW_CREATURE as i32);
-            self.api.set(StoryKey::ZEX_STACK_1, 2);
-        } else if response == WHAT_ABOUT_CREATURE {
-            self.api.npc(ABOUT_CREATURE as i32);
-            self.api.set(StoryKey::KNOW_ZEX_WANTS_MONSTER, 1);
-            self.api.set(StoryKey::ZEX_STACK_1, 3);
-            self.api.disable(WHAT_ABOUT_CREATURE as u16);
-        } else if response == ABOUT_CREATURE_AGAIN {
-            self.api.npc(CREATURE_AGAIN as i32);
-            self.api.disable(ABOUT_CREATURE_AGAIN as u16);
-        } else if response == WHY_DONT_YOU_ATTACK {
-            self.api.npc(LIKE_YOU as i32);
-            stack = 1;
-            self.api.set(StoryKey::ZEX_STACK_2, 1);
-        } else if response == WHY_LIKE_ME {
-            self.api.npc(LIKE_BECAUSE as i32);
-            stack = 1;
-            self.api.set(StoryKey::ZEX_STACK_2, 2);
-        } else if response == ARE_YOU_A_PERVERT {
-            self.api.npc(CALL_ME_WHAT_YOU_WISH as i32);
-            self.api.set(StoryKey::ZEX_STACK_2, 3);
-        } else if response == TAKE_BY_FORCE {
-            self.api.npc(PRECURSOR_DEVICE as i32);
-            stack = 2;
-            self.api.set(StoryKey::ZEX_STACK_3, 1);
-        } else if response == YOU_LIED {
-            self.api.npc(YUP_LIED as i32);
-            stack = 2;
-            self.api.set(StoryKey::ZEX_STACK_3, 3);
-        }
-
-        if self.api.get(StoryKey::KNOW_ZEX_WANTS_MONSTER) != 0
-            && self.api.get(StoryKey::VUX_BEAST_ON_SHIP) != 0
-        {
-            phrases[0] = Some(I_HAVE_BEAST);
-        } else {
-            phrases[0] = match self.api.get(StoryKey::ZEX_STACK_1) {
-                0 => Some(WHAT_YOU_DO_HERE),
-                1 => Some(WHAT_ABOUT_MENAGERIE),
-                2 => Some(WHAT_ABOUT_CREATURE),
-                3 if self.api.enabled(ABOUT_CREATURE_AGAIN as u16) => Some(ABOUT_CREATURE_AGAIN),
-                _ => None,
-            };
-        }
-        phrases[1] = match self.api.get(StoryKey::ZEX_STACK_2) {
-            0 => Some(WHY_DONT_YOU_ATTACK),
-            1 => Some(WHY_LIKE_ME),
-            2 => Some(ARE_YOU_A_PERVERT),
-            _ => None,
-        };
-        phrases[2] = match self.api.get(StoryKey::ZEX_STACK_3) {
-            0 => Some(TAKE_BY_FORCE),
-            1 => Some(REGARDLESS),
-            2 => Some(YOU_LIED),
-            3 => Some(KILL_YOU),
-            _ => None,
-        };
-        if let Some(phrase) = phrases[stack] {
-            self.offer(phrase, Handler::Menagerie);
-        }
-        for (index, phrase) in phrases.into_iter().enumerate() {
-            if index != stack {
-                if let Some(phrase) = phrase {
-                    self.offer(phrase, Handler::Menagerie);
-                }
-            }
-        }
-        self.offer(BYE_ZEX, Handler::Combat);
     }
 
     pub(crate) fn normal(&mut self, response: i32) {

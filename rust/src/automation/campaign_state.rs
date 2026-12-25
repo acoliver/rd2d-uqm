@@ -113,6 +113,24 @@ impl StateKey {
         }
     }
 
+    fn final_battle_key(text: &str) -> Option<Self> {
+        match text {
+            "ending:won" => Some(Self::Ending(0)),
+            "ending:presentation_started" => Some(Self::Ending(1)),
+            "ending:presentation_completed" => Some(Self::Ending(2)),
+            "ending:credits_started" => Some(Self::Ending(3)),
+            "ending:credits_completed" => Some(Self::Ending(4)),
+            "ending:credits_controls_ready" => Some(Self::Ending(5)),
+            "samatra:remaining" => Some(Self::BossRemaining),
+            "samatra:destroyed" => Some(Self::BossDestroyed),
+            "samatra:gate_open" => Some(Self::BossGateOpen),
+            "samatra:gate_entered" => Some(Self::BossGateEntered),
+            "samatra:bomb_carrier" => Some(Self::BossBombCarrier),
+            "samatra:selected_species" => Some(Self::BossSelectedSpecies),
+            _ => None,
+        }
+    }
+
     /// Parse a script key.
     ///
     /// # Errors
@@ -146,22 +164,13 @@ impl StateKey {
                 .map(Self::EscortSpecies)
                 .ok_or_else(|| format!("invalid escort race '{text}'"));
         }
-        if let Some(key) = Self::navigation_key(text).or_else(|| Self::comm_key(text)) {
+        if let Some(key) = Self::navigation_key(text)
+            .or_else(|| Self::comm_key(text))
+            .or_else(|| Self::final_battle_key(text))
+        {
             return Ok(key);
         }
         match text {
-            "ending:won" => Ok(Self::Ending(0)),
-            "ending:presentation_started" => Ok(Self::Ending(1)),
-            "ending:presentation_completed" => Ok(Self::Ending(2)),
-            "ending:credits_started" => Ok(Self::Ending(3)),
-            "ending:credits_completed" => Ok(Self::Ending(4)),
-            "ending:credits_controls_ready" => Ok(Self::Ending(5)),
-            "samatra:remaining" => Ok(Self::BossRemaining),
-            "samatra:destroyed" => Ok(Self::BossDestroyed),
-            "samatra:gate_open" => Ok(Self::BossGateOpen),
-            "samatra:gate_entered" => Ok(Self::BossGateEntered),
-            "samatra:bomb_carrier" => Ok(Self::BossBombCarrier),
-            "samatra:selected_species" => Ok(Self::BossSelectedSpecies),
             "activity" => Ok(Self::Activity),
             "escorts:count" => Ok(Self::EscortCount),
             "combat:cyborg" => Ok(Self::CyborgEnabled),
@@ -514,10 +523,36 @@ fn read_calendar_story(world: &CampaignView, key: StateKey) -> Option<u32> {
     }
 }
 
+fn read_boss((events, snapshot): BossObservation, key: StateKey) -> Option<u32> {
+    match key {
+        StateKey::BossDestroyed => Some(events.destroyed.count_ones()),
+        StateKey::BossGateEntered => Some(u32::from(events.gate_entered)),
+        StateKey::BossRemaining => snapshot.map(|s| u32::from(s.remaining)),
+        StateKey::BossGateOpen => snapshot.map(|s| u32::from(s.gate_open)),
+        StateKey::BossBombCarrier => snapshot.map(|s| u32::from(s.bomb_carrier)),
+        StateKey::BossSelectedSpecies => snapshot.and_then(|s| s.selected_species),
+        _ => unreachable!(),
+    }
+}
+
+fn read_flagship(world: &CampaignView, key: StateKey) -> Option<u32> {
+    use crate::automation::input_ffi;
+    match key {
+        StateKey::SisFuel => input_ffi::ship_resources(world).map(|(fuel, _)| fuel),
+        StateKey::SisRu => input_ffi::ship_resources(world).map(|(_, ru)| ru),
+        StateKey::SisCrew => {
+            input_ffi::sis_crew_and_landers(world).map(|(crew, _)| u32::from(crew))
+        }
+        StateKey::SisLanders => {
+            input_ffi::sis_crew_and_landers(world).map(|(_, landers)| u32::from(landers))
+        }
+        _ => unreachable!(),
+    }
+}
+
 impl StateSource for LiveCampaign<'_> {
     fn read(&self, key: StateKey) -> Option<u32> {
         use crate::automation::input_ffi;
-        let boss_observation = self.boss;
         let world = self.world;
         match key {
             StateKey::Ending(index) => {
@@ -533,18 +568,12 @@ impl StateSource for LiveCampaign<'_> {
                     ][usize::from(index)],
                 ))
             }
-            StateKey::BossDestroyed => Some(boss_observation().0.destroyed.count_ones()),
-            StateKey::BossGateEntered => Some(u32::from(boss_observation().0.gate_entered)),
-            StateKey::BossRemaining
+            StateKey::BossDestroyed
+            | StateKey::BossGateEntered
+            | StateKey::BossRemaining
             | StateKey::BossGateOpen
             | StateKey::BossBombCarrier
-            | StateKey::BossSelectedSpecies => boss_observation().1.and_then(|s| match key {
-                StateKey::BossRemaining => Some(u32::from(s.remaining)),
-                StateKey::BossGateOpen => Some(u32::from(s.gate_open)),
-                StateKey::BossBombCarrier => Some(u32::from(s.bomb_carrier)),
-                StateKey::BossSelectedSpecies => s.selected_species,
-                _ => unreachable!(),
-            }),
+            | StateKey::BossSelectedSpecies => read_boss((self.boss)(), key),
             StateKey::StarCurrent | StateKey::StarmapCursorX | StateKey::StarmapCursorY => {
                 read_star_state(world, self.ui, key)
             }
@@ -580,13 +609,8 @@ impl StateSource for LiveCampaign<'_> {
             StateKey::CombatSpeed => {
                 input_ffi::cyborg_settings(world).map(|(_, speed)| u32::from(speed))
             }
-            StateKey::SisFuel => input_ffi::ship_resources(world).map(|(fuel, _)| fuel),
-            StateKey::SisRu => input_ffi::ship_resources(world).map(|(_, ru)| ru),
-            StateKey::SisCrew => {
-                input_ffi::sis_crew_and_landers(world).map(|(crew, _)| u32::from(crew))
-            }
-            StateKey::SisLanders => {
-                input_ffi::sis_crew_and_landers(world).map(|(_, landers)| u32::from(landers))
+            StateKey::SisFuel | StateKey::SisRu | StateKey::SisCrew | StateKey::SisLanders => {
+                read_flagship(world, key)
             }
             StateKey::FlagshipDestroyed => Some(u32::from(self.flagship_destroyed)),
             StateKey::BattleShipsP1 => input_ffi::battle_fleets(world).map(|(p1, _)| u32::from(p1)),
