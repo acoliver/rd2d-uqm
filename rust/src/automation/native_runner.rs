@@ -44,7 +44,7 @@ use content::{
     MaterializedContent,
 };
 use crash_report::retain_crash_report;
-#[cfg(test)]
+#[cfg(all(test, target_os = "macos"))]
 use crash_report::{apple_timestamp_micros, crash_report_matches};
 use directories::{create_run_directories, RunDirectories};
 #[cfg(test)]
