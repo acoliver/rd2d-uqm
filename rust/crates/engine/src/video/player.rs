@@ -151,26 +151,9 @@ impl VideoPlayer {
             }
         }
 
-        // Compute which frame we should be based on wall time.
-        let elapsed = self.current_time_seconds();
-        let mut target_frame = (elapsed * DUCK_FPS) as u32;
-        let frame_count = self.decoder.frame_count();
-
-        if target_frame >= frame_count {
-            if self.loop_playback {
-                self.current_frame = 0;
-                self.last_rendered_frame = None;
-                self.pause_duration = 0.0;
-                self.start_time = Some(now());
-                target_frame = 0;
-            } else {
-                self.state = PlaybackState::Finished;
-                return false;
-            }
+        if !self.seek_to_wall_time() {
+            return false;
         }
-
-        self.current_frame = target_frame;
-        self.pos_ms = (elapsed * 1000.0) as u32;
 
         if self.last_rendered_frame == Some(self.current_frame) {
             // Even if called late/early, schedule the next expected frame time.
@@ -187,7 +170,38 @@ impl VideoPlayer {
         };
 
         blit(&frame, self.dst_x, self.dst_y);
+        self.log_blit(&frame);
 
+        self.last_rendered_frame = Some(self.current_frame);
+        self.schedule_next_frame(frame_time);
+        true
+    }
+
+    /// Selects the frame due by wall time, looping or finishing past the end.
+    /// Returns `false` when playback has finished.
+    fn seek_to_wall_time(&mut self) -> bool {
+        let elapsed = self.current_time_seconds();
+        let mut target_frame = (elapsed * DUCK_FPS) as u32;
+
+        if target_frame >= self.decoder.frame_count() {
+            if self.loop_playback {
+                self.current_frame = 0;
+                self.last_rendered_frame = None;
+                self.pause_duration = 0.0;
+                self.start_time = Some(now());
+                target_frame = 0;
+            } else {
+                self.state = PlaybackState::Finished;
+                return false;
+            }
+        }
+
+        self.current_frame = target_frame;
+        self.pos_ms = (elapsed * 1000.0) as u32;
+        true
+    }
+
+    fn log_blit(&self, frame: &VideoFrame) {
         let log_index = FRAME_LOG_COUNTER.fetch_add(1, Ordering::Relaxed);
         if log_index < 5 {
             let sample = frame.data.first().copied().unwrap_or(0);
@@ -195,19 +209,11 @@ impl VideoPlayer {
                 "RUST_VIDEO: frame {} size={}x{} dst=({}, {}) sample=0x{:08x}",
                 self.current_frame, frame.width, frame.height, self.dst_x, self.dst_y, sample
             ));
-        }
-
-        if log_index < 5 {
-            let post_sample = frame.data.first().copied().unwrap_or(0);
             diagnostic(&format!(
                 "RUST_VIDEO: blit done frame {} sample=0x{:08x}",
-                self.current_frame, post_sample
+                self.current_frame, sample
             ));
         }
-
-        self.last_rendered_frame = Some(self.current_frame);
-        self.schedule_next_frame(frame_time);
-        true
     }
 
     fn schedule_next_frame(&mut self, now: Moment) {

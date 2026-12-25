@@ -4,6 +4,7 @@ pub mod live {
     use crate::comm::locdata::{CPoint, CRect};
     use crate::planets::render::{
         c_api::render_native_topography, topo_gen, topo_scale::TopoScaler,
+        topography::TopographyPalette,
     };
     use crate::planets::sphere::live::init_sphere_rotation;
     use crate::planets::sphere::shield_level;
@@ -236,6 +237,47 @@ pub mod live {
         palette
     }
 
+    /// Renders the four times larger surface shown while landing.
+    fn render_zoomed_topography(
+        state: &SphereState,
+        animation: &uqm_engine::kernel::planet_animation::PlanetAnimation,
+        context: &uqm_engine::graphics::context::ContextLease,
+        width: usize,
+        data: &uqm_engine::world::planet::PlanetFrame,
+        palette: Option<TopographyPalette<'_>>,
+    ) {
+        let mut scaler = TopoScaler::with_seed(animation.topography_seed());
+        let scaled = scaler.scale(
+            &state.elevation,
+            width,
+            75,
+            i32::from(data.num_faults),
+            i32::from(data.fault_depth) * if data.type_ & 12 == 4 { 2 } else { 1 },
+        );
+        animation.set_topography_seed(scaler.seed());
+        render_native_topography(
+            context,
+            state.zoomed_topography().context_frame(0),
+            &scaled,
+            (width * 4) as i32,
+            300,
+            palette,
+        )
+        .unwrap_or_else(|error| panic!("render scaled planet topography: {error:?}"));
+    }
+
+    /// Reads the surface colors and repeats the first 75 columns after the last.
+    fn read_surface_colors(state: &mut SphereState, width: usize) {
+        state
+            .topography()
+            .context_frame(0)
+            .read_colors(&mut state.colors, (width + 75) as i32, 75);
+        for y in 0..75 {
+            let row = y * (width + 75);
+            state.colors.copy_within(row..row + 75, row + width);
+        }
+    }
+
     pub struct SurfaceInputs<'a> {
         pub renderer: &'a uqm_engine::graphics::renderer::Renderer,
         pub content: &'a uqm_engine::resource::Content,
@@ -280,34 +322,10 @@ pub mod live {
             Some(palette)
         };
         if !shielded && info.atmo_density != 65535 {
-            let depth = &state.elevation;
-            let mut scaler = TopoScaler::with_seed(animation.topography_seed());
-            let scaled = scaler.scale(
-                depth,
-                width,
-                75,
-                i32::from(data.num_faults),
-                i32::from(data.fault_depth) * if algo == 4 { 2 } else { 1 },
-            );
-            animation.set_topography_seed(scaler.seed());
-            render_native_topography(
-                &retained_context,
-                state.zoomed_topography().context_frame(0),
-                &scaled,
-                (width * 4) as i32,
-                300,
-                palette.as_ref().map(|palette| palette.view()),
-            )
-            .unwrap_or_else(|error| panic!("render scaled planet topography: {error:?}"));
+            let palette = palette.as_ref().map(|palette| palette.view());
+            render_zoomed_topography(state, animation, &retained_context, width, &data, palette);
         }
-        state
-            .topography()
-            .context_frame(0)
-            .read_colors(&mut state.colors, (width + 75) as i32, 75);
-        for y in 0..75 {
-            let row = y * (width + 75);
-            state.colors.copy_within(row..row + 75, row + width);
-        }
+        read_surface_colors(state, width);
         let depth = &mut state.elevation;
         if algo != 8 {
             topo_gen::generate_light_map(depth, width);

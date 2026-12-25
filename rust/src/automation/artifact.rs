@@ -292,98 +292,16 @@ pub fn write_durable(
             }
         })?;
 
-    // Steps 2-3: write through BufWriter and flush.
-    {
-        let mut writer = BufWriter::new(temp_file);
-        writer.write_all(data).map_err(|e| {
-            cleanup_temp(&temp);
-            AutomationError::InvalidValue {
-                path: root_str.clone(),
-                field: "write",
-                reason: format!("failed to write: {e}"),
-            }
-        })?;
-        writer.flush().map_err(|e| {
-            cleanup_temp(&temp);
-            AutomationError::InvalidValue {
-                path: root_str.clone(),
-                field: "flush",
-                reason: format!("failed to flush: {e}"),
-            }
-        })?;
-
-        // Step 4: recover File from BufWriter.
-        let file = writer.into_inner().map_err(|e| {
-            cleanup_temp(&temp);
-            AutomationError::InvalidValue {
-                path: root_str.clone(),
-                field: "recover",
-                reason: format!("failed to recover file: {e}"),
-            }
-        })?;
-
-        // Step 5: sync_all.
-        file.sync_all().map_err(|e| {
-            cleanup_temp(&temp);
-            AutomationError::InvalidValue {
-                path: root_str.clone(),
-                field: "sync",
-                reason: format!("failed to sync: {e}"),
-            }
-        })?;
-        // Step 6: close (drop file handle).
-    }
-
-    // Step 7: exclusive no-replace final publication.
-    // On Unix, use hard link + unlink temp (no overwrite of existing).
-    // If final already exists, this is a collision error.
-    #[cfg(unix)]
-    {
-        let result = std::fs::hard_link(&temp, &final_path);
-        match result {
-            Ok(()) => {
-                // Remove temp.
-                let _ = fs::remove_file(&temp);
-            }
-            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
-                cleanup_temp(&temp);
-                return Err(AutomationError::InvalidValue {
-                    path: root_str.clone(),
-                    field: "final",
-                    reason: format!("final file already exists: {e}"),
-                });
-            }
-            Err(e) => {
-                cleanup_temp(&temp);
-                return Err(AutomationError::InvalidValue {
-                    path: root_str,
-                    field: "final",
-                    reason: format!("failed to publish final file: {e}"),
-                });
-            }
+    let failed = |(field, reason): (&'static str, String)| {
+        cleanup_temp(&temp);
+        AutomationError::InvalidValue {
+            path: root_str.clone(),
+            field,
+            reason,
         }
-    }
-    #[cfg(not(unix))]
-    {
-        // Fallback: rename (atomic on most platforms, but may overwrite).
-        // Use create_new check first to avoid overwrite.
-        if final_path.exists() {
-            cleanup_temp(&temp);
-            return Err(AutomationError::InvalidValue {
-                path: root_str.clone(),
-                field: "final",
-                reason: "final file already exists".into(),
-            });
-        }
-        fs::rename(&temp, &final_path).map_err(|e| {
-            cleanup_temp(&temp);
-            AutomationError::InvalidValue {
-                path: root_str,
-                field: "final",
-                reason: format!("failed to rename: {e}"),
-            }
-        })?;
-    }
+    };
+    write_synced(temp_file, data).map_err(failed)?;
+    publish(&temp, &final_path).map_err(failed)?;
 
     // Step 8: directory sync attempt.
     let dir_sync = sync_directory(root).unwrap_or(SyncSupport::Unsupported);
@@ -392,6 +310,46 @@ pub fn write_durable(
         final_path,
         dir_sync,
     })
+}
+
+/// Steps 2-6: write, flush, sync and close. An error names the failed step.
+fn write_synced(file: fs::File, data: &[u8]) -> Result<(), (&'static str, String)> {
+    let mut writer = BufWriter::new(file);
+    writer
+        .write_all(data)
+        .map_err(|e| ("write", format!("failed to write: {e}")))?;
+    writer
+        .flush()
+        .map_err(|e| ("flush", format!("failed to flush: {e}")))?;
+    let file = writer
+        .into_inner()
+        .map_err(|e| ("recover", format!("failed to recover file: {e}")))?;
+    file.sync_all()
+        .map_err(|e| ("sync", format!("failed to sync: {e}")))
+}
+
+/// Step 7: a hard link never replaces an existing file, so a collision is an error.
+#[cfg(unix)]
+fn publish(temp: &Path, final_path: &Path) -> Result<(), (&'static str, String)> {
+    fs::hard_link(temp, final_path).map_err(|e| {
+        let reason = if e.kind() == std::io::ErrorKind::AlreadyExists {
+            format!("final file already exists: {e}")
+        } else {
+            format!("failed to publish final file: {e}")
+        };
+        ("final", reason)
+    })?;
+    cleanup_temp(temp);
+    Ok(())
+}
+
+/// Step 7: a rename may replace an existing file, so look for one first.
+#[cfg(not(unix))]
+fn publish(temp: &Path, final_path: &Path) -> Result<(), (&'static str, String)> {
+    if final_path.exists() {
+        return Err(("final", "final file already exists".into()));
+    }
+    fs::rename(temp, final_path).map_err(|e| ("final", format!("failed to rename: {e}")))
 }
 
 /// Clean up a temporary file if it exists.

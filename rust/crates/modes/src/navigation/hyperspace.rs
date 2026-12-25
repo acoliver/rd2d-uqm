@@ -91,6 +91,50 @@ const PERCENT: [u16; 24] = [
     20, 0, 0, 20, 40, 0, 20, 40, 60, 40, 40, 60, 0, 30, 60, 40, 2, 30, 70, 0, 0, 70, 60, 0,
 ];
 
+/// Percent chance of meeting a race with no home sphere, and its encounter flags.
+fn roaming_chance(world: &mut uqm_engine::World, race: usize) -> (u16, u8) {
+    let mut flags = 0;
+    let mut percent = PERCENT[race];
+    if race == SLYLANDRO_SHIP as usize {
+        flags = ONE_SHOT_ENCOUNTER;
+        percent = if (world.story_state(StoryKey::STARBASE_AVAILABLE) as u8) == 0 {
+            100
+        } else {
+            percent * (world.story_state(StoryKey::SLYLANDRO_MULTIPLIER) as u8) as u16
+        };
+    } else if race == MELNORME_SHIP as usize
+        && (world.data.flagship.fuel_on_board == 0
+            || (world.story_state(StoryKey::USED_BROADCASTER) as u8) != 0)
+        && (world.story_state(StoryKey::MELNORME_ANGER) as u8) < 3
+    {
+        percent = if (world.story_state(StoryKey::USED_BROADCASTER) as u8) == 0 {
+            30
+        } else {
+            100
+        };
+        flags = ONE_SHOT_ENCOUNTER;
+    }
+    if world
+        .encounters_ref()
+        .find(|encounter| usize::from(encounter.race_id) == race)
+        .is_some()
+    {
+        percent = 0;
+    }
+    if percent == 100 && race == MELNORME_SHIP as usize {
+        world.set_story_state(StoryKey::BROADCASTER_RESPONSE, 1);
+    }
+    (percent, flags)
+}
+
+fn is_within(universe: Point, center: Point, radius: u16) -> bool {
+    let dx = universe.x.wrapping_sub(center.x).wrapping_abs() as u16;
+    let dy = universe.y.wrapping_sub(center.y).wrapping_abs() as u16;
+    dx < radius
+        && dy < radius
+        && dx as u32 * dx as u32 + dy as u32 * (dy as u32) < radius as u32 * radius as u32
+}
+
 /// Spatial checks come first; only an eligible sphere consumes a game draw.
 pub fn check_hyperspace_encounter(
     world: &mut uqm_engine::World,
@@ -109,49 +153,15 @@ pub fn check_hyperspace_encounter(
         let fleets = world.avail_races_ref();
         let fleet = *fleets.get(id);
         handle = fleets.succ(id);
-        let mut radius = fleet.actual_strength;
-        if radius != 0 {
-            let mut flags = 0;
-            let mut percent = PERCENT[race];
-            if radius != u16::MAX {
-                radius = ((radius as u32 * SPHERE_RADIUS_INCREMENT) >> 1) as u16;
+        if fleet.actual_strength != 0 {
+            let (radius, percent, flags) = if fleet.actual_strength == u16::MAX {
+                let (percent, flags) = roaming_chance(world, race);
+                (20000, percent, flags)
             } else {
-                radius = 20000;
-                if race == SLYLANDRO_SHIP as usize {
-                    flags = ONE_SHOT_ENCOUNTER;
-                    percent = if (world.story_state(StoryKey::STARBASE_AVAILABLE) as u8) == 0 {
-                        100
-                    } else {
-                        percent * (world.story_state(StoryKey::SLYLANDRO_MULTIPLIER) as u8) as u16
-                    };
-                } else if race == MELNORME_SHIP as usize
-                    && (world.data.flagship.fuel_on_board == 0
-                        || (world.story_state(StoryKey::USED_BROADCASTER) as u8) != 0)
-                    && (world.story_state(StoryKey::MELNORME_ANGER) as u8) < 3
-                {
-                    percent = if (world.story_state(StoryKey::USED_BROADCASTER) as u8) == 0 {
-                        30
-                    } else {
-                        100
-                    };
-                    flags = ONE_SHOT_ENCOUNTER;
-                }
-                if world
-                    .encounters_ref()
-                    .find(|encounter| usize::from(encounter.race_id) == race)
-                    .is_some()
-                {
-                    percent = 0;
-                }
-                if percent == 100 && race == MELNORME_SHIP as usize {
-                    world.set_story_state(StoryKey::BROADCASTER_RESPONSE, 1);
-                }
-            }
-            let dx = universe.x.wrapping_sub(fleet.loc.x).wrapping_abs() as u16;
-            let dy = universe.y.wrapping_sub(fleet.loc.y).wrapping_abs() as u16;
-            if dx < radius
-                && dy < radius
-                && dx as u32 * dx as u32 + dy as u32 * (dy as u32) < radius as u32 * radius as u32
+                let radius = (fleet.actual_strength as u32 * SPHERE_RADIUS_INCREMENT) >> 1;
+                (radius as u16, PERCENT[race], 0)
+            };
+            if is_within(universe, fleet.loc, radius)
                 && (world.random.next_random() as u16 % 100) < percent
             {
                 let mut encounters = world.encounters();

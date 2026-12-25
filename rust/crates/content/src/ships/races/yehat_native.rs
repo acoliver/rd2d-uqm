@@ -1,12 +1,12 @@
 //! Live yehat callbacks translated from ships/yehat/yehat.c.
 pub mod engine {
-    use crate::ships::native::{cosine, facing_to_angle, sine};
+    use crate::ships::native::{cosine, facing_to_angle, shot_will_land, sine};
     use uqm_engine::battle::ai_constants::{
         ENEMY_SHIP_INDEX, ENEMY_WEAPON_INDEX, FIRES_FORE, IGNORE_SIMILAR, IMMEDIATE_WEAPON,
         MOVEMENT_STATE_ENTICE, MOVEMENT_STATE_PURSUE, SHIELD_DEFENSE, SPECIAL,
     };
     use uqm_engine::battle::flags::{
-        APPEARING, CHANGING, CREW_OBJECT, FINITE_LIFE, NONSOLID, NORMAL_LIFE, PLAYER_SHIP,
+        APPEARING, CHANGING, CREW_OBJECT, FINITE_LIFE, NONSOLID, NORMAL_LIFE,
     };
     use uqm_engine::graphics::geometry::Point;
     use uqm_engine::math::battle_types::ONE_SHIFT;
@@ -112,56 +112,17 @@ pub mod engine {
         out
     }
     pub fn yehat_intelligence(cx: &mut Cx<'_>, ss: ShipId, concerns: &mut Concerns) {
-        let mut shield: i16 = -1;
-        let weapon = &mut concerns.objects[ENEMY_WEAPON_INDEX as usize];
-        if let Some(object) = weapon
-            .object
-            .filter(|_| weapon.movement == MOVEMENT_STATE_ENTICE)
-        {
-            shield = 0;
-            let threat = cx.element(object);
-            if threat.flags & (FINITE_LIFE | CREW_OBJECT) as u16 == 0 {
-                weapon.movement = MOVEMENT_STATE_PURSUE;
-            } else if threat.mass != 0 || threat.flags & CREW_OBJECT as u16 != 0 {
-                if threat.flags & FINITE_LIFE as u16 == 0 {
-                    weapon.which_turn = weapon.which_turn.wrapping_shl(1);
-                } else {
-                    weapon.which_turn >>= 1;
-                    if weapon.which_turn == 0 {
-                        weapon.which_turn = 1;
-                    }
-                    if threat.mass != 0 {
-                        weapon.object = None;
-                    } else {
-                        weapon.movement = MOVEMENT_STATE_PURSUE;
-                    }
-                }
-                shield = 1;
-            }
-        }
-        let object = weapon.object;
+        let shield = judge_shot(cx, concerns);
         if cx.ship_state(ss).special_counter == 0 {
             cx.ship_state_mut(ss).input &= !(SPECIAL as u8);
             if shield != 0 {
                 if u32::from(concerns.subject.life) <= NORMAL_LIFE + 1
-                    && (shield > 0 || weapon.object.is_some())
-                    && weapon.which_turn <= 2
-                    && (shield > 0
-                        || cx
-                            .element(object.unwrap_or_else(|| panic!("AI concern")))
-                            .flags
-                            & PLAYER_SHIP as u16
-                            != 0
-                        || cx.plot_intercept(
-                            &cx.weapon_origin(object.unwrap_or_else(|| panic!("AI concern"))),
-                            &concerns.subject,
-                            2,
-                            0,
-                        ) != 0)
+                    && shot_will_land(cx, concerns, shield > 0)
                     && cx.random() & 3 != 0
                 {
                     cx.ship_state_mut(ss).input |= SPECIAL as u8;
                 }
+                let weapon = &mut concerns.objects[ENEMY_WEAPON_INDEX as usize];
                 if weapon
                     .object
                     .is_some_and(|object| cx.element(object).flags & CREW_OBJECT as u16 == 0)
@@ -178,6 +139,38 @@ pub mod engine {
             }
         }
         cx.ship_intelligence(ss, concerns);
+    }
+
+    /// Classifies the nearest enemy shot and adjusts how the pilot treats it.
+    /// Returns 1 to shield against it, 0 to leave the shield down, and -1 when
+    /// only a collision test can tell.
+    fn judge_shot(cx: &Cx<'_>, concerns: &mut Concerns) -> i16 {
+        let weapon = &mut concerns.objects[ENEMY_WEAPON_INDEX as usize];
+        let Some(object) = weapon
+            .object
+            .filter(|_| weapon.movement == MOVEMENT_STATE_ENTICE)
+        else {
+            return -1;
+        };
+        let threat = cx.element(object);
+        if threat.flags & (FINITE_LIFE | CREW_OBJECT) as u16 == 0 {
+            weapon.movement = MOVEMENT_STATE_PURSUE;
+            return 0;
+        }
+        if threat.mass == 0 && threat.flags & CREW_OBJECT as u16 == 0 {
+            return 0;
+        }
+        if threat.flags & FINITE_LIFE as u16 == 0 {
+            weapon.which_turn = weapon.which_turn.wrapping_shl(1);
+            return 1;
+        }
+        weapon.which_turn = (weapon.which_turn >> 1).max(1);
+        if threat.mass != 0 {
+            weapon.object = None;
+        } else {
+            weapon.movement = MOVEMENT_STATE_PURSUE;
+        }
+        1
     }
     pub fn yehat_postprocess(cx: &mut Cx<'_>, ss: ShipId) {
         let e = cx.ship_element(ss);

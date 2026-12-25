@@ -71,27 +71,11 @@ impl Controller {
         if activity & (0x1000 | 0x2000 | 0x4000) != 0 {
             return Progress::Failed("samatra_aborted_or_loaded");
         }
-        if let Some(generation) = self.generation {
-            if generation != events.generation {
-                return Progress::Failed("samatra_generation_changed");
-            }
-        } else if events.generation != 0 {
-            if events.destroyed != 0 || events.gate_entered {
-                return Progress::Failed("samatra_requires_fresh_eight_generators");
-            }
-            self.generation = Some(events.generation);
+        if let Err(reason) = self.track_generation(events) {
+            return Progress::Failed(reason);
         }
         if events.gate_entered {
-            return if self.saw_eight
-                && self.saw_open_gate
-                && self.used_escort
-                && self.used_bomb
-                && events.destroyed == u8::MAX
-            {
-                Progress::Complete(format!("samatra_won:generators_destroyed=8:gate_entered=1:escort=1:bomb=1:generation={}:ticks={}", events.generation, self.ticks))
-            } else {
-                Progress::Failed("samatra_gate_without_full_controller_proof")
-            };
+            return self.gate_entered(events);
         }
         if self.generation.is_some() && activity & 0xff != 1 {
             return Progress::Failed("samatra_battle_ended_without_gate_entry");
@@ -99,62 +83,17 @@ impl Controller {
         if self.ticks >= max_ticks {
             return Progress::Failed("samatra_timeout");
         }
-        let remaining = snapshot.map_or(8 - events.destroyed.count_ones() as u8, |s| s.remaining);
         if let Some(s) = snapshot {
             self.saw_eight |= s.remaining == 8 && s.generators.len() == 8;
             self.saw_open_gate |= s.remaining == 0 && s.gate_open;
             self.hazards_cleared |=
                 s.remaining == 0 && s.gate_open && escort_hazards(s).next().is_none();
         }
-        if until == Until::Ready
-            && self.saw_eight
-            && snapshot.is_some_and(|s| s.player.is_some_and(|p| p.crew > 0))
-        {
-            return Progress::Complete(format!(
-                "samatra_ready:generators=8:generation={}",
-                events.generation
-            ));
-        }
-        if until == Until::GateOpen
-            && self.saw_eight
-            && self.used_escort
-            && self.saw_open_gate
-            && events.destroyed == 255
-        {
-            return Progress::Complete(format!(
-                "samatra_gate_open:generators_destroyed=8:gate_open=1:generation={}",
-                events.generation
-            ));
+        if let Some(reached) = self.stage_reached(until, events, snapshot) {
+            return reached;
         }
         if let Some(picker) = picker {
-            if self.ticks % 4 != 1 || self.selected_generation == picker.generation {
-                return Progress::Running(Controls::default());
-            }
-            let target =
-                if self.saw_open_gate && self.hazards_cleared && events.destroyed == u8::MAX {
-                    Cursor::START
-                } else if let Some(index) = picker.escorts.first() {
-                    Cursor {
-                        x: (index % 6) as i16 + i16::from(index % 6 >= FLAGSHIP_COLUMN as u16),
-                        y: (index / 6) as i16,
-                    }
-                } else {
-                    return Progress::Failed("samatra_escorts_exhausted");
-                };
-            let key = if picker.cursor.x < target.x {
-                MenuKey::Right
-            } else if picker.cursor.x > target.x {
-                MenuKey::Left
-            } else if picker.cursor.y != target.y {
-                MenuKey::Down
-            } else {
-                self.selected_generation = picker.generation;
-                MenuKey::Select
-            };
-            return Progress::Running(Controls {
-                menu: Some(key),
-                ..Controls::default()
-            });
+            return self.pick_ship(picker, events.destroyed);
         }
         let Some(s) = snapshot else {
             return Progress::Running(Controls::default());
@@ -162,96 +101,126 @@ impl Controller {
         let Some(player) = s.player.filter(|p| p.crew > 0) else {
             return Progress::Running(Controls::default());
         };
-        if s.bomb_carrier {
-            if remaining != 0 || !s.gate_open {
-                return Progress::Failed("samatra_bomb_selected_before_gate_open");
+        self.fly(s, player)
+    }
+
+    /// The whole fight must belong to one battle that started with every generator.
+    fn track_generation(&mut self, events: Events) -> Result<(), &'static str> {
+        if let Some(generation) = self.generation {
+            if generation != events.generation {
+                return Err("samatra_generation_changed");
             }
-            self.used_bomb = true;
+        } else if events.generation != 0 {
+            if events.destroyed != 0 || events.gate_entered {
+                return Err("samatra_requires_fresh_eight_generators");
+            }
+            self.generation = Some(events.generation);
+        }
+        Ok(())
+    }
+
+    fn gate_entered(&self, events: Events) -> Progress {
+        if self.saw_eight
+            && self.saw_open_gate
+            && self.used_escort
+            && self.used_bomb
+            && events.destroyed == u8::MAX
+        {
+            Progress::Complete(format!("samatra_won:generators_destroyed=8:gate_entered=1:escort=1:bomb=1:generation={}:ticks={}", events.generation, self.ticks))
         } else {
-            self.used_escort = true;
-            if remaining == 0 && escort_hazards(s).next().is_none() {
-                // The ordinary escort retreat leaves the flagship available in
-                // the next picker. BOMB_CARRIER disables retreat for the SIS.
-                return retreat();
-            }
+            Progress::Failed("samatra_gate_without_full_controller_proof")
         }
-        let distance = |x, y| {
-            let dx = shortest_path_delta(player.x, x, s.arena.0);
-            let dy = shortest_path_delta(player.y, y, s.arena.1);
-            (
-                dx,
-                dy,
-                i64::from(dx) * i64::from(dx) + i64::from(dy) * i64::from(dy),
-            )
+    }
+
+    /// The report for `until`, once the fight has got that far.
+    fn stage_reached(
+        &self,
+        until: Until,
+        events: Events,
+        snapshot: Option<&Snapshot>,
+    ) -> Option<Progress> {
+        if until == Until::Ready
+            && self.saw_eight
+            && snapshot.is_some_and(|s| s.player.is_some_and(|p| p.crew > 0))
+        {
+            return Some(Progress::Complete(format!(
+                "samatra_ready:generators=8:generation={}",
+                events.generation
+            )));
+        }
+        if until == Until::GateOpen
+            && self.saw_eight
+            && self.used_escort
+            && self.saw_open_gate
+            && events.destroyed == 255
+        {
+            return Some(Progress::Complete(format!(
+                "samatra_gate_open:generators_destroyed=8:gate_open=1:generation={}",
+                events.generation
+            )));
+        }
+        None
+    }
+
+    /// Escorts fight first; the flagship is picked once the way to the gate is clear.
+    fn pick_ship(&mut self, picker: &Picker, destroyed: u8) -> Progress {
+        if self.ticks % 4 != 1 || self.selected_generation == picker.generation {
+            return Progress::Running(Controls::default());
+        }
+        let target = if self.saw_open_gate && self.hazards_cleared && destroyed == u8::MAX {
+            Cursor::START
+        } else if let Some(index) = picker.escorts.first() {
+            Cursor {
+                x: (index % 6) as i16 + i16::from(index % 6 >= FLAGSHIP_COLUMN as u16),
+                y: (index / 6) as i16,
+            }
+        } else {
+            return Progress::Failed("samatra_escorts_exhausted");
         };
-        if !s.bomb_carrier && s.selected_species == Some(2) && remaining != 0 {
-            if let Some(hazard) = escort_hazards(s)
-                .filter(|h| distance(h.x, h.y).2 < 600 * 600)
-                .min_by_key(|h| distance(h.x, h.y).2)
-            {
-                let (dx, dy, _) = distance(hazard.x, hazard.y);
-                let aim = bearing_facing(dx, dy).unwrap_or(player.facing);
-                let error = (i32::from(aim) - i32::from(player.facing)).rem_euclid(16);
-                return Progress::Running(Controls {
-                    flight: FightControl {
-                        left: error > 8,
-                        right: (1..=8).contains(&error),
-                        thrust: false,
-                        weapon: error <= 1 || error >= 15,
-                    },
-                    ..Controls::default()
-                });
-            }
-        }
-        if !s.bomb_carrier && remaining == 0 {
-            let Some(hazard) = escort_hazards(s).min_by_key(|h| distance(h.x, h.y).2) else {
-                return retreat();
-            };
-            let (dx, dy, squared) = distance(hazard.x, hazard.y);
-            let aim = if s.selected_species == Some(5) {
-                missile_aim(
-                    (dx, dy),
-                    (
-                        s.velocity.0 - hazard.velocity.0,
-                        s.velocity.1 - hazard.velocity.1,
-                    ),
-                )
-            } else {
-                bearing_facing(dx, dy)
-            }
-            .unwrap_or(player.facing);
-            let error = (i32::from(aim) - i32::from(player.facing)).rem_euclid(16);
-            return Progress::Running(Controls {
-                flight: FightControl {
-                    left: error > 8,
-                    right: (1..=8).contains(&error),
-                    thrust: (error <= 1 || error >= 15) && squared > 240 * 240,
-                    weapon: squared < 600 * 600
-                        && (error == 0
-                            || (s.selected_species == Some(5) && (error == 4 || error == 12))),
-                },
-                special: s.selected_species == Some(5),
-                ..Controls::default()
-            });
-        }
-        if !s.bomb_carrier {
-            return Progress::Running(self.generator_engagement(s, player));
-        }
-        let (dx, dy, _) = distance(s.gate.0, s.gate.1);
-        let bearing = bearing_facing(dx, dy).unwrap_or(player.facing);
-        let error = (i32::from(bearing) - i32::from(player.facing)).rem_euclid(16);
-        let aimed = error <= 1 || error >= 15;
+        let key = if picker.cursor.x < target.x {
+            MenuKey::Right
+        } else if picker.cursor.x > target.x {
+            MenuKey::Left
+        } else if picker.cursor.y != target.y {
+            MenuKey::Down
+        } else {
+            self.selected_generation = picker.generation;
+            MenuKey::Select
+        };
         Progress::Running(Controls {
-            flight: FightControl {
-                left: error > 8,
-                right: (1..=8).contains(&error),
-                thrust: aimed,
-                weapon: false,
-            },
-            special: false,
+            menu: Some(key),
             ..Controls::default()
         })
     }
+
+    fn fly(
+        &mut self,
+        s: &Snapshot,
+        player: uqm_engine::battle::observation::ShipState,
+    ) -> Progress {
+        if s.bomb_carrier {
+            if s.remaining != 0 || !s.gate_open {
+                return Progress::Failed("samatra_bomb_selected_before_gate_open");
+            }
+            self.used_bomb = true;
+            return Progress::Running(gate_approach(s, player));
+        }
+        self.used_escort = true;
+        let hazard = escort_hazards(s).min_by_key(|h| offset(s, player, h.x, h.y).2);
+        if s.remaining == 0 {
+            // The ordinary escort retreat leaves the flagship available in
+            // the next picker. BOMB_CARRIER disables retreat for the SIS.
+            return hazard.map_or_else(retreat, |hazard| {
+                Progress::Running(hazard_engagement(s, player, hazard))
+            });
+        }
+        let close = hazard.filter(|h| offset(s, player, h.x, h.y).2 < 600 * 600);
+        if let Some(hazard) = close.filter(|_| s.selected_species == Some(2)) {
+            return Progress::Running(hazard_defense(s, player, hazard));
+        }
+        Progress::Running(self.generator_engagement(s, player))
+    }
+
     fn generator_engagement(
         &mut self,
         s: &Snapshot,
@@ -287,6 +256,93 @@ impl Controller {
             flight: escort_approach(s, player, target),
             ..Controls::default()
         }
+    }
+}
+
+/// Shortest way from the player to a point, and its squared length.
+fn offset(
+    s: &Snapshot,
+    player: uqm_engine::battle::observation::ShipState,
+    x: i32,
+    y: i32,
+) -> (i32, i32, i64) {
+    let dx = shortest_path_delta(player.x, x, s.arena.0);
+    let dy = shortest_path_delta(player.y, y, s.arena.1);
+    (
+        dx,
+        dy,
+        i64::from(dx) * i64::from(dx) + i64::from(dy) * i64::from(dy),
+    )
+}
+
+/// Clockwise facings from the player's heading to `aim`; without an aim, zero.
+fn facing_error(player: uqm_engine::battle::observation::ShipState, aim: Option<u8>) -> i32 {
+    let aim = aim.unwrap_or(player.facing);
+    (i32::from(aim) - i32::from(player.facing)).rem_euclid(16)
+}
+
+/// Shoot a hazard that comes close, without flying towards it.
+fn hazard_defense(
+    s: &Snapshot,
+    player: uqm_engine::battle::observation::ShipState,
+    hazard: &Hazard,
+) -> Controls {
+    let (dx, dy, _) = offset(s, player, hazard.x, hazard.y);
+    let error = facing_error(player, bearing_facing(dx, dy));
+    Controls {
+        flight: FightControl {
+            left: error > 8,
+            right: (1..=8).contains(&error),
+            thrust: false,
+            weapon: error <= 1 || error >= 15,
+        },
+        ..Controls::default()
+    }
+}
+
+/// Hunt down a hazard left over after the last generator.
+fn hazard_engagement(
+    s: &Snapshot,
+    player: uqm_engine::battle::observation::ShipState,
+    hazard: &Hazard,
+) -> Controls {
+    let (dx, dy, squared) = offset(s, player, hazard.x, hazard.y);
+    let fury = s.selected_species == Some(5);
+    let aim = if fury {
+        missile_aim(
+            (dx, dy),
+            (
+                s.velocity.0 - hazard.velocity.0,
+                s.velocity.1 - hazard.velocity.1,
+            ),
+        )
+    } else {
+        bearing_facing(dx, dy)
+    };
+    let error = facing_error(player, aim);
+    Controls {
+        flight: FightControl {
+            left: error > 8,
+            right: (1..=8).contains(&error),
+            thrust: (error <= 1 || error >= 15) && squared > 240 * 240,
+            weapon: squared < 600 * 600 && (error == 0 || (fury && (error == 4 || error == 12))),
+        },
+        special: fury,
+        ..Controls::default()
+    }
+}
+
+fn gate_approach(s: &Snapshot, player: uqm_engine::battle::observation::ShipState) -> Controls {
+    let (dx, dy, _) = offset(s, player, s.gate.0, s.gate.1);
+    let error = facing_error(player, bearing_facing(dx, dy));
+    Controls {
+        flight: FightControl {
+            left: error > 8,
+            right: (1..=8).contains(&error),
+            thrust: error <= 1 || error >= 15,
+            weapon: false,
+        },
+        ..Controls::default()
     }
 }
 

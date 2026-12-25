@@ -424,47 +424,48 @@ pub(super) fn status_player(
         status_game(cx, state, NETMELEE_STRING_BASE as usize + index as usize);
     }
 }
+/// The menu frame for an option that has its own icon.
+fn option_icon(option: u8, on: bool) -> Option<u16> {
+    let (lit, unlit) = match option {
+        4 => (26, 25),
+        3 => (19, 17),
+        5 => (24, 22),
+        2 => (20, 18),
+        6 => (23, 21),
+        0 => (36, 35),
+        8 => (38, 37),
+        9 => (30, 29),
+        _ => return None,
+    };
+    Some(if on { lit } else { unlit })
+}
+/// Highlights the ship or the team name being edited.
+fn highlight_team(cx: &mut uqm_engine::battle::Cx<'_>, state: &MeleeSession, on: bool) {
+    if state.phase != crate::supermelee::session::MenuPhase::Editing {
+        return;
+    }
+    if state.row < 2 {
+        let index = (state.row * 7 + state.col) as usize;
+        let ship = state.melee_setup.teams[state.side as usize].ships[index] as u32;
+        ship_box(state, state.side, index, ship, on);
+    } else if state.cur_index == u16::MAX {
+        name(cx, state, state.side, if on { 2 } else { 0 }, None);
+        worth(cx, state, state.side, if on { 2 } else { 0 });
+    }
+}
 pub(super) fn highlight(
     cx: &mut uqm_engine::battle::Cx<'_>,
     state: &MeleeSession,
     option: u8,
     on: bool,
 ) {
-    let icon = match option {
-        4 => Some(if on { 26 } else { 25 }),
-        3 => Some(if on { 19 } else { 17 }),
-        5 => Some(if on { 24 } else { 22 }),
-        2 => Some(if on { 20 } else { 18 }),
-        6 => Some(if on { 23 } else { 21 }),
-        0 => Some(if on { 36 } else { 35 }),
-        8 => Some(if on { 38 } else { 37 }),
-        9 => Some(if on { 30 } else { 29 }),
-        _ => None,
-    };
-    if let Some(icon) = icon {
+    if let Some(icon) = option_icon(option, on) {
         draw_melee_icon(state, icon);
         return;
     }
     match option {
         1 | 7 => controls(cx, state, usize::from(option == 1), on),
-        10 => {
-            let s = state;
-            if s.phase == crate::supermelee::session::MenuPhase::Editing {
-                if s.row < 2 {
-                    ship_box(
-                        s,
-                        s.side,
-                        (s.row * 7 + s.col) as usize,
-                        s.melee_setup.teams[s.side as usize].ships[(s.row * 7 + s.col) as usize]
-                            as u32,
-                        on,
-                    );
-                } else if s.cur_index == u16::MAX {
-                    name(cx, state, s.side, if on { 2 } else { 0 }, None);
-                    worth(cx, state, s.side, if on { 2 } else { 0 });
-                }
-            }
-        }
+        10 => highlight_team(cx, state, on),
         11 => state
             .build_picker
             .as_ref()
