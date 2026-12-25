@@ -166,16 +166,12 @@ mod tests {
     use super::*;
     use crate::compose::LOGICAL;
     use crate::rd2d::gpu::{aspect_viewport, GAME_ASPECT};
-    #[cfg(target_os = "macos")]
     use crate::rd2d::gpu_compose::GpuCompose;
     use crate::rd2d::SOURCE_FORMAT;
-    #[cfg(target_os = "macos")]
     use uqm_engine::graphics::canvas::{Canvas, PixelFormat as CanvasFormat};
-    #[cfg(target_os = "macos")]
     use uqm_engine::host::{Layer, PresentFrame};
     use worldrunner_render_post::{AttachmentView, CopyOutput, ResourceRef};
 
-    #[cfg(target_os = "macos")]
     fn canvas(format: CanvasFormat, width: i32, height: i32, words: &[u32]) -> Canvas {
         let mut canvas = Canvas::new(format, width, height);
         canvas.words_mut().copy_from_slice(words);
@@ -200,17 +196,8 @@ mod tests {
     }
 
     #[test]
-    #[cfg(target_os = "macos")]
-    fn gpu_capture_reads_the_metal_compositor_output() {
-        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
-            backends: wgpu::Backends::METAL,
-            ..wgpu::InstanceDescriptor::new_without_display_handle()
-        });
-        let adapter = pollster::block_on(instance.request_adapter(&Default::default()))
-            .expect("Metal test adapter");
-        assert_eq!(adapter.get_info().backend, wgpu::Backend::Metal);
-        let (device, queue) = pollster::block_on(adapter.request_device(&Default::default()))
-            .expect("Metal test device");
+    fn gpu_capture_reads_the_compositor_output() {
+        let (device, queue) = super::super::test_gpu::offscreen_device();
         let texture = device.create_texture(&wgpu::TextureDescriptor {
             label: Some("offscreen RD2D logical frame"),
             size: wgpu::Extent3d {
@@ -262,7 +249,7 @@ mod tests {
         let authority = SubmissionAuthority::new(queue);
         let raw = readback
             .read(&device, &authority, &texture)
-            .expect("Metal readback");
+            .expect("compositor readback");
         assert_eq!(&raw[..4], &[0, 0, 0, 255]);
         assert_eq!(
             &raw[size - stride..size - stride + 4],
@@ -300,14 +287,7 @@ mod tests {
     /// sampled and upright.
     #[test]
     fn output_readback_is_the_final_pass_at_drawable_size() {
-        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
-            backends: wgpu::Backends::METAL,
-            ..wgpu::InstanceDescriptor::new_without_display_handle()
-        });
-        let adapter = pollster::block_on(instance.request_adapter(&Default::default()))
-            .expect("Metal test adapter");
-        let (device, queue) = pollster::block_on(adapter.request_device(&Default::default()))
-            .expect("Metal test device");
+        let (device, queue) = super::super::test_gpu::offscreen_device();
         let texture = device.create_texture(&wgpu::TextureDescriptor {
             label: Some("offscreen RD2D logical frame"),
             size: wgpu::Extent3d {

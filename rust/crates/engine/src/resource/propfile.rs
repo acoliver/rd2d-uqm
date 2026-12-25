@@ -17,82 +17,36 @@
 /// @plan PLAN-20260224-RES-SWAP.P05
 /// @requirement REQ-RES-018, REQ-RES-R007, REQ-RES-006-012
 pub fn parse_propfile(data: &str, handler: &mut dyn FnMut(&str, &str), prefix: Option<&str>) {
-    const NL: u8 = b'\x0A';
-    const HASH: u8 = b'#';
-    const EQ: u8 = b'=';
-
     let bytes = data.as_bytes();
-    let len = bytes.len();
     let mut i = 0;
 
-    while i < len {
-        while i < len && bytes[i].is_ascii_whitespace() {
-            i += 1;
-        }
-        if i >= len {
+    loop {
+        i = find(bytes, i, |b| !b.is_ascii_whitespace());
+        if i >= bytes.len() {
             break;
         }
-
         if bytes[i] == HASH {
-            while i < len && bytes[i] != NL {
-                i += 1;
-            }
-            if i < len {
-                i += 1;
-            }
+            i = next_line(bytes, i);
             continue;
         }
 
         let key_start = i;
-        while i < len && bytes[i] != EQ && bytes[i] != NL && bytes[i] != HASH {
-            i += 1;
-        }
-
-        if i >= len {
+        i = find(bytes, i, |b| matches!(b, EQ | NL | HASH));
+        if i >= bytes.len() {
             log::warn!("Bare keyword at EOF");
             break;
         }
-
         if bytes[i] != EQ {
             log::warn!("Key without value");
-            while i < len && bytes[i] != NL {
-                i += 1;
-            }
-            if i < len {
-                i += 1;
-            }
+            i = next_line(bytes, i);
             continue;
         }
+        let key = data[key_start..i].trim_ascii_end();
 
-        let mut key_end = i;
-        while key_end > key_start && bytes[key_end - 1].is_ascii_whitespace() {
-            key_end -= 1;
-        }
-        let key = &data[key_start..key_end];
-
-        i += 1;
-
-        while i < len && bytes[i] != HASH && bytes[i] != NL && bytes[i].is_ascii_whitespace() {
-            i += 1;
-        }
-        let value_start = i;
-
-        while i < len && bytes[i] != HASH && bytes[i] != NL {
-            i += 1;
-        }
-        let mut value_end = i;
-
-        while value_end > value_start && bytes[value_end - 1].is_ascii_whitespace() {
-            value_end -= 1;
-        }
-        let value = &data[value_start..value_end];
-
-        while i < len && bytes[i] != NL {
-            i += 1;
-        }
-        if i < len {
-            i += 1;
-        }
+        let value_start = find(bytes, i + 1, |b| b == NL || !b.is_ascii_whitespace());
+        i = find(bytes, value_start, |b| matches!(b, HASH | NL));
+        let value = data[value_start..i].trim_ascii_end();
+        i = next_line(bytes, i);
 
         if let Some(pfx) = prefix {
             let mut full_key = format!("{}{}", pfx, key);
@@ -104,6 +58,23 @@ pub fn parse_propfile(data: &str, handler: &mut dyn FnMut(&str, &str), prefix: O
             handler(key, value);
         }
     }
+}
+
+const NL: u8 = b'\x0A';
+const HASH: u8 = b'#';
+const EQ: u8 = b'=';
+
+/// The first position at or after `start` whose byte matches, or the end.
+fn find(bytes: &[u8], start: usize, matches: impl Fn(u8) -> bool) -> usize {
+    bytes[start..]
+        .iter()
+        .position(|&b| matches(b))
+        .map_or(bytes.len(), |offset| start + offset)
+}
+
+/// The start of the line after the one holding `i`, or the end.
+fn next_line(bytes: &[u8], i: usize) -> usize {
+    (find(bytes, i, |b| b == NL) + 1).min(bytes.len())
 }
 
 #[cfg(test)]

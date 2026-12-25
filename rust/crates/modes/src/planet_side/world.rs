@@ -333,7 +333,7 @@ pub fn update_creature(ctx: &mut CreatureUpdateContext<'_>, random: &mut impl Wo
         dx -= WORLD_WIDTH;
     }
     let dy = lander.y - position.y;
-    let mut angle = arctan(dx, dy);
+    let angle = arctan(dx, dy);
     let abs_dx = dx.abs();
     let abs_dy = dy.abs();
 
@@ -363,12 +363,41 @@ pub fn update_creature(ctx: &mut CreatureUpdateContext<'_>, random: &mut impl Wo
     let new_angle = if *thrust_wait > 0 {
         *thrust_wait -= 1;
         old_angle
-    } else if !aware || stats.behavior == CreatureBehavior::Unpredictable {
+    } else {
+        let behavior = stats.behavior;
+        choose_heading(
+            behavior,
+            aware,
+            position,
+            old_angle,
+            angle,
+            thrust_wait,
+            random,
+        )
+    };
+
+    let speed = creature_speed(stats.speed);
+    velocity.set_components(cosine(new_angle, speed), sine(new_angle, speed));
+
+    aware
+}
+
+/// Pick a new heading from the creature's behavior; `angle` points at the lander.
+fn choose_heading(
+    behavior: CreatureBehavior,
+    aware: bool,
+    position: SurfacePoint,
+    old_angle: u16,
+    mut angle: u16,
+    thrust_wait: &mut u8,
+    random: &mut impl WorldRandom,
+) -> u16 {
+    if !aware || behavior == CreatureBehavior::Unpredictable {
         let rand_val = random.next();
         let chosen = normalize_angle(u16::from(lobyte(rand_val)));
         *thrust_wait = (hibyte_low_word(rand_val) >> 2) + WANDER_THRUST_BASE;
         chosen
-    } else if stats.behavior == CreatureBehavior::Flee {
+    } else if behavior == CreatureBehavior::Flee {
         // Fleeing creatures at the vertical edge pick a horizontal heading
         // before inverting the lander angle. The C code's branch is convoluted;
         // the observable effect is that the creature moves sideways when pinned.
@@ -384,12 +413,7 @@ pub fn update_creature(ctx: &mut CreatureUpdateContext<'_>, random: &mut impl Wo
     } else {
         // Hunting creature: head toward the lander.
         angle
-    };
-
-    let speed = creature_speed(stats.speed);
-    velocity.set_components(cosine(new_angle, speed), sine(new_angle, speed));
-
-    aware
+    }
 }
 
 /// Compute the per-tick velocity magnitude for a creature speed tier.

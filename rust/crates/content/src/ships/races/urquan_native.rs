@@ -183,33 +183,8 @@ pub mod engine {
             if cx.element(e).thrust > 0 {
                 cx.element_mut(e).thrust -= 1;
             }
-            if cx.target(e).is_some() {
-                let target = cx.target(e).unwrap_or_else(|| panic!("tracked target"));
-                let (mut dx, mut dy) = fighter_delta(cx, e, target);
-                const RANGE: i32 = (44 << ONE_SHIFT) * 3 / 4;
-                if cx.element(e).thrust == 0
-                    && i32::from(dx).abs() < RANGE
-                    && i32::from(dy).abs() < RANGE
-                    && i32::from(dx) * i32::from(dx) + i32::from(dy) * i32::from(dy) < RANGE * RANGE
-                {
-                    cx.element_mut(e).thrust =
-                        normalize_facing(angle_to_facing(i32::from(math::arctan(dx, dy)))) as u8;
-                    cx.element_mut(e).post = Some(ElementHook::new(
-                        "ships::races::urquan_native::fighter_postprocess",
-                        fighter_postprocess,
-                    ));
-                }
-                if enroute {
-                    face = cx.frame_number(cx.element(target).current.image.frame.view());
-                    let offset_face = if cx.element(e).turn & LEFT as u8 != 0 {
-                        i32::from(face) - 4
-                    } else {
-                        i32::from(face) + 4
-                    };
-                    dx = dx.wrapping_add(cosine(facing_to_angle(offset_face), 30 << ONE_SHIFT));
-                    dy = dy.wrapping_add(sine(facing_to_angle(offset_face), 30 << ONE_SHIFT));
-                    face = normalize_facing(angle_to_facing(i32::from(math::arctan(dx, dy))));
-                }
+            if let Some(target) = cx.target(e) {
+                face = approach_target(cx, e, target, enroute, face);
             }
             cx.element_mut(e).flags |= CHANGING as u16;
             if face != orig {
@@ -221,6 +196,43 @@ pub mod engine {
             }
             cx.element_mut(e).velocity.set_vector(8 << ONE_SHIFT, face);
         }
+    }
+
+    /// Opens fire in range and, while attacking, flies to the target's flank.
+    /// Returns the facing to fly.
+    fn approach_target(
+        cx: &mut Cx<'_>,
+        e: ElementId,
+        target: ElementId,
+        enroute: bool,
+        mut face: u16,
+    ) -> u16 {
+        let (mut dx, mut dy) = fighter_delta(cx, e, target);
+        const RANGE: i32 = (44 << ONE_SHIFT) * 3 / 4;
+        if cx.element(e).thrust == 0
+            && i32::from(dx).abs() < RANGE
+            && i32::from(dy).abs() < RANGE
+            && i32::from(dx) * i32::from(dx) + i32::from(dy) * i32::from(dy) < RANGE * RANGE
+        {
+            cx.element_mut(e).thrust =
+                normalize_facing(angle_to_facing(i32::from(math::arctan(dx, dy)))) as u8;
+            cx.element_mut(e).post = Some(ElementHook::new(
+                "ships::races::urquan_native::fighter_postprocess",
+                fighter_postprocess,
+            ));
+        }
+        if enroute {
+            face = cx.frame_number(cx.element(target).current.image.frame.view());
+            let offset_face = if cx.element(e).turn & LEFT as u8 != 0 {
+                i32::from(face) - 4
+            } else {
+                i32::from(face) + 4
+            };
+            dx = dx.wrapping_add(cosine(facing_to_angle(offset_face), 30 << ONE_SHIFT));
+            dy = dy.wrapping_add(sine(facing_to_angle(offset_face), 30 << ONE_SHIFT));
+            face = normalize_facing(angle_to_facing(i32::from(math::arctan(dx, dy))));
+        }
+        face
     }
     pub fn fighter_collision(
         cx: &mut Cx<'_>,

@@ -244,130 +244,20 @@ pub fn mixer_buffer_data(
     buf.org_channels = src_chans;
     buf.org_chansize = src_bpc;
 
-    // Calculate conversion parameters
+    // Keep the source channels if there are fewer than the mixer has
     let dst_bpc = mixer_format.bytes_per_channel();
-    let dst_chans_raw = mixer_format.channels();
-
-    let src_sampsize = src_bpc * src_chans;
-    let num_samples = data.len() / src_sampsize as usize;
-
-    // Calculate destination sample size - keep source channels if less than mixer channels
-    let dst_chans = if src_chans < dst_chans_raw {
-        src_chans
-    } else {
-        dst_chans_raw
-    };
-
+    let dst_chans = src_chans.min(mixer_format.channels());
     buf.sampsize = dst_bpc * dst_chans;
 
-    // Check if format is compatible (same bpc, same or fewer channels)
-    let format_compatible = src_bpc == dst_bpc && src_chans <= dst_chans_raw;
-
-    let (converted_data, final_size) = if format_compatible {
-        // Just copy the data - it's already in the right format
-        let mut d = data.to_vec();
-        // Convert 8-bit unsigned to signed if needed
-        if src_bpc == 1 {
-            for byte in &mut d {
-                *byte ^= 0x80;
-            }
-        }
-        let size = d.len();
-        (d, size as u32)
+    let converted = if src_bpc == dst_bpc && src_chans == dst_chans {
+        copy_samples(data, src_bpc)
     } else {
-        let dst_size = num_samples * buf.sampsize as usize;
-        // Need to convert
-        let mut converted = vec![0u8; dst_size];
-
-        let needs_size_up = src_bpc < dst_bpc; // 8-bit to 16-bit
-        let needs_size_down = src_bpc > dst_bpc; // 16-bit to 8-bit
-        let needs_stereo_down = src_chans > dst_chans; // stereo to mono
-
-        let mut src_idx = 0usize;
-        let mut dst_idx = 0usize;
-
-        for _ in 0..num_samples {
-            // For each output channel
-            for _ch in 0..dst_chans {
-                // Read sample from source
-                let mut samp: i32 = if src_bpc == 2 {
-                    // 16-bit source
-                    if src_idx + 1 < data.len() {
-                        i16::from_le_bytes([data[src_idx], data[src_idx + 1]]) as i32
-                    } else {
-                        0
-                    }
-                } else {
-                    // 8-bit source (unsigned, convert to signed)
-                    if src_idx < data.len() {
-                        (data[src_idx] as i32) - 128
-                    } else {
-                        0
-                    }
-                };
-                src_idx += src_bpc as usize;
-
-                // Handle stereo downmix
-                if needs_stereo_down {
-                    let samp2: i32 = if src_bpc == 2 {
-                        if src_idx + 1 < data.len() {
-                            i16::from_le_bytes([data[src_idx], data[src_idx + 1]]) as i32
-                        } else {
-                            0
-                        }
-                    } else if src_idx < data.len() {
-                        (data[src_idx] as i32) - 128
-                    } else {
-                        0
-                    };
-                    src_idx += src_bpc as usize;
-                    samp = (samp + samp2) / 2;
-                }
-
-                // Convert sample size
-                if needs_size_up {
-                    // 8-bit to 16-bit: shift left 8 bits
-                    samp <<= 8;
-                } else if needs_size_down {
-                    // 16-bit to 8-bit: shift right 8 bits
-                    samp >>= 8;
-                }
-
-                // Write to destination
-                if dst_bpc == 2 {
-                    let s = (samp as i16).to_le_bytes();
-                    if dst_idx + 1 < converted.len() {
-                        converted[dst_idx] = s[0];
-                        converted[dst_idx + 1] = s[1];
-                    }
-                } else if dst_idx < converted.len() {
-                    converted[dst_idx] = samp as i8 as u8;
-                }
-                dst_idx += dst_bpc as usize;
-            }
-
-            // Skip extra source channels if not downmixing
-            if !needs_stereo_down && src_chans > dst_chans {
-                src_idx += (src_chans - dst_chans) as usize * src_bpc as usize;
-            }
-        }
-        (converted, dst_size as u32)
+        convert_samples(data, (src_bpc, src_chans), (dst_bpc, dst_chans))
     };
+    log_upload(handle, format, freq, mixer_freq, &converted);
 
-    // Diagnostic: check if buffer data is non-zero
-    static BUF_DIAG: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-    let bd = BUF_DIAG.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    if bd < 5 {
-        let nz = converted_data.iter().position(|&b| b != 0);
-        let first_bytes: Vec<u8> = converted_data.iter().take(16).copied().collect();
-        eprintln!(
-            "[BUF_DATA#{}] handle={} src_fmt=0x{:x} freq={} mixer_freq={} data_len={} nonzero={:?} first16={:?}",
-            bd, handle, format, freq, mixer_freq, converted_data.len(), nz, first_bytes
-        );
-    }
-
-    buf.data = Some(converted_data.into());
-    buf.size = final_size;
+    buf.size = converted.len() as u32;
+    buf.data = Some(converted.into());
     buf.state = BufferState::Filled as u32;
 
     // Calculate resampling parameters
@@ -380,6 +270,78 @@ pub fn mixer_buffer_data(
     }
 
     Ok(())
+}
+
+/// Copies samples that already have the mixer's size, making 8-bit ones signed.
+fn copy_samples(data: &[u8], bpc: u32) -> Vec<u8> {
+    let mut samples = data.to_vec();
+    if bpc == 1 {
+        for byte in &mut samples {
+            *byte ^= 0x80;
+        }
+    }
+    samples
+}
+
+/// Converts samples between two `(bytes per channel, channels)` layouts. With
+/// more source than output channels, each output is the average of two inputs.
+fn convert_samples(
+    data: &[u8],
+    (src_bpc, src_chans): (u32, u32),
+    (dst_bpc, dst_chans): (u32, u32),
+) -> Vec<u8> {
+    let num_samples = data.len() / (src_bpc * src_chans) as usize;
+    let mut converted = Vec::with_capacity(num_samples * (dst_bpc * dst_chans) as usize);
+    let mut src_idx = 0;
+    let mut next_sample = || {
+        let sample = read_sample(data, src_idx, src_bpc);
+        src_idx += src_bpc as usize;
+        sample
+    };
+
+    for _ in 0..num_samples * dst_chans as usize {
+        let mut samp = next_sample();
+        if src_chans > dst_chans {
+            samp = (samp + next_sample()) / 2;
+        }
+        if src_bpc < dst_bpc {
+            samp <<= 8;
+        } else if src_bpc > dst_bpc {
+            samp >>= 8;
+        }
+        if dst_bpc == 2 {
+            converted.extend_from_slice(&(samp as i16).to_le_bytes());
+        } else {
+            converted.push(samp as i8 as u8);
+        }
+    }
+    converted
+}
+
+/// The signed sample at `at`, or silence past the end. 8-bit input is unsigned.
+fn read_sample(data: &[u8], at: usize, bpc: u32) -> i32 {
+    if bpc == 2 {
+        match data.get(at..at + 2) {
+            Some(&[low, high]) => i32::from(i16::from_le_bytes([low, high])),
+            _ => 0,
+        }
+    } else {
+        data.get(at).map_or(0, |&byte| i32::from(byte) - 128)
+    }
+}
+
+/// Reports the first few uploads, to show whether they hold any sound.
+fn log_upload(handle: usize, format: u32, freq: u32, mixer_freq: u32, converted: &[u8]) {
+    static BUF_DIAG: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let bd = BUF_DIAG.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    if bd < 5 {
+        let nz = converted.iter().position(|&b| b != 0);
+        let first_bytes: Vec<u8> = converted.iter().take(16).copied().collect();
+        eprintln!(
+            "[BUF_DATA#{}] handle={} src_fmt=0x{:x} freq={} mixer_freq={} data_len={} nonzero={:?} first16={:?}",
+            bd, handle, format, freq, mixer_freq, converted.len(), nz, first_bytes
+        );
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

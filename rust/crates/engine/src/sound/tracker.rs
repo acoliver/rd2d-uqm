@@ -70,6 +70,59 @@ fn words(data: &[u8], offset: usize) -> usize {
     usize::from(u16::from_be_bytes([data[offset], data[offset + 1]])) * 2
 }
 
+impl Note {
+    fn parse(bytes: &[u8; 4], sample_count: usize) -> DecodeResult<Self> {
+        let sample = usize::from((bytes[0] & 0xf0) | (bytes[2] >> 4));
+        if sample > sample_count {
+            return Err(invalid("MOD note references an absent sample"));
+        }
+        validate_effect(bytes[2] & 15, bytes[3])?;
+        Ok(Self {
+            sample,
+            period: (u16::from(bytes[0] & 15) << 8) | u16::from(bytes[1]),
+            effect: bytes[2] & 15,
+            argument: bytes[3],
+        })
+    }
+}
+
+impl Sample {
+    /// Reads a sample from its 30-byte header and its payload at `offset`.
+    fn parse(header: &[u8], data: &[u8], offset: usize) -> DecodeResult<Self> {
+        // A one-word sample is the MOD empty-instrument sentinel and has no payload.
+        let declared_length = words(header, 22);
+        let length = if declared_length > 2 {
+            declared_length
+        } else {
+            0
+        };
+        let volume = header[25];
+        if volume > 64 || header[24] > 15 {
+            return Err(invalid("invalid MOD sample volume or fine tune"));
+        }
+        let loop_start = words(header, 26);
+        let loop_length = words(header, 28);
+        if loop_length > 2 && loop_start + loop_length > length {
+            return Err(invalid("MOD sample loop exceeds sample"));
+        }
+        let fine_tune = if header[24] < 8 {
+            header[24] as i8
+        } else {
+            header[24] as i8 - 16
+        };
+        Ok(Self {
+            data: slice(data, offset, length)?
+                .iter()
+                .map(|value| *value as i8)
+                .collect(),
+            volume,
+            fine_tune,
+            loop_start,
+            loop_length,
+        })
+    }
+}
+
 impl Song {
     pub(super) fn parse(data: &[u8]) -> DecodeResult<Self> {
         let (channels, sample_count, header_size) = match data.get(1080..1084) {
@@ -98,19 +151,7 @@ impl Song {
                     .as_chunks::<4>()
                     .0
                     .iter()
-                    .map(|bytes| {
-                        let sample = usize::from((bytes[0] & 0xf0) | (bytes[2] >> 4));
-                        if sample > sample_count {
-                            return Err(invalid("MOD note references an absent sample"));
-                        }
-                        validate_effect(bytes[2] & 15, bytes[3])?;
-                        Ok(Note {
-                            sample,
-                            period: (u16::from(bytes[0] & 15) << 8) | u16::from(bytes[1]),
-                            effect: bytes[2] & 15,
-                            argument: bytes[3],
-                        })
-                    })
+                    .map(|bytes| Note::parse(bytes, sample_count))
                     .collect::<DecodeResult<Vec<_>>>()
             })
             .collect::<DecodeResult<Vec<_>>>()?;
@@ -118,38 +159,9 @@ impl Song {
         let mut samples = Vec::with_capacity(sample_count);
         for index in 0..sample_count {
             let header = &data[20 + index * 30..50 + index * 30];
-            // A one-word sample is the MOD empty-instrument sentinel and has no payload.
-            let declared_length = words(header, 22);
-            let length = if declared_length > 2 {
-                declared_length
-            } else {
-                0
-            };
-            let volume = header[25];
-            if volume > 64 || header[24] > 15 {
-                return Err(invalid("invalid MOD sample volume or fine tune"));
-            }
-            let loop_start = words(header, 26);
-            let loop_length = words(header, 28);
-            if loop_length > 2 && loop_start + loop_length > length {
-                return Err(invalid("MOD sample loop exceeds sample"));
-            }
-            let fine_tune = if header[24] < 8 {
-                header[24] as i8
-            } else {
-                header[24] as i8 - 16
-            };
-            samples.push(Sample {
-                data: slice(data, offset, length)?
-                    .iter()
-                    .map(|value| *value as i8)
-                    .collect(),
-                volume,
-                fine_tune,
-                loop_start,
-                loop_length,
-            });
-            offset += length;
+            let sample = Sample::parse(header, data, offset)?;
+            offset += sample.data.len();
+            samples.push(sample);
         }
         Ok(Self {
             samples,
