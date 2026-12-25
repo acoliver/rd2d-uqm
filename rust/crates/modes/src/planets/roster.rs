@@ -15,6 +15,21 @@ const SHIP_POS: [(i16, i16); 12] = [
     (45, 110),
 ];
 
+/// The ship beside `current`, in the column across.
+fn other_column(positions: &[(i16, i16)], current: usize) -> usize {
+    let count = positions.len();
+    let top_right = (count + 1) >> 1;
+    if current == top_right - 1 {
+        return count - 1;
+    }
+    if current >= top_right {
+        let next = current - top_right;
+        return next + usize::from(positions[next].1 < positions[current].1);
+    }
+    let next = current + top_right;
+    next - usize::from(next != top_right && positions[next].1 > positions[current].1)
+}
+
 fn navigate(
     positions: &[(i16, i16)],
     current: usize,
@@ -28,19 +43,7 @@ fn navigate(
     if count < 2 {
         return next;
     } else if horizontal {
-        if next == top_right - 1 {
-            next = count - 1;
-        } else if next >= top_right {
-            next -= top_right;
-            if positions[next].1 < positions[current].1 {
-                next += 1;
-            }
-        } else {
-            next += top_right;
-            if next != top_right && positions[next].1 > positions[current].1 {
-                next -= 1;
-            }
-        }
+        next = other_column(positions, current);
     } else if down {
         next += 1;
         if next == count {

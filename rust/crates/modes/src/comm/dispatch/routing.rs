@@ -2,6 +2,7 @@ use super::super::lifecycle::DialogueKind;
 use uqm_engine::species::{conv, ship};
 use uqm_engine::{StoryKey, World};
 
+#[derive(Clone, Copy)]
 struct Route {
     external_id: u32,
     ship: u8,
@@ -17,14 +18,15 @@ macro_rules! conversations {
         impl Conversation {
             const ALL: [Self; [$(Self::$name),+].len()] = [$(Self::$name),+];
 
+            /// In declaration order, so a conversation's discriminant is its index.
+            const ROUTES: [Route; Self::ALL.len()] = [$(Route {
+                external_id: conv::$external,
+                ship: ship::$ship,
+                first_script: DialogueKind::$script,
+            }),+];
+
             const fn route(self) -> Route {
-                match self {
-                    $(Self::$name => Route {
-                        external_id: conv::$external,
-                        ship: ship::$ship,
-                        first_script: DialogueKind::$script,
-                    }),+
-                }
+                Self::ROUTES[self as usize]
             }
 
             pub const fn external_id(self) -> u32 { self.route().external_id }

@@ -1,5 +1,6 @@
 //! Command paths must bind to the retained inputs, never the source checkout.
-use super::{valid_bound_command_path, NativeRetainedInput, NativeWindowProofError};
+use super::files::valid_bound_command_path;
+use super::{NativeRetainedInput, NativeWindowProofError};
 use std::path::Path;
 
 pub(super) fn validate_command_paths(

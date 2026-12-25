@@ -73,119 +73,10 @@ pub fn seed_universe(
     context.with_batch(|| {
         let ox = (universe.x as i32 * 56 / 756 - 28) as i16;
         let oy = ((9999 - universe.y as i32) * 53 / 600 - 26) as i16;
-        let side = get(cx.world, StoryKey::ARILOU_SPACE_SIDE);
         grid(&context, universe.x, universe.y, ox, oy);
-        let mut last = None;
-        while let Some(star) = find_star_id(cx.world, catalog, last, universe, XOFFS, YOFFS) {
-            last = Some(star);
-            let point = catalog[star.0].star_pt;
-            let mut kind = (catalog[star.0].star_type >> 3) & 3;
-            if side >= 2 && point.x == ARILOU_HOME_X as i16 && point.y == ARILOU_HOME_Y as i16 {
-                kind = SUPER_GIANT_STAR;
-            }
-            draw(
-                &context,
-                cx.relative_frame(blip.view(), kind as i16 + 2),
-                radar(point, ox, oy),
-            );
-        }
-        let (portals, count) = super::portal::portals(cx.world, cx.kernel, universe);
-        if count != 0 {
-            for i in (0..count).rev() {
-                let (point, index) = portals[i];
-                let sx = point.x.wrapping_sub(universe.x).wrapping_add(XOFFS);
-                let sy = point.y.wrapping_sub(universe.y).wrapping_add(YOFFS);
-                if sx < 0 || sy < 0 || sx >= XOFFS * 2 || sy >= YOFFS * 2 {
-                    continue;
-                }
-                draw(
-                    &context,
-                    cx.absolute_frame(stars.view(), 95),
-                    radar(point, ox, oy),
-                );
-                if (point.x as i32 - universe.x as i32).abs() > XOFFS as i32 / 12
-                    || (point.y as i32 - universe.y as i32).abs() > YOFFS as i32 / 12
-                {
-                    continue;
-                }
-                let Some(element) = allocate(cx, point) else {
-                    continue;
-                };
-                cx.set_frame(
-                    element,
-                    false,
-                    cx.absolute_frame(
-                        Frame::retain(
-                            &cx.kernel.renderer,
-                            cx.kernel.hyperstars
-                                [1 + (get(cx.world, StoryKey::ARILOU_SPACE_SIDE) >> 1) as usize],
-                        )
-                        .view(),
-                        index,
-                    ),
-                );
-                cx.element_mut(element).pre = None;
-                cx.element_mut(element).post = None;
-                cx.element_mut(element).collide = Some(CollisionHook::new(
-                    "navigation::hyper_transition::portal_collision",
-                    portal_collision,
-                ));
-                cx.setup_element(element);
-                if side == 1 || side == 2 {
-                    cx.element_mut(element).death = Some(ElementHook::new(
-                        "navigation::hyper_transition::portal_death",
-                        portal_death,
-                    ));
-                } else {
-                    cx.element_mut(element).death = None;
-                    cx.set_intersect_frame(element, cx.retreat_frame(stars.view()));
-                }
-                let head = cx.elements().head();
-                cx.insert_before(element, head);
-            }
-        }
-        let mut last = None;
-        while let Some(star) = find_star_id(cx.world, catalog, last, universe, XOFFS, YOFFS) {
-            last = Some(star);
-            let point = catalog[star.0].star_pt;
-            if (point.x as i32 - universe.x as i32).abs() > XOFFS as i32 / 12
-                || (point.y as i32 - universe.y as i32).abs() > YOFFS as i32 / 12
-            {
-                continue;
-            }
-            let Some(element) = allocate(cx, point) else {
-                continue;
-            };
-            let kind = catalog[star.0].star_type;
-            cx.set_frame(
-                element,
-                false,
-                cx.absolute_frame(
-                    Frame::retain(
-                        &cx.kernel.renderer,
-                        cx.kernel.hyperstars
-                            [1 + (get(cx.world, StoryKey::ARILOU_SPACE_SIDE) >> 1) as usize],
-                    )
-                    .view(),
-                    (((kind >> 3) & 3) as u16 * u16::from(NUM_STAR_COLORS)) + (kind >> 5) as u16,
-                ),
-            );
-            cx.element_mut(element).pre = None;
-            cx.element_mut(element).post = None;
-            cx.element_mut(element).collide = Some(STAR_COLLISION);
-            cx.setup_element(element);
-            if Some(star) == cx.world.current_star && get(cx.world, StoryKey::PORTAL_COUNTER) == 0 {
-                cx.element_mut(element).death = Some(ElementHook::new(
-                    "navigation::hyper_transition::star_death",
-                    star_death,
-                ));
-            } else {
-                cx.element_mut(element).death = None;
-                cx.set_intersect_frame(element, cx.retreat_frame(stars.view()));
-            }
-            let head = cx.elements().head();
-            cx.insert_before(element, head);
-        }
+        draw_stars(cx, catalog, &context, &blip, universe, (ox, oy));
+        add_portals(cx, &context, &stars, universe, (ox, oy));
+        add_stars(cx, catalog, &stars, universe);
         process_all(cx, universe, ox, oy);
         draw(&context, blip, Point { x: 28, y: 26 });
         draw_border(&context);
@@ -200,6 +91,135 @@ pub fn seed_universe(
         Some(universe)
     } else {
         None
+    }
+}
+
+fn is_near(point: Point, universe: Point) -> bool {
+    (point.x as i32 - universe.x as i32).abs() <= XOFFS as i32 / 12
+        && (point.y as i32 - universe.y as i32).abs() <= YOFFS as i32 / 12
+}
+
+fn hyperstar_frame(cx: &Cx<'_>, index: u16) -> Frame {
+    let side = get(cx.world, StoryKey::ARILOU_SPACE_SIDE) >> 1;
+    let source = cx.kernel.hyperstars[1 + usize::from(side)];
+    cx.absolute_frame(Frame::retain(&cx.kernel.renderer, source).view(), index)
+}
+
+fn draw_stars(
+    cx: &Cx<'_>,
+    catalog: &[uqm_engine::world::CStarDesc; uqm_engine::world::CATALOG_LEN],
+    context: &ContextLease,
+    blip: &Frame,
+    universe: Point,
+    (ox, oy): (i16, i16),
+) {
+    let side = get(cx.world, StoryKey::ARILOU_SPACE_SIDE);
+    let mut last = None;
+    while let Some(star) = find_star_id(cx.world, catalog, last, universe, XOFFS, YOFFS) {
+        last = Some(star);
+        let point = catalog[star.0].star_pt;
+        let mut kind = (catalog[star.0].star_type >> 3) & 3;
+        if side >= 2 && point.x == ARILOU_HOME_X as i16 && point.y == ARILOU_HOME_Y as i16 {
+            kind = SUPER_GIANT_STAR;
+        }
+        draw(
+            context,
+            cx.relative_frame(blip.view(), kind as i16 + 2),
+            radar(point, ox, oy),
+        );
+    }
+}
+
+/// Draws the portals in radar range and adds an element for each nearby one.
+fn add_portals(
+    cx: &mut Cx<'_>,
+    context: &ContextLease,
+    stars: &Frame,
+    universe: Point,
+    (ox, oy): (i16, i16),
+) {
+    let side = get(cx.world, StoryKey::ARILOU_SPACE_SIDE);
+    let (portals, count) = super::portal::portals(cx.world, cx.kernel, universe);
+    for &(point, index) in portals[..count].iter().rev() {
+        let sx = point.x.wrapping_sub(universe.x).wrapping_add(XOFFS);
+        let sy = point.y.wrapping_sub(universe.y).wrapping_add(YOFFS);
+        if sx < 0 || sy < 0 || sx >= XOFFS * 2 || sy >= YOFFS * 2 {
+            continue;
+        }
+        draw(
+            context,
+            cx.absolute_frame(stars.view(), 95),
+            radar(point, ox, oy),
+        );
+        if !is_near(point, universe) {
+            continue;
+        }
+        let Some(element) = allocate(cx, point) else {
+            continue;
+        };
+        cx.set_frame(element, false, hyperstar_frame(cx, index));
+        cx.element_mut(element).pre = None;
+        cx.element_mut(element).post = None;
+        cx.element_mut(element).collide = Some(CollisionHook::new(
+            "navigation::hyper_transition::portal_collision",
+            portal_collision,
+        ));
+        cx.setup_element(element);
+        if side == 1 || side == 2 {
+            cx.element_mut(element).death = Some(ElementHook::new(
+                "navigation::hyper_transition::portal_death",
+                portal_death,
+            ));
+        } else {
+            cx.element_mut(element).death = None;
+            cx.set_intersect_frame(element, cx.retreat_frame(stars.view()));
+        }
+        let head = cx.elements().head();
+        cx.insert_before(element, head);
+    }
+}
+
+/// Adds an element for each star near the flagship.
+fn add_stars(
+    cx: &mut Cx<'_>,
+    catalog: &[uqm_engine::world::CStarDesc; uqm_engine::world::CATALOG_LEN],
+    stars: &Frame,
+    universe: Point,
+) {
+    let mut last = None;
+    while let Some(star) = find_star_id(cx.world, catalog, last, universe, XOFFS, YOFFS) {
+        last = Some(star);
+        let point = catalog[star.0].star_pt;
+        if !is_near(point, universe) {
+            continue;
+        }
+        let Some(element) = allocate(cx, point) else {
+            continue;
+        };
+        let kind = catalog[star.0].star_type;
+        cx.set_frame(
+            element,
+            false,
+            hyperstar_frame(
+                cx,
+                (((kind >> 3) & 3) as u16 * u16::from(NUM_STAR_COLORS)) + (kind >> 5) as u16,
+            ),
+        );
+        cx.element_mut(element).pre = None;
+        cx.element_mut(element).post = None;
+        cx.element_mut(element).collide = Some(STAR_COLLISION);
+        cx.setup_element(element);
+        if Some(star) == cx.world.current_star && get(cx.world, StoryKey::PORTAL_COUNTER) == 0 {
+            cx.element_mut(element).death = Some(ElementHook::new(
+                "navigation::hyper_transition::star_death",
+                star_death,
+            ));
+        } else {
+            cx.element_mut(element).death = None;
+            cx.set_intersect_frame(element, cx.retreat_frame(stars.view()));
+        }
+        let head = cx.elements().head();
+        cx.insert_before(element, head);
     }
 }
 

@@ -396,51 +396,61 @@ impl<A: DialogueHost<Handler>> Commander<'_, A> {
                 self.0.disable(r);
             }
         }
-        for info in [info_first, !info_first] {
-            if info {
-                for phrase in [
-                    FIRST_GIVE_INFO,
-                    WHATS_THIS_STARBASE,
-                    WHAT_ABOUT_EARTH,
-                    WHERE_ARE_URQUAN,
-                    WHAT_WAS_RED_THING,
-                ] {
-                    if self.0.enabled(phrase) {
-                        self.offer(
-                            phrase,
-                            if phrase == WHAT_WAS_RED_THING {
-                                Handler::TellProbe
-                            } else {
-                                Handler::RevealSelf
-                            },
-                        );
-                        break;
-                    }
-                }
-            } else if self.0.enabled(WE_ARE_VINDICATOR0) {
-                self.0.response(
-                    WE_ARE_VINDICATOR0,
-                    Handler::RevealSelf,
-                    &[
-                        TextFragment::phrase(WE_ARE_VINDICATOR0),
-                        TextFragment::Name(Name::Commander),
-                        TextFragment::phrase(WE_ARE_VINDICATOR1),
-                        TextFragment::Name(Name::Ship),
-                        TextFragment::phrase(WE_ARE_VINDICATOR2),
-                    ],
-                );
-            } else if self.0.enabled(OUR_MISSION_WAS_SECRET) {
-                self.offer(OUR_MISSION_WAS_SECRET, Handler::RevealSelf);
-            } else {
+        if info_first {
+            self.offer_information();
+            self.offer_identity();
+        } else {
+            self.offer_identity();
+            self.offer_information();
+        }
+    }
+
+    fn offer_information(&mut self) {
+        for phrase in [
+            FIRST_GIVE_INFO,
+            WHATS_THIS_STARBASE,
+            WHAT_ABOUT_EARTH,
+            WHERE_ARE_URQUAN,
+            WHAT_WAS_RED_THING,
+        ] {
+            if self.0.enabled(phrase) {
                 self.offer(
-                    WE_ARE_HERE_TO_HELP,
-                    if self.0.get(StoryKey::MOONBASE_DESTROYED) == 0 {
-                        Handler::TellMoonBase
+                    phrase,
+                    if phrase == WHAT_WAS_RED_THING {
+                        Handler::TellProbe
                     } else {
-                        Handler::BaseDestroyed
+                        Handler::RevealSelf
                     },
                 );
+                break;
             }
+        }
+    }
+
+    fn offer_identity(&mut self) {
+        if self.0.enabled(WE_ARE_VINDICATOR0) {
+            self.0.response(
+                WE_ARE_VINDICATOR0,
+                Handler::RevealSelf,
+                &[
+                    TextFragment::phrase(WE_ARE_VINDICATOR0),
+                    TextFragment::Name(Name::Commander),
+                    TextFragment::phrase(WE_ARE_VINDICATOR1),
+                    TextFragment::Name(Name::Ship),
+                    TextFragment::phrase(WE_ARE_VINDICATOR2),
+                ],
+            );
+        } else if self.0.enabled(OUR_MISSION_WAS_SECRET) {
+            self.offer(OUR_MISSION_WAS_SECRET, Handler::RevealSelf);
+        } else {
+            self.offer(
+                WE_ARE_HERE_TO_HELP,
+                if self.0.get(StoryKey::MOONBASE_DESTROYED) == 0 {
+                    Handler::TellMoonBase
+                } else {
+                    Handler::BaseDestroyed
+                },
+            );
         }
     }
 

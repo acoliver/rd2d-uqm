@@ -67,50 +67,36 @@ fn expand_env_vars(input: &str) -> String {
 /// Expand `$VAR` and `${VAR}` references using `std::env::var`.
 fn expand_dollar_vars(input: &str) -> String {
     let mut result = String::with_capacity(input.len());
-    let bytes = input.as_bytes();
-    let mut i = 0;
-
-    while i < bytes.len() {
-        if bytes[i] == b'$' {
-            if i + 1 < bytes.len() && bytes[i + 1] == b'{' {
-                // ${VAR}
-                if let Some(end) = input[i + 2..].find('}') {
-                    let var_name = &input[i + 2..i + 2 + end];
-                    if let Ok(val) = std::env::var(var_name) {
-                        result.push_str(&val);
-                    }
-                    i = i + 2 + end + 1;
-                    continue;
-                }
-            } else if i + 1 < bytes.len()
-                && (bytes[i + 1].is_ascii_alphabetic() || bytes[i + 1] == b'_')
-            {
-                // $VAR (no braces)
-                let start = i + 1;
-                let mut end = start;
-                while end < bytes.len()
-                    && (bytes[end].is_ascii_alphanumeric() || bytes[end] == b'_')
-                {
-                    end += 1;
-                }
-                let var_name = &input[start..end];
-                if let Ok(val) = std::env::var(var_name) {
-                    result.push_str(&val);
-                }
-                i = end;
-                continue;
-            }
-        }
-        // `i` only ever advances over ASCII delimiters or whole characters,
-        // so it always sits on a char boundary and multi-byte text survives.
-        let Some(ch) = input[i..].chars().next() else {
-            break;
+    let mut rest = input;
+    while let Some(dollar) = rest.find('$') {
+        result.push_str(&rest[..dollar]);
+        rest = &rest[dollar + 1..];
+        let Some((name, length)) = variable_name(rest) else {
+            result.push('$');
+            continue;
         };
-        result.push(ch);
-        i += ch.len_utf8();
+        if let Ok(value) = std::env::var(name) {
+            result.push_str(&value);
+        }
+        rest = &rest[length..];
     }
-
+    result.push_str(rest);
     result
+}
+
+/// The `VAR` or `{VAR}` that follows a dollar sign, and how many bytes it takes up.
+fn variable_name(text: &str) -> Option<(&str, usize)> {
+    if let Some(braced) = text.strip_prefix('{') {
+        let end = braced.find('}')?;
+        return Some((&braced[..end], end + 2));
+    }
+    if text.starts_with(|first: char| first.is_ascii_digit()) {
+        return None;
+    }
+    let end = text
+        .find(|ch: char| !ch.is_ascii_alphanumeric() && ch != '_')
+        .unwrap_or(text.len());
+    (end > 0).then(|| (&text[..end], end))
 }
 
 /// Mount every `.zip` / `.uqm` archive found in `dir` at `point`.

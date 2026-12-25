@@ -11,16 +11,14 @@
 
 use crate::sound::session::state as session;
 use std::sync::atomic::Ordering;
-use std::sync::{Arc, Weak};
+use std::sync::Arc;
 use std::time::Duration;
 
 use parking_lot::Mutex;
 
-use super::decoder::DecodeError;
 #[cfg(test)]
 use super::decoder::Decoder;
 use super::formats::AudioFormat;
-use super::mixer::buffer as mixer_buffer;
 use super::mixer::mix as mixer_mix;
 use super::mixer::source as mixer_source;
 use super::music;
@@ -28,17 +26,27 @@ use super::types::*;
 
 mod engine;
 mod output;
+mod pass;
 pub(super) use engine::StreamEngine;
 mod retirement;
 mod samples;
+mod scope;
 mod start;
 use output::MixerPump;
+use pass::process_source_stream;
+#[cfg(test)]
+use pass::{execute_deferred_callbacks, DeferredCallback};
+use samples::playing_stream_identity;
 pub(super) use samples::{assert_sample_session, create_stream_cursor};
 pub use samples::{
     create_sound_sample, destroy_sound_sample, get_sound_sample_data, get_sound_sample_decoder,
     set_sound_sample_callbacks, set_sound_sample_data,
 };
-use samples::{current_stream, decode_buffer, playing_stream_identity};
+use scope::add_scope_data;
+pub use scope::graph_foreground_stream;
+pub(super) use scope::AgcState;
+#[cfg(test)]
+use scope::{read_scope_sample, remove_scope_data, AGC_PAGE_COUNT, DEF_PAGE_MAX};
 
 pub use retirement::uninit_stream_decoder;
 
@@ -275,213 +283,6 @@ pub fn clear_buffer_tag(tag: &mut SoundTag) {
 }
 
 // =============================================================================
-// Scope / Oscilloscope (spec §3.1.3, §3.1.5)
-// =============================================================================
-
-/// Generate oscilloscope waveform data for the foreground stream.
-///
-/// Reads from the scope ring buffer of the active speech or music source.
-/// Returns the number of samples written to `data`.
-/// AGC page count for oscilloscope.
-const AGC_PAGE_COUNT: usize = 16;
-/// AGC frame count per page.
-const AGC_FRAME_COUNT: usize = 8;
-/// Default page max for AGC initialization.
-#[cfg(any(feature = "audio_heart", test, feature = "test-support"))]
-const DEF_PAGE_MAX: i32 = 28000;
-/// VAD minimum energy threshold.
-const VAD_MIN_ENERGY: i32 = 100;
-
-/// Static AGC state matching C's `static` variables in `GraphForegroundStream`.
-/// Persists across calls for smooth waveform normalization.
-pub(super) struct AgcState {
-    page_sum: i32,
-    pages: [i32; AGC_PAGE_COUNT],
-    page_head: usize,
-    frame_sum: i32,
-    frames: i32,
-    avg_amp: i32,
-}
-
-impl AgcState {
-    #[cfg(any(feature = "audio_heart", test, feature = "test-support"))]
-    pub(super) fn new() -> Self {
-        AgcState {
-            page_sum: DEF_PAGE_MAX * AGC_PAGE_COUNT as i32,
-            pages: [DEF_PAGE_MAX; AGC_PAGE_COUNT],
-            page_head: 0,
-            frame_sum: 0,
-            frames: 0,
-            avg_amp: DEF_PAGE_MAX,
-        }
-    }
-}
-
-pub fn graph_foreground_stream(
-    data: &mut [u8],
-    width: usize,
-    height: usize,
-    want_speech: bool,
-) -> usize {
-    // Match C GraphForegroundStream source selection semantics:
-    // prefer speech only when requested and actually available (non-null decoder).
-    let source_idx = if want_speech {
-        let speech = get_source(SPEECH_SOURCE);
-        let speech_available = speech
-            .as_ref()
-            .map(|s| {
-                s.sample
-                    .as_ref()
-                    .map(|sa| {
-                        let sample = sa.lock();
-                        sample
-                            .decoder
-                            .as_ref()
-                            .map(|d| !d.is_null())
-                            .unwrap_or(false)
-                    })
-                    .unwrap_or(false)
-            })
-            .unwrap_or(false);
-        if speech_available {
-            SPEECH_SOURCE
-        } else {
-            MUSIC_SOURCE
-        }
-    } else {
-        MUSIC_SOURCE
-    };
-
-    let source = match get_source(source_idx) {
-        Ok(s) => s,
-        Err(_) => return 0,
-    };
-
-    if !source.stream_should_be_playing
-        || source.sample.is_none()
-        || source.sbuffer.is_none()
-        || source.sbuf_size == 0
-    {
-        return 0;
-    }
-
-    let sample_arc = match source.sample.as_ref() {
-        Some(s) => s,
-        None => return 0,
-    };
-    let sample = sample_arc.lock();
-    let decoder = match sample.decoder.as_ref() {
-        Some(d) => d,
-        None => return 0,
-    };
-
-    let sbuf = match source.sbuffer.as_ref() {
-        Some(b) => b,
-        None => return 0,
-    };
-    let sbuf_size = source.sbuf_size as usize;
-
-    // Determine channel/sample geometry (matching C's audio_GetFormatInfo)
-    let channels = decoder.format().channels();
-    let sample_size = if decoder.format().is_16bit() { 2 } else { 1 };
-    let full_sample = channels * sample_size;
-
-    // Step: 1 for speech, 4 for music (in 11025Hz units), scaled to source freq
-    let base_step: usize = if source_idx == SPEECH_SOURCE { 1 } else { 4 };
-    let step = {
-        let s = decoder.frequency() as usize * base_step / 11025;
-        (if s == 0 { 1 } else { s }) * full_sample
-    };
-
-    // Compute read position from scope head + time delta
-    let delta_time = get_time_counter().wrapping_sub(source.sbuf_lasttime);
-    let delta_bytes = (delta_time as u64 * decoder.frequency() as u64 * full_sample as u64
-        / ONE_SECOND as u64) as u32;
-    // Align delta to sample boundary
-    let delta_aligned = delta_bytes & !(full_sample as u32 - 1);
-    let mut read_pos =
-        ((source.sbuf_head + delta_aligned.min(source.sbuf_size)) % source.sbuf_size) as usize;
-
-    let mut agc = session().agc.lock_arc();
-    let target_amp = (height as i32 >> 1) >> 1;
-    let scale = if agc.avg_amp > 0 {
-        agc.avg_amp / target_amp.max(1)
-    } else {
-        1
-    };
-    let scale = scale.max(1);
-
-    let mut max_a: i32 = 0;
-    let mut energy: i64 = 0;
-    let count = width.min(data.len());
-
-    for point in data.iter_mut().take(count) {
-        // Read and sum channels (matching C: s += readSoundSample for each channel)
-        let mut s: i32 = read_scope_sample(sbuf, read_pos, sbuf_size, sample_size) as i32;
-        if channels > 1 {
-            s += read_scope_sample(sbuf, read_pos + sample_size, sbuf_size, sample_size) as i32;
-        }
-
-        energy += (s as i64 * s as i64) / 0x10000;
-        let t = s.abs();
-        if t > max_a {
-            max_a = t;
-        }
-
-        // Scale and center (matching C: s = (s / scale) + (height >> 1))
-        let y = (s / scale) + (height as i32 >> 1);
-        let y = y.clamp(0, height as i32 - 1);
-        *point = y as u8;
-
-        read_pos = (read_pos + step) % sbuf_size;
-    }
-    if count > 0 {
-        energy /= count as i64;
-    }
-
-    // AGC update (matching C: VAD + page/frame accumulation)
-    if energy > VAD_MIN_ENERGY as i64 {
-        agc.frame_sum += max_a;
-        agc.frames += 1;
-        if agc.frames >= AGC_FRAME_COUNT as i32 {
-            agc.frame_sum /= AGC_FRAME_COUNT as i32;
-            let head = agc.page_head;
-            let frame_avg = agc.frame_sum;
-            agc.page_sum -= agc.pages[head];
-            agc.page_sum += frame_avg;
-            agc.pages[head] = frame_avg;
-            agc.page_head = (head + 1) % AGC_PAGE_COUNT;
-            agc.frame_sum = 0;
-            agc.frames = 0;
-            agc.avg_amp = agc.page_sum / AGC_PAGE_COUNT as i32;
-        }
-    }
-
-    // Return 1 on success (matching C convention, not width)
-    if count > 0 {
-        1
-    } else {
-        0
-    }
-}
-
-/// Read a single sample from the scope ring buffer.
-/// `sample_size` is 1 for 8-bit, 2 for 16-bit (matching C's readSoundSample).
-fn read_scope_sample(buffer: &[u8], pos: usize, size: usize, sample_size: usize) -> i16 {
-    if size == 0 {
-        return 0;
-    }
-    if sample_size <= 1 {
-        let val = buffer[pos % size] as i16;
-        (val - 128) << 8
-    } else {
-        let lo = buffer[pos % size] as i16;
-        let hi = buffer[(pos + 1) % size] as i16;
-        lo | (hi << 8)
-    }
-}
-
-// =============================================================================
 // Fade (spec §3.1.3)
 // =============================================================================
 
@@ -670,318 +471,6 @@ fn consume_replay_frames(frames: u64) {
     process_decoder_pass(true);
 }
 
-/// Deferred callback actions collected during source processing.
-enum DeferredCallback {
-    EndStream,
-    EndChunk { buf_handle: usize },
-    TaggedBuffer { buf_handle: usize, tag_data: usize },
-    QueueBuffer { buf_handle: usize },
-}
-
-/// Process one source's stream: decode, buffer, queue.
-fn process_source_stream(source_index: usize, stream: &Weak<Mutex<SoundSample>>, replay: bool) {
-    let mut deferred: Vec<DeferredCallback> = Vec::new();
-
-    {
-        let mut source = match session().sources.get(source_index) {
-            Some(s) => s.lock_arc(),
-            None => return,
-        };
-        // The decoder thread captured `stream` under an earlier lock of this
-        // source. C holds stream_mutex from that check through the processing; here
-        // the lock is released in between, so a stop or a new stream may have won
-        // the source since. Without this recheck the stale pass would queue buffers
-        // and set stream_should_be_playing again, restarting a stopped stream.
-        // `sample_arc` is dropped before `source` on every path.
-        let Some(sample_arc) =
-            current_stream(&source, stream).filter(|_| source.stream_should_be_playing)
-        else {
-            return;
-        };
-        let mut sample = sample_arc.lock();
-
-        let processed = mixer_source::mixer_source_status(source.handle)
-            .map(|status| status.processed)
-            .unwrap_or(0);
-
-        if processed == 0 {
-            if super::replay_audio::source_may_have_drained(source.handle, replay) {
-                let queued = mixer_source::mixer_source_status(source.handle)
-                    .map(|status| status.queued)
-                    .unwrap_or(0);
-                if queued == 0 {
-                    // If a decoder still exists, try to keep feeding the stream before ending.
-                    if sample.decoder.is_some() {
-                        let mut did_queue = false;
-                        let sample_buffers = sample.buffers.clone();
-                        for buf_handle in sample_buffers {
-                            let (freq, format, n, buf) = {
-                                let looping = sample.looping;
-                                let decoder = match sample.decoder.as_mut() {
-                                    Some(d) => d,
-                                    None => break,
-                                };
-                                let mut buf = vec![0u8; decoder.buffer_size()];
-                                let (freq, format) = (decoder.frequency(), decoder.format());
-                                let n = match decode_buffer(decoder.as_mut(), looping, &mut buf) {
-                                    Ok(n) => n,
-                                    Err(DecodeError::EndOfFile) => {
-                                        deferred.push(DeferredCallback::EndChunk { buf_handle });
-                                        0
-                                    }
-                                    Err(_) => 0,
-                                };
-                                (freq, format, n, buf)
-                            };
-
-                            if n > 0 {
-                                let mixer_freq = mixer_mix::mixer_get_frequency();
-                                let mixer_fmt = mixer_mix::mixer_get_format();
-                                let mix_format = audio_format_to_mixer(format);
-                                let _ = mixer_buffer::mixer_buffer_data(
-                                    buf_handle,
-                                    mix_format,
-                                    &buf[..n],
-                                    freq,
-                                    mixer_freq,
-                                    mixer_fmt,
-                                );
-                                let _ = mixer_source::mixer_source_queue_buffers(
-                                    source.handle,
-                                    &[buf_handle],
-                                );
-                                source.last_q_buf = buf_handle;
-                                source.queued_buf_sizes.push_back(n);
-                                deferred.push(DeferredCallback::QueueBuffer { buf_handle });
-                                did_queue = true;
-                            }
-                        }
-
-                        if did_queue {
-                            source.stream_should_be_playing = true;
-                            let _ = mixer_source::mixer_source_play(source.handle);
-                            drop(sample);
-                            drop(sample_arc);
-                            drop(source);
-                            execute_deferred_callbacks(deferred, stream, source_index);
-                            return;
-                        }
-                    }
-
-                    source.stream_should_be_playing = false;
-                    deferred.push(DeferredCallback::EndStream);
-                }
-            }
-            // Drop locks, execute deferred
-            drop(sample);
-            drop(sample_arc);
-            drop(source);
-            execute_deferred_callbacks(deferred, stream, source_index);
-            return;
-        }
-
-        // Match C process_stream (stream.c:392-504) exactly:
-        //   1. Unqueue buffer
-        //   2. Process tagged buffer callback
-        //   3. Remove scope data
-        //   4. Check decoder->error from PREVIOUS decode (persistent state)
-        //      - If EOF: call OnEndChunk(sample, last_q_buf), get new decoder
-        //   5. Decode with (possibly new) decoder
-        //   6. BufferData + Queue the buffer
-        //   7. Update last_q_buf, fire OnQueueBuffer
-        //
-        // In C, decoder->error is persistent on the decoder struct. When
-        // SoundDecoder_Decode returns partial bytes at EOF, those bytes ARE
-        // queued, and decoder->error == EOF is only checked next iteration.
-        // In Rust, decode() returns Err(EndOfFile) with no bytes, so we must
-        // handle EOF immediately: fire EndChunk, get new decoder, re-decode.
-        for _ in 0..processed {
-            let unqueued = mixer_source::mixer_source_unqueue_buffers(source.handle, 1);
-            let buf_handle = match unqueued {
-                Ok(bufs) if !bufs.is_empty() => bufs[0],
-                _ => break,
-            };
-
-            // Check for tagged buffer
-            if find_tagged_buffer_internal(&sample, buf_handle).is_some() {
-                let tag_data = sample
-                    .buffer_tags
-                    .iter()
-                    .filter_map(|t| t.as_ref())
-                    .find(|t| t.buf_handle == buf_handle)
-                    .map(|t| t.data)
-                    .unwrap_or(0);
-                deferred.push(DeferredCallback::TaggedBuffer {
-                    buf_handle,
-                    tag_data,
-                });
-            }
-
-            // Scope remove — use actual decoded size tracked per buffer
-            if source.sbuffer.is_some() {
-                let buf_bytes = source.queued_buf_sizes.pop_front().unwrap_or(BUFFER_SIZE);
-                remove_scope_data(&mut source, buf_bytes);
-            }
-
-            let looping = sample.looping;
-            let Some(decoder) = sample.decoder.as_mut() else {
-                continue;
-            };
-
-            // Decode into the unqueued buffer
-            let mut buf = vec![0u8; decoder.buffer_size()];
-
-            let n = match decode_buffer(decoder.as_mut(), looping, &mut buf) {
-                Ok(0) => {
-                    // No data decoded — buffer lost (C comment: "should never get here")
-                    continue;
-                }
-                Ok(n) => n,
-                Err(DecodeError::EndOfFile) => {
-                    // Decoder reached EOF. In C, decoder->error == EOF is checked
-                    // at the START of the next iteration. But since our decode()
-                    // returns no partial bytes, we handle it NOW: fire OnEndChunk
-                    // to get a new decoder, then re-decode with it.
-                    if source.end_chunk_failed {
-                        continue;
-                    }
-
-                    let end_chunk_buf = source.last_q_buf;
-                    let mut cbs = sample.callbacks.take();
-                    let replaced = if let Some(ref mut cb) = cbs {
-                        cb.on_end_chunk(&mut sample, end_chunk_buf)
-                    } else {
-                        false
-                    };
-                    sample.callbacks = cbs;
-
-                    if !replaced {
-                        source.end_chunk_failed = true;
-                        continue;
-                    }
-
-                    // OnEndChunk succeeded — new decoder set. Now decode with it.
-                    if let Some(new_dec) = sample.decoder.as_mut() {
-                        match new_dec.decode(&mut buf) {
-                            Ok(0) => continue,
-                            Ok(n) => n,
-                            Err(DecodeError::EndOfFile) => {
-                                // New decoder also immediately EOF — mark failed
-                                source.end_chunk_failed = true;
-                                continue;
-                            }
-                            Err(_) => {
-                                source.stream_should_be_playing = false;
-                                break;
-                            }
-                        }
-                    } else {
-                        continue;
-                    }
-                }
-                Err(_) => {
-                    source.stream_should_be_playing = false;
-                    break;
-                }
-            };
-
-            // Fill and queue the buffer with decoded data
-            let freq = sample
-                .decoder
-                .as_ref()
-                .map(|d| d.frequency())
-                .unwrap_or(22050);
-            let format = sample
-                .decoder
-                .as_ref()
-                .map(|d| d.format())
-                .unwrap_or(AudioFormat::Stereo16);
-            let mixer_freq = mixer_mix::mixer_get_frequency();
-            let mixer_fmt = mixer_mix::mixer_get_format();
-            let mix_format = audio_format_to_mixer(format);
-            let _ = mixer_buffer::mixer_buffer_data(
-                buf_handle,
-                mix_format,
-                &buf[..n],
-                freq,
-                mixer_freq,
-                mixer_fmt,
-            );
-            let _ = mixer_source::mixer_source_queue_buffers(source.handle, &[buf_handle]);
-            source.last_q_buf = buf_handle;
-            deferred.push(DeferredCallback::QueueBuffer { buf_handle });
-            source.queued_buf_sizes.push_back(n);
-            if source.sbuffer.is_some() {
-                add_scope_data(&mut source, &buf[..n]);
-            }
-        }
-    } // locks dropped here
-
-    execute_deferred_callbacks(deferred, stream, source_index);
-}
-
-/// Execute the callbacks a pass collected, each under the source lock as in
-/// C, with tag dispatch to the game between them and no lock held.
-///
-/// Holding the source lock across a callback is what keeps a concurrent stop
-/// from returning while the callback still owns the sample.
-fn execute_deferred_callbacks(
-    deferred: Vec<DeferredCallback>,
-    stream: &Weak<Mutex<SoundSample>>,
-    source_index: usize,
-) {
-    if deferred.is_empty() {
-        return;
-    }
-
-    for action in deferred {
-        let Some(source) = session().sources.get(source_index).map(|s| s.lock_arc()) else {
-            return;
-        };
-        // The stream was stopped or replaced since the pass collected this.
-        let Some(sample_arc) = current_stream(&source, stream) else {
-            return;
-        };
-
-        let mut sample = sample_arc.lock();
-        let mut cbs = sample.callbacks.take();
-        match action {
-            DeferredCallback::EndStream => {
-                if let Some(ref mut cb) = cbs {
-                    cb.on_end_stream(&mut sample);
-                }
-            }
-            DeferredCallback::EndChunk { buf_handle } => {
-                if let Some(ref mut cb) = cbs {
-                    let _ = cb.on_end_chunk(&mut sample, buf_handle);
-                }
-            }
-            DeferredCallback::TaggedBuffer {
-                buf_handle,
-                tag_data,
-            } => {
-                let tag = SoundTag {
-                    buf_handle,
-                    data: tag_data,
-                };
-                if let Some(ref mut cb) = cbs {
-                    cb.on_tagged_buffer(&mut sample, &tag);
-                }
-            }
-            DeferredCallback::QueueBuffer { buf_handle } => {
-                if let Some(ref mut cb) = cbs {
-                    cb.on_queue_buffer(&mut sample, buf_handle);
-                }
-            }
-        }
-        sample.callbacks = cbs;
-        drop(sample);
-        drop(sample_arc);
-        drop(source);
-        super::trackplayer::dispatch_tags();
-    }
-}
-
 /// Process music volume fade on each decoder iteration.
 fn process_music_fade() {
     let (volume, done) = {
@@ -1001,33 +490,6 @@ fn process_music_fade() {
         let mut fade = session().stream.fade.lock_arc();
         fade.interval = 0;
     }
-}
-
-/// Add scope data from a buffer to the source's ring buffer.
-fn add_scope_data(source: &mut SoundSource, data: &[u8]) {
-    if let Some(ref mut buf) = source.sbuffer {
-        let size = source.sbuf_size as usize;
-        if size == 0 {
-            return;
-        }
-        for &byte in data {
-            buf[source.sbuf_tail as usize] = byte;
-            source.sbuf_tail = ((source.sbuf_tail as usize + 1) % size) as u32;
-        }
-    }
-}
-
-/// Remove scope data when a buffer is dequeued.
-fn remove_scope_data(source: &mut SoundSource, amount: usize) {
-    let size = source.sbuf_size as usize;
-    if size == 0 {
-        return;
-    }
-    source.sbuf_head = ((source.sbuf_head as usize + amount) % size) as u32;
-    // Critical: reset the oscilloscope read-position clock (matching C stream.c:320).
-    // Without this, delta_time in graph_foreground_stream grows unbounded from
-    // stream start, causing reads from stale/wrong positions in the ring buffer.
-    source.sbuf_lasttime = get_time_counter();
 }
 
 // =============================================================================

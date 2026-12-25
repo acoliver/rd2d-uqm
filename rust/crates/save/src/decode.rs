@@ -296,29 +296,37 @@ fn read_global_state<R: Read>(src: &mut Source<R>) -> Result<GlobalState> {
         module_cost: b.array()?,
         element_worth: b.array()?,
         current_activity: b.u16()?,
-        clock: ClockState {
-            day_index: b.u8()?,
-            month_index: b.u8()?,
-            year_index: b.u16()?,
-            tick_count: b.i16()?,
-            day_in_ticks: b.i16()?,
-        },
+        clock: clock_state(&mut b)?,
         autopilot: b.point()?,
         ip_location: b.point()?,
         ship_stamp_origin: b.point()?,
         ship_facing: b.u16()?,
         ip_planet: b.u8()?,
         in_orbit: b.u8()?,
-        velocity: Velocity {
-            travel_angle: b.u16()?,
-            vector: b.extent()?,
-            fract: b.extent()?,
-            error: b.extent()?,
-            incr: b.extent()?,
-        },
+        velocity: velocity(&mut b)?,
     };
     b.finish()?;
     Ok(global)
+}
+
+fn clock_state(b: &mut Body<'_>) -> Result<ClockState> {
+    Ok(ClockState {
+        day_index: b.u8()?,
+        month_index: b.u8()?,
+        year_index: b.u16()?,
+        tick_count: b.i16()?,
+        day_in_ticks: b.i16()?,
+    })
+}
+
+fn velocity(b: &mut Body<'_>) -> Result<Velocity> {
+    Ok(Velocity {
+        travel_angle: b.u16()?,
+        vector: b.extent()?,
+        fract: b.extent()?,
+        error: b.extent()?,
+        incr: b.extent()?,
+    })
 }
 
 /// "GmSt" may be longer than this build's game state (modded saves) or
@@ -368,65 +376,80 @@ fn read_chunks<R: Read>(
 
     while let Some((tag, size)) = src.chunk_header()? {
         match tag {
-            RACE_Q_TAG => {
-                save.race_queue
-                    .extend(read_entries(src, tag, size, RACE_ENTRY_BYTES, race_entry)?)
-            }
-            IP_GRP_Q_TAG => save.ip_group_queue.extend(read_entries(
-                src,
-                tag,
-                size,
-                IP_GROUP_ENTRY_BYTES,
-                ip_group,
-            )?),
-            NPC_SHIP_Q_TAG => save.npc_ship_queue.extend(read_entries(
-                src,
-                tag,
-                size,
-                SHIP_FRAGMENT_ENTRY_BYTES,
-                ship_entry,
-            )?),
-            SHIP_Q_TAG => save.ship_queue.extend(read_entries(
-                src,
-                tag,
-                size,
-                SHIP_FRAGMENT_ENTRY_BYTES,
-                ship_entry,
-            )?),
-            EVENTS_TAG => save.events.extend(read_entries(
-                src,
-                tag,
-                size,
-                EVENT_ENTRY_BYTES,
-                event_entry,
-            )?),
-            ENCOUNTERS_TAG => save.encounters.extend(read_entries(
-                src,
-                tag,
-                size,
-                ENCOUNTER_ENTRY_BYTES,
-                encounter_entry,
-            )?),
             STAR_TAG => star = Some(read_star(src, size)?),
             SCAN_TAG => save.scan = Some(read_scan(src, size)?),
-            CANNED_NODES_TAG => {
-                let nodes = read_entries(src, tag, size, 10, canned_node)?;
-                let mut keys = std::collections::HashSet::new();
-                if nodes.iter().any(|node| !keys.insert(node.key())) {
-                    return Err(SaveFormatError::ChunkSize { tag, size });
-                }
-                save.canned_nodes = nodes;
-            }
+            CANNED_NODES_TAG => save.canned_nodes = read_canned_nodes(src, tag, size)?,
             GROUP_LIST_TAG => save.group_list = Some(read_group_list(src, size)?),
             BATTLE_GROUP_TAG => save.battle_groups.push(read_battle_group(src, size)?),
-            // Includes Summ, GlSt and GmSt repeated after their place, which
-            // the loader's switch also does not know.
-            _ => src.skip(u64::from(size), Section::Chunk(tag))?,
+            _ => read_queue_or_skip(src, &mut save, tag, size)?,
         }
     }
 
     save.star = star.ok_or(SaveFormatError::MissingChunk { tag: STAR_TAG })?;
     Ok(save)
+}
+
+/// Adds the entries of a queue chunk to `save`, or skips an unknown chunk.
+fn read_queue_or_skip<R: Read>(
+    src: &mut Source<R>,
+    save: &mut SaveFile,
+    tag: u32,
+    size: u32,
+) -> Result<()> {
+    match tag {
+        RACE_Q_TAG => {
+            save.race_queue
+                .extend(read_entries(src, tag, size, RACE_ENTRY_BYTES, race_entry)?)
+        }
+        IP_GRP_Q_TAG => save.ip_group_queue.extend(read_entries(
+            src,
+            tag,
+            size,
+            IP_GROUP_ENTRY_BYTES,
+            ip_group,
+        )?),
+        NPC_SHIP_Q_TAG => save.npc_ship_queue.extend(read_entries(
+            src,
+            tag,
+            size,
+            SHIP_FRAGMENT_ENTRY_BYTES,
+            ship_entry,
+        )?),
+        SHIP_Q_TAG => save.ship_queue.extend(read_entries(
+            src,
+            tag,
+            size,
+            SHIP_FRAGMENT_ENTRY_BYTES,
+            ship_entry,
+        )?),
+        EVENTS_TAG => save.events.extend(read_entries(
+            src,
+            tag,
+            size,
+            EVENT_ENTRY_BYTES,
+            event_entry,
+        )?),
+        ENCOUNTERS_TAG => save.encounters.extend(read_entries(
+            src,
+            tag,
+            size,
+            ENCOUNTER_ENTRY_BYTES,
+            encounter_entry,
+        )?),
+        // Includes Summ, GlSt and GmSt repeated after their place, which
+        // the loader's switch also does not know.
+        _ => src.skip(u64::from(size), Section::Chunk(tag))?,
+    }
+    Ok(())
+}
+
+fn read_canned_nodes<R: Read>(src: &mut Source<R>, tag: u32, size: u32) -> Result<Vec<CannedNode>> {
+    let nodes = read_entries(src, tag, size, 10, canned_node)?;
+    let mut keys = std::collections::HashSet::new();
+    if nodes.iter().any(|node| !keys.insert(node.key())) {
+        return Err(SaveFormatError::ChunkSize { tag, size });
+    }
+    Ok(nodes)
 }
 
 fn read_entries<R: Read, T>(

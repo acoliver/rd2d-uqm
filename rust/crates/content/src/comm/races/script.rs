@@ -73,6 +73,25 @@ pub trait DialogueHost<H> {
         }
         fragments
     }
+    /// Says the line for this visit and returns the next count. The last line
+    /// repeats, and a count past it says nothing.
+    fn say_numbered<P: Copy + Into<i32>>(&mut self, visits: u8, lines: &[P]) -> u8 {
+        let Some(&line) = lines.get(usize::from(visits)) else {
+            return visits.wrapping_add(1);
+        };
+        self.npc(line.into());
+        if usize::from(visits) + 1 == lines.len() {
+            visits
+        } else {
+            visits + 1
+        }
+    }
+    /// Says the line `counter` has reached and stores the next count.
+    fn say_next<P: Copy + Into<i32>>(&mut self, counter: StoryKey, lines: &[P]) {
+        let visits = self.get(counter);
+        let next = self.say_numbered(visits, lines);
+        self.set(counter, next);
+    }
     fn supplies(&self) -> Supplies;
     fn add_lander(&mut self);
     fn gauges(&mut self, crew: i16, fuel: i16, units: i32);

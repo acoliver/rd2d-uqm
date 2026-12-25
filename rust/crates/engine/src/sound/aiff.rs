@@ -213,6 +213,13 @@ fn read_be_f80(cursor: &mut Cursor<&[u8]>) -> DecodeResult<i32> {
     Ok(result)
 }
 
+fn skip(cursor: &mut Cursor<&[u8]>, bytes: u32, failure: &str) -> DecodeResult<()> {
+    cursor
+        .seek(SeekFrom::Current(bytes as i64))
+        .map_err(|_| DecodeError::InvalidData(failure.into()))?;
+    Ok(())
+}
+
 fn read_chunk_header(cursor: &mut Cursor<&[u8]>) -> DecodeResult<ChunkHeader> {
     let id = read_be_u32(cursor)?;
     let size = read_be_u32(cursor)?;
@@ -507,8 +514,19 @@ impl AiffDecoder {
         self.close();
         self.common = CommonChunk::default();
 
+        self.check_file_size(data.len())?;
+        let mut cursor = Cursor::new(data);
+        let (is_aifc, form_size) = self.read_form_header(&mut cursor)?;
+        let sound_start = self.read_chunks(&mut cursor, form_size)?;
+        self.validate_parsed_header(is_aifc, sound_start.is_some())?;
+        self.load_audio(data, sound_start.unwrap_or_default())?;
+        self.start_playback();
+        Ok(())
+    }
+
+    fn check_file_size(&mut self, size: usize) -> DecodeResult<()> {
         // Minimum header size
-        if data.len() < 12 {
+        if size < 12 {
             self.last_error = -2;
             return Err(DecodeError::InvalidData(
                 "file too small for AIFF header".into(),
@@ -516,19 +534,21 @@ impl AiffDecoder {
         }
 
         // Memory guard (64MB)
-        if data.len() > MAX_FILE_SIZE {
+        if size > MAX_FILE_SIZE {
             self.last_error = -2;
             return Err(DecodeError::InvalidData(
                 "AIFF file exceeds 64MB safety limit".into(),
             ));
         }
+        Ok(())
+    }
 
-        let mut cursor = Cursor::new(data);
-
-        // Parse FORM header (REQ-FP-1)
-        let chunk_id = read_be_u32(&mut cursor)?;
-        let chunk_size = read_be_u32(&mut cursor)?;
-        let form_type = read_be_u32(&mut cursor)?;
+    /// Reads the FORM header (REQ-FP-1) and returns whether the file is AIFC,
+    /// and the FORM size.
+    fn read_form_header(&mut self, cursor: &mut Cursor<&[u8]>) -> DecodeResult<(bool, u32)> {
+        let chunk_id = read_be_u32(cursor)?;
+        let chunk_size = read_be_u32(cursor)?;
+        let form_type = read_be_u32(cursor)?;
 
         // Validate FORM (REQ-FP-2)
         if chunk_id != FORM_ID {
@@ -538,30 +558,35 @@ impl AiffDecoder {
         }
 
         // Validate form type (REQ-FP-3)
-        let is_aifc = match form_type {
-            FORM_TYPE_AIFF => false,
-            FORM_TYPE_AIFC => true,
+        match form_type {
+            FORM_TYPE_AIFF => Ok((false, chunk_size)),
+            FORM_TYPE_AIFC => Ok((true, chunk_size)),
             _ => {
                 self.last_error = -2;
                 self.close();
-                return Err(DecodeError::InvalidData("unsupported form type".into()));
+                Err(DecodeError::InvalidData("unsupported form type".into()))
             }
-        };
+        }
+    }
 
-        // Chunk iteration (REQ-FP-4, REQ-FP-6)
-        let mut remaining = chunk_size as i64 - 4;
-        let mut data_ofs: u64 = 0;
-        let mut ssnd_found = false;
+    /// Reads every chunk (REQ-FP-4, REQ-FP-6) and returns where the sound data
+    /// starts, if the file has any.
+    fn read_chunks(
+        &mut self,
+        cursor: &mut Cursor<&[u8]>,
+        form_size: u32,
+    ) -> DecodeResult<Option<u64>> {
+        let mut remaining = form_size as i64 - 4;
+        let mut sound_start = None;
 
         while remaining > 0 {
-            let chunk_hdr = match read_chunk_header(&mut cursor) {
+            let chunk = match read_chunk_header(cursor) {
                 Ok(h) => h,
                 Err(_) => break, // ran out of data in chunk headers
             };
-            let mut consume = 8 + chunk_hdr.size as i64;
-            if chunk_hdr.size & 1 != 0 {
-                consume += 1; // alignment padding (REQ-FP-5)
-            }
+            // Odd chunks have a padding byte (REQ-FP-5)
+            let padding = chunk.size & 1;
+            let consume = 8 + chunk.size as i64 + padding as i64;
 
             // Overflow guard
             if consume > remaining + 8 {
@@ -572,46 +597,27 @@ impl AiffDecoder {
                 ));
             }
 
-            match chunk_hdr.id {
-                COMMON_ID => {
-                    self.common = self.read_common_chunk(&mut cursor, chunk_hdr.size)?;
-                }
+            match chunk.id {
+                COMMON_ID => self.common = self.read_common_chunk(cursor, chunk.size)?,
                 SOUND_DATA_ID => {
-                    let ssnd_hdr = self.read_sound_data_header(&mut cursor)?;
-                    data_ofs = cursor.position() + ssnd_hdr.offset as u64;
-                    ssnd_found = true;
-                    let skip = chunk_hdr.size.saturating_sub(AIFF_SSND_SIZE);
-                    if skip > 0 {
-                        cursor
-                            .seek(SeekFrom::Current(skip as i64))
-                            .map_err(|_| DecodeError::InvalidData("seek past SSND data".into()))?;
-                    }
+                    let header = self.read_sound_data_header(cursor)?;
+                    sound_start = Some(cursor.position() + header.offset as u64);
+                    let rest = chunk.size.saturating_sub(AIFF_SSND_SIZE);
+                    skip(cursor, rest, "seek past SSND data")?;
                 }
-                _ => {
-                    // Skip unknown chunks (REQ-FP-7)
-                    if chunk_hdr.size > 0 {
-                        cursor
-                            .seek(SeekFrom::Current(chunk_hdr.size as i64))
-                            .map_err(|_| {
-                                DecodeError::InvalidData("seek past unknown chunk".into())
-                            })?;
-                    }
-                }
+                // Skip unknown chunks (REQ-FP-7)
+                _ => skip(cursor, chunk.size, "seek past unknown chunk")?,
             }
-
-            // Alignment padding (REQ-FP-5)
-            if chunk_hdr.size & 1 != 0 {
-                let _ = cursor.seek(SeekFrom::Current(1));
-            }
+            skip(cursor, padding, "seek past chunk padding")?;
 
             remaining -= consume;
         }
+        Ok(sound_start)
+    }
 
-        // Validation phase
-        self.validate_parsed_header(is_aifc, ssnd_found)?;
-
-        // Extract audio data (REQ-SV-10)
-        let data_start = data_ofs as usize;
+    /// Copies the audio data out of the file (REQ-SV-10).
+    fn load_audio(&mut self, data: &[u8], sound_start: u64) -> DecodeResult<()> {
+        let data_start = sound_start as usize;
         let data_size = self.common.sample_frames as usize * self.file_block as usize;
         if data_start + data_size > data.len() {
             self.close();
@@ -620,7 +626,11 @@ impl AiffDecoder {
             ));
         }
         self.data = data[data_start..data_start + data_size].to_vec();
+        Ok(())
+    }
 
+    /// Sets the metadata and rewinds to the first frame.
+    fn start_playback(&mut self) {
         // Set metadata (REQ-SV-11..13)
         self.format = match (self.common.channels, self.bits_per_sample) {
             (1, 8) => AudioFormat::Mono8,
@@ -646,8 +656,6 @@ impl AiffDecoder {
 
         // Predictor initialization (REQ-DS-7)
         self.prev_val = [0; MAX_CHANNELS];
-
-        Ok(())
     }
 
     pub fn close(&mut self) {

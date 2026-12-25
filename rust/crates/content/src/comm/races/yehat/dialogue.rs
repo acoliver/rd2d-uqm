@@ -183,9 +183,42 @@ impl<A: YehatApi> Dialogue<'_, A> {
     }
 
     pub(crate) fn space(&mut self, response: i32) {
-        let mut last_stack = 0;
-        let mut options = [None; 3];
-        match response as u32 {
+        if response as u32 == OBLIGATION {
+            self.api.npc(WE_CANNOT_2 as i32);
+            self.api.segue(0);
+            self.api.set(StoryKey::NO_YEHAT_ALLY_SPACE, 2);
+            return;
+        }
+        let current = self.answer_in_space(response as u32);
+        let topics = [
+            self.whats_up_topic(),
+            self.next_topic(
+                StoryKey::NO_YEHAT_HELP_SPACE,
+                &[AT_LEAST_HELP_US_SPACE, DISHONOR],
+            ),
+            self.next_topic(
+                StoryKey::NO_YEHAT_ALLY_SPACE,
+                &[I_DEMAND_YOU_ALLY_SPACE0, OBLIGATION],
+            ),
+        ];
+        for i in std::iter::once(current).chain((0..3).filter(|&i| i != current)) {
+            self.offer_space_option(topics[i]);
+        }
+        self.offer_pkunk(Handler::Space);
+        if self.api.get(StoryKey::SHOFIXTI_VISITS) != 0 {
+            let news = self.next_topic(
+                StoryKey::YEHAT_REBEL_TOLD_PKUNK,
+                &[SHOFIXTI_ALIVE_1, SHOFIXTI_ALIVE_2],
+            );
+            if let Some(news) = news {
+                self.offer(news, Handler::StartRevolt);
+            }
+        }
+        self.offer(BYE_SPACE, Handler::Exit);
+    }
+
+    fn answer_in_space(&mut self, question: u32) -> usize {
+        match question {
             WHATS_UP_SPACE_1 | WHATS_UP_SPACE_2 | WHATS_UP_SPACE_3 | WHATS_UP_SPACE_4 => {
                 let (phrase, next) = space_info(self.api.get(StoryKey::YEHAT_REBEL_INFO));
                 if let Some(phrase) = phrase {
@@ -193,68 +226,49 @@ impl<A: YehatApi> Dialogue<'_, A> {
                 }
                 self.api.set(StoryKey::YEHAT_REBEL_INFO, next);
                 self.api.disable(WHATS_UP_SPACE_1 as u16);
+                0
             }
             I_DEMAND_YOU_ALLY_SPACE0 => {
                 self.api.npc(WE_CANNOT_1 as i32);
-                last_stack = 2;
                 self.api.set(StoryKey::NO_YEHAT_ALLY_SPACE, 1);
-            }
-            OBLIGATION => {
-                self.api.npc(WE_CANNOT_2 as i32);
-                self.api.segue(0);
-                self.api.set(StoryKey::NO_YEHAT_ALLY_SPACE, 2);
-                return;
+                2
             }
             AT_LEAST_HELP_US_SPACE => {
                 self.api.npc(SORRY_CANNOT as i32);
-                last_stack = 1;
                 self.api.set(StoryKey::NO_YEHAT_HELP_SPACE, 1);
+                1
             }
             DISHONOR => {
                 self.api.npc(HERES_A_HINT as i32);
                 self.api.set(StoryKey::NO_YEHAT_HELP_SPACE, 2);
+                0
             }
             WHAT_ABOUT_PKUNK_ROYALIST => {
                 self.pkunk_response();
                 self.api.set(StoryKey::YEHAT_ROYALIST_TOLD_PKUNK, 1);
+                0
             }
-            _ => {}
+            _ => 0,
         }
+    }
 
-        if self.api.enabled(WHATS_UP_SPACE_1 as u16) {
-            options[0] = match self.api.get(StoryKey::YEHAT_REBEL_INFO) {
-                0 => Some(WHATS_UP_SPACE_1),
-                1 => Some(WHATS_UP_SPACE_2),
-                2 => Some(WHATS_UP_SPACE_3),
-                3 => Some(WHATS_UP_SPACE_4),
-                _ => None,
-            };
+    fn whats_up_topic(&self) -> Option<u32> {
+        if !self.api.enabled(WHATS_UP_SPACE_1 as u16) {
+            return None;
         }
-        options[1] = match self.api.get(StoryKey::NO_YEHAT_HELP_SPACE) {
-            0 => Some(AT_LEAST_HELP_US_SPACE),
-            1 => Some(DISHONOR),
-            _ => None,
-        };
-        options[2] = match self.api.get(StoryKey::NO_YEHAT_ALLY_SPACE) {
-            0 => Some(I_DEMAND_YOU_ALLY_SPACE0),
-            1 => Some(OBLIGATION),
-            _ => None,
-        };
-        self.offer_space_option(options[last_stack]);
-        for (index, phrase) in options.into_iter().enumerate() {
-            if index != last_stack {
-                self.offer_space_option(phrase);
-            }
-        }
-        self.offer_pkunk(Handler::Space);
-        if self.api.get(StoryKey::SHOFIXTI_VISITS) != 0 {
-            match self.api.get(StoryKey::YEHAT_REBEL_TOLD_PKUNK) {
-                0 => self.offer(SHOFIXTI_ALIVE_1, Handler::StartRevolt),
-                1 => self.offer(SHOFIXTI_ALIVE_2, Handler::StartRevolt),
-                _ => {}
-            }
-        }
-        self.offer(BYE_SPACE, Handler::Exit);
+        self.next_topic(
+            StoryKey::YEHAT_REBEL_INFO,
+            &[
+                WHATS_UP_SPACE_1,
+                WHATS_UP_SPACE_2,
+                WHATS_UP_SPACE_3,
+                WHATS_UP_SPACE_4,
+            ],
+        )
+    }
+
+    fn next_topic(&self, stage: StoryKey, topics: &[u32]) -> Option<u32> {
+        topics.get(usize::from(self.api.get(stage))).copied()
     }
 
     fn offer_space_option(&mut self, phrase: Option<u32>) {

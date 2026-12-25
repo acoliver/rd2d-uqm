@@ -73,6 +73,35 @@ pub enum MeleeShip {
 pub const NUM_MELEE_SHIPS: usize = MeleeShip::ZoqFotPik as usize + 1; // 25
 
 impl MeleeShip {
+    /// The playable races, in discriminant order.
+    const RACES: [Self; NUM_MELEE_SHIPS] = [
+        Self::Androsynth,
+        Self::Arilou,
+        Self::Chenjesu,
+        Self::Chmmr,
+        Self::Druuge,
+        Self::Earthling,
+        Self::Ilwrath,
+        Self::KohrAh,
+        Self::Melnorme,
+        Self::Mmrnmhrm,
+        Self::Mycon,
+        Self::Orz,
+        Self::Pkunk,
+        Self::Shofixti,
+        Self::Slylandro,
+        Self::Spathi,
+        Self::Supox,
+        Self::Syreen,
+        Self::Thraddash,
+        Self::Umgah,
+        Self::Urquan,
+        Self::Utwig,
+        Self::Vux,
+        Self::Yehat,
+        Self::ZoqFotPik,
+    ];
+
     /// Returns `true` if the ship is a real race (index 0..NUM_MELEE_SHIPS)
     /// or `MELEE_NONE` (an intentionally empty slot).
     ///
@@ -86,34 +115,9 @@ impl MeleeShip {
     /// Accepts 0–24, 254, and 255.  Everything else returns `None`.
     pub fn from_u8(value: u8) -> Option<Self> {
         match value {
-            0 => Some(MeleeShip::Androsynth),
-            1 => Some(MeleeShip::Arilou),
-            2 => Some(MeleeShip::Chenjesu),
-            3 => Some(MeleeShip::Chmmr),
-            4 => Some(MeleeShip::Druuge),
-            5 => Some(MeleeShip::Earthling),
-            6 => Some(MeleeShip::Ilwrath),
-            7 => Some(MeleeShip::KohrAh),
-            8 => Some(MeleeShip::Melnorme),
-            9 => Some(MeleeShip::Mmrnmhrm),
-            10 => Some(MeleeShip::Mycon),
-            11 => Some(MeleeShip::Orz),
-            12 => Some(MeleeShip::Pkunk),
-            13 => Some(MeleeShip::Shofixti),
-            14 => Some(MeleeShip::Slylandro),
-            15 => Some(MeleeShip::Spathi),
-            16 => Some(MeleeShip::Supox),
-            17 => Some(MeleeShip::Syreen),
-            18 => Some(MeleeShip::Thraddash),
-            19 => Some(MeleeShip::Umgah),
-            20 => Some(MeleeShip::Urquan),
-            21 => Some(MeleeShip::Utwig),
-            22 => Some(MeleeShip::Vux),
-            23 => Some(MeleeShip::Yehat),
-            24 => Some(MeleeShip::ZoqFotPik),
             254 => Some(MeleeShip::MeleeUnset),
             255 => Some(MeleeShip::MeleeNone),
-            _ => None,
+            _ => Self::RACES.get(usize::from(value)).copied(),
         }
     }
 }

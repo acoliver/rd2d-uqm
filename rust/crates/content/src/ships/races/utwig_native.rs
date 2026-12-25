@@ -1,13 +1,13 @@
 //! Live utwig callbacks translated from ships/utwig/utwig.c.
 pub mod engine {
-    use crate::ships::native::{cosine, facing_to_angle, sine};
+    use crate::ships::native::{cosine, facing_to_angle, shot_will_land, sine};
     use uqm_engine::battle::ai_constants::{
         ENEMY_SHIP_INDEX, ENEMY_WEAPON_INDEX, FIRES_FORE, IGNORE_SIMILAR, IMMEDIATE_WEAPON,
         MOVEMENT_STATE_ENTICE, MOVEMENT_STATE_PURSUE, POINT_DEFENSE, SHIELD_DEFENSE, SPECIAL,
         WEAPON,
     };
     use uqm_engine::battle::flags::{
-        APPEARING, CREW_OBJECT, FINITE_LIFE, NORMAL_LIFE, PLAYER_SHIP, STAMPFILL_PRIMITIVE,
+        APPEARING, CREW_OBJECT, FINITE_LIFE, NORMAL_LIFE, STAMPFILL_PRIMITIVE,
     };
     use uqm_engine::battle::motion::collision;
     use uqm_engine::battle::CollisionHook;
@@ -126,81 +126,59 @@ pub mod engine {
     }
 
     pub fn utwig_intelligence(cx: &mut Cx<'_>, ss: ShipId, concerns: &mut Concerns) {
-        let weapon = ENEMY_WEAPON_INDEX as usize;
-        let mut shield: i16 = 0;
-        if cx.race_stats(ss).ship_info.energy_level != 0 {
-            shield = -1;
-            if concerns.objects[weapon].object.is_some()
-                && concerns.objects[weapon].movement == MOVEMENT_STATE_ENTICE
-            {
-                shield = 0;
-                let object = concerns.objects[weapon]
-                    .object
-                    .unwrap_or_else(|| panic!("AI concern"));
-                if cx.element(object).flags & FINITE_LIFE as u16 == 0 {
-                    concerns.objects[weapon].movement = MOVEMENT_STATE_PURSUE;
-                } else if cx.element(object).mass != 0
-                    || cx.element(object).flags & CREW_OBJECT as u16 != 0
-                {
-                    concerns.objects[weapon].which_turn >>= 1;
-                    if concerns.objects[weapon].which_turn == 0 {
-                        concerns.objects[weapon].which_turn = 1;
-                    }
-                    if cx.element(object).mass != 0 {
-                        concerns.objects[weapon].object = None;
-                    } else {
-                        concerns.objects[weapon].movement = MOVEMENT_STATE_PURSUE;
-                    }
-                    shield = 1;
-                }
-            }
-        }
+        let shield = if cx.race_stats(ss).ship_info.energy_level != 0 {
+            judge_shot(cx, concerns)
+        } else {
+            0
+        };
         if cx.ship_state(ss).special_counter == 0 {
             cx.ship_state_mut(ss).input &= !(SPECIAL as u8);
             if shield != 0 {
-                if (shield > 0 || concerns.objects[weapon].object.is_some())
-                    && concerns.objects[weapon].which_turn <= 2
-                    && (shield > 0
-                        || cx
-                            .element(
-                                concerns.objects[weapon]
-                                    .object
-                                    .unwrap_or_else(|| panic!("AI concern")),
-                            )
-                            .flags
-                            & PLAYER_SHIP as u16
-                            != 0
-                        || cx.plot_intercept(
-                            &cx.weapon_origin(
-                                concerns.objects[weapon]
-                                    .object
-                                    .unwrap_or_else(|| panic!("AI concern")),
-                            ),
-                            &concerns.subject,
-                            2,
-                            0,
-                        ) != 0)
-                    && cx.random() & 3 != 0
-                {
+                if shot_will_land(cx, concerns, shield > 0) && cx.random() & 3 != 0 {
                     cx.ship_state_mut(ss).input |= SPECIAL as u8;
                     cx.ship_state_mut(ss).input &= !(WEAPON as u8);
                 }
-                concerns.objects[weapon].object = None;
+                concerns.objects[ENEMY_WEAPON_INDEX as usize].object = None;
             }
         }
-        let enemy = ENEMY_SHIP_INDEX as usize;
-        if cx.race_stats(ss).ship_info.energy_level != 0 && concerns.objects[enemy].object.is_some()
-        {
-            let other = cx.owner(
-                concerns.objects[enemy]
-                    .object
-                    .unwrap_or_else(|| panic!("enemy ship")),
-            );
-            if cx.race_stats(other).ship_info.ship_flags & IMMEDIATE_WEAPON as u16 == 0 {
-                concerns.objects[enemy].movement = MOVEMENT_STATE_PURSUE;
+        if cx.race_stats(ss).ship_info.energy_level != 0 {
+            let enemy = &mut concerns.objects[ENEMY_SHIP_INDEX as usize];
+            if let Some(object) = enemy.object {
+                let other = cx.owner(object);
+                if cx.race_stats(other).ship_info.ship_flags & IMMEDIATE_WEAPON as u16 == 0 {
+                    enemy.movement = MOVEMENT_STATE_PURSUE;
+                }
             }
         }
         cx.ship_intelligence(ss, concerns);
+    }
+
+    /// Classifies the nearest enemy shot and adjusts how the pilot treats it.
+    /// Returns 1 to shield against it, 0 to leave the shield down, and -1 when
+    /// only a collision test can tell.
+    fn judge_shot(cx: &Cx<'_>, concerns: &mut Concerns) -> i16 {
+        let weapon = &mut concerns.objects[ENEMY_WEAPON_INDEX as usize];
+        let Some(object) = weapon
+            .object
+            .filter(|_| weapon.movement == MOVEMENT_STATE_ENTICE)
+        else {
+            return -1;
+        };
+        let threat = cx.element(object);
+        if threat.flags & FINITE_LIFE as u16 == 0 {
+            weapon.movement = MOVEMENT_STATE_PURSUE;
+            return 0;
+        }
+        if threat.mass == 0 && threat.flags & CREW_OBJECT as u16 == 0 {
+            return 0;
+        }
+        weapon.which_turn = (weapon.which_turn >> 1).max(1);
+        if threat.mass != 0 {
+            weapon.object = None;
+        } else {
+            weapon.movement = MOVEMENT_STATE_PURSUE;
+        }
+        1
     }
 
     pub fn utwig_collision(

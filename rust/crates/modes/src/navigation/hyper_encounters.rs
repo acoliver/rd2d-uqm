@@ -272,95 +272,141 @@ fn process(
     oy: i16,
     stamp: &mut Point,
 ) -> bool {
-    let geometry = Geometry::new(cx.screen_dimensions());
     if encounter.h_element.is_none() && add(cx, encounter, universe).is_none() {
         return false;
     }
     let element = encounter_element(cx, encounter).unwrap_or_else(|| panic!("encounter element"));
-    if cx.element_mut(element).death.is_some() {
-        if encounter.transition_state != 0 && cx.element_mut(element).turn == 0 {
-            encounter.transition_state -= 1;
-            if encounter.transition_state >= 9 {
-                cx.element_mut(element).turn += 1;
-            } else if encounter.transition_state == -9 {
-                cx.element_mut(element).death = None;
-                return false;
-            } else {
-                cx.primitive_style_mut(element).kind = STAMP_PRIMITIVE;
-            }
-        }
+    let present = if cx.element_mut(element).death.is_some() {
+        step_transition(cx, encounter, element)
     } else {
-        cx.element_mut(element).life = 1;
-        let components = cx.element_mut(element).velocity.get_next_components(1);
-        let (mut dx, mut dy) = (components.0 as i16, components.1 as i16);
-        if cx.element_mut(element).thrust != 0 {
-            cx.element_mut(element).thrust -= 1;
-        } else if cx.target(element).is_none() {
-            let mut facing = (cx.element_mut(element).velocity.travel_angle + 2) >> 2;
-            let target = (ARCTAN(
-                universe.x.wrapping_sub(encounter.loc_pt.x),
-                universe.y.wrapping_sub(encounter.loc_pt.y),
-            ) + 2)
-                >> 2;
-            let delta = facing.wrapping_sub(target) & 15;
-            if delta != 0 || (dx == 0 && dy == 0) {
-                let mut speed = SPEED[encounter.race_id as usize] * 16;
-                if delta < 8 {
-                    facing = facing.wrapping_sub(1);
-                } else {
-                    facing = facing.wrapping_add(1);
-                }
-                if (delta + 2) & 15 > 4 {
-                    if delta < 8 {
-                        facing = facing.wrapping_sub(1);
-                    } else {
-                        facing = facing.wrapping_add(1);
-                    }
-                    speed >>= 1;
-                }
-                let angle = facing.wrapping_shl(2);
-                cx.element_mut(element).velocity.set_components(
-                    i32::from(cosine(i32::from(angle), speed as i32)),
-                    i32::from(sine(i32::from(angle), speed as i32)),
-                );
-                let components = cx.element_mut(element).velocity.get_next_components(1);
-                (dx, dy) = (components.0 as i16, components.1 as i16);
-                cx.element_mut(element).thrust = 3;
-            }
-        }
-        encounter.log_x += dx as i32;
-        encounter.log_y -= dy as i32;
-        encounter.loc_pt = Point {
-            x: geometry.universe_x(encounter.log_x),
-            y: geometry.universe_y(encounter.log_y),
-        };
-        let radius = encounter.radius.wrapping_add(100);
-        let dx = encounter
-            .loc_pt
-            .x
-            .wrapping_sub(encounter.origin.x)
-            .wrapping_abs() as u16;
-        let dy = encounter
-            .loc_pt
-            .y
-            .wrapping_sub(encounter.origin.y)
-            .wrapping_abs() as u16;
-        if dx >= radius
-            || dy >= radius
-            || dx as u32 * dx as u32 + dy as u32 * dy as u32 >= radius as u32 * radius as u32
-        {
-            cx.element_mut(element).flags |= NONSOLID;
-            cx.element_mut(element).life = 0;
-            if encounter.transition_state == 0 {
-                cx.element_mut(element).death = Some(ENCOUNTER_TRANSITION);
-                encounter.transition_state = -1;
-                cx.element_mut(element).hits = 1;
-            } else {
-                cx.element_mut(element).death = None;
-                return false;
-            }
+        move_encounter(cx, encounter, element, universe)
+    };
+    if !present || !place(cx, encounter, element, universe) {
+        return false;
+    }
+    let point = encounter.loc_pt;
+    *stamp = Point {
+        x: ((point.x as i32 * 56 / (63 * 12)) as i16).wrapping_sub(ox),
+        y: (((9999 - point.y as i32) * 53 / (50 * 12)) as i16).wrapping_sub(oy),
+    };
+    true
+}
+
+/// Advances the arrival or departure animation. False once it has departed.
+fn step_transition(cx: &mut Cx<'_>, encounter: &mut EncounterRecord, element: ElementId) -> bool {
+    if encounter.transition_state != 0 && cx.element_mut(element).turn == 0 {
+        encounter.transition_state -= 1;
+        if encounter.transition_state >= 9 {
+            cx.element_mut(element).turn += 1;
+        } else if encounter.transition_state == -9 {
+            cx.element_mut(element).death = None;
+            return false;
+        } else {
+            cx.primitive_style_mut(element).kind = STAMP_PRIMITIVE;
         }
     }
+    true
+}
+
+/// Moves the encounter towards the flagship. False once it leaves its sphere
+/// without an animation to play.
+fn move_encounter(
+    cx: &mut Cx<'_>,
+    encounter: &mut EncounterRecord,
+    element: ElementId,
+    universe: Point,
+) -> bool {
+    let geometry = Geometry::new(cx.screen_dimensions());
+    cx.element_mut(element).life = 1;
+    let components = cx.element_mut(element).velocity.get_next_components(1);
+    let (mut dx, mut dy) = (components.0 as i16, components.1 as i16);
+    if cx.element_mut(element).thrust != 0 {
+        cx.element_mut(element).thrust -= 1;
+    } else if cx.target(element).is_none() {
+        (dx, dy) = steer(cx, encounter, element, universe, (dx, dy));
+    }
+    encounter.log_x += dx as i32;
+    encounter.log_y -= dy as i32;
+    encounter.loc_pt = Point {
+        x: geometry.universe_x(encounter.log_x),
+        y: geometry.universe_y(encounter.log_y),
+    };
+    if is_in_sphere(encounter) {
+        return true;
+    }
+    cx.element_mut(element).flags |= NONSOLID;
+    cx.element_mut(element).life = 0;
+    if encounter.transition_state != 0 {
+        cx.element_mut(element).death = None;
+        return false;
+    }
+    cx.element_mut(element).death = Some(ENCOUNTER_TRANSITION);
+    encounter.transition_state = -1;
+    cx.element_mut(element).hits = 1;
+    true
+}
+
+/// Turns up to two facings towards the flagship and returns the next step.
+fn steer(
+    cx: &mut Cx<'_>,
+    encounter: &EncounterRecord,
+    element: ElementId,
+    universe: Point,
+    (dx, dy): (i16, i16),
+) -> (i16, i16) {
+    let mut facing = (cx.element_mut(element).velocity.travel_angle + 2) >> 2;
+    let target = (ARCTAN(
+        universe.x.wrapping_sub(encounter.loc_pt.x),
+        universe.y.wrapping_sub(encounter.loc_pt.y),
+    ) + 2)
+        >> 2;
+    let delta = facing.wrapping_sub(target) & 15;
+    if delta != 0 || (dx == 0 && dy == 0) {
+        let mut speed = SPEED[encounter.race_id as usize] * 16;
+        if delta < 8 {
+            facing = facing.wrapping_sub(1);
+        } else {
+            facing = facing.wrapping_add(1);
+        }
+        if (delta + 2) & 15 > 4 {
+            if delta < 8 {
+                facing = facing.wrapping_sub(1);
+            } else {
+                facing = facing.wrapping_add(1);
+            }
+            speed >>= 1;
+        }
+        let angle = facing.wrapping_shl(2);
+        cx.element_mut(element).velocity.set_components(
+            i32::from(cosine(i32::from(angle), speed as i32)),
+            i32::from(sine(i32::from(angle), speed as i32)),
+        );
+        let components = cx.element_mut(element).velocity.get_next_components(1);
+        cx.element_mut(element).thrust = 3;
+        return (components.0 as i16, components.1 as i16);
+    }
+    (dx, dy)
+}
+
+fn is_in_sphere(encounter: &EncounterRecord) -> bool {
+    let radius = encounter.radius.wrapping_add(100);
+    let (at, origin) = (encounter.loc_pt, encounter.origin);
+    let dx = at.x.wrapping_sub(origin.x).wrapping_abs() as u16;
+    let dy = at.y.wrapping_sub(origin.y).wrapping_abs() as u16;
+    dx < radius
+        && dy < radius
+        && dx as u32 * dx as u32 + dy as u32 * (dy as u32) < radius as u32 * radius as u32
+}
+
+/// Shows the encounter near the flagship and hides it elsewhere. False once it
+/// is out of radar range.
+fn place(
+    cx: &mut Cx<'_>,
+    encounter: &EncounterRecord,
+    element: ElementId,
+    universe: Point,
+) -> bool {
+    let geometry = Geometry::new(cx.screen_dimensions());
     let point = encounter.loc_pt;
     let dx = point.x as i32 - universe.x as i32;
     let dy = point.y as i32 - universe.y as i32;
@@ -389,10 +435,6 @@ fn process(
         }
         cx.primitive_style_mut(element).kind = EMPTY_PRIMITIVE;
     }
-    *stamp = Point {
-        x: ((point.x as i32 * 56 / (63 * 12)) as i16).wrapping_sub(ox),
-        y: (((9999 - point.y as i32) * 53 / (50 * 12)) as i16).wrapping_sub(oy),
-    };
     true
 }
 pub(super) fn process_all(cx: &mut Cx<'_>, universe: Point, ox: i16, oy: i16) {
