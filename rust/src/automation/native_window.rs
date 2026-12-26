@@ -375,7 +375,7 @@ pub struct NativeRetainedInput {
     pub sha256: String,
 }
 
-pub const NATIVE_LINKED_BUILD_RECEIPT_SCHEMA: &str = "uqm-native-linked-build-v2";
+pub const NATIVE_LINKED_BUILD_RECEIPT_SCHEMA: &str = "uqm-native-linked-build-v3";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -386,7 +386,6 @@ pub struct NativeLinkedBuildReceipt {
     pub feature: String,
     pub cargo_executable_path: String,
     pub cargo_rust_archive_path: String,
-    pub cargo_out_dir: String,
     pub executable: NativeRetainedInput,
     pub cargo_messages: NativeRetainedInput,
     pub rust_archive: NativeRetainedInput,
@@ -1215,7 +1214,6 @@ mod tests {
                 concat!(
                     "{\"reason\":\"compiler-artifact\",\"package_id\":\"path+file:///repo/rust#uqm@0.8.0\",\"target\":{\"name\":\"uqm\",\"kind\":[\"bin\"]},\"executable\":\"/tmp/uqm\",\"filenames\":[]}\n",
                     "{\"reason\":\"compiler-artifact\",\"package_id\":\"path+file:///repo/rust#uqm@0.8.0\",\"target\":{\"name\":\"uqm_rust\",\"kind\":[\"rlib\"]},\"executable\":null,\"filenames\":[\"/tmp/libuqm_rust-a.rlib\"]}\n",
-                    "{\"reason\":\"build-script-executed\",\"package_id\":\"path+file:///repo/rust/crates/platform#uqm-platform@0.8.0\",\"out_dir\":\"/tmp/out\"}\n",
                     "{\"reason\":\"build-finished\",\"success\":true}\n"
                 )
                 .as_bytes(),
@@ -1248,7 +1246,6 @@ mod tests {
             feature: "audio_heart,debug-process".to_string(),
             cargo_executable_path: "/tmp/uqm".to_string(),
             cargo_rust_archive_path: "/tmp/libuqm_rust-a.rlib".to_string(),
-            cargo_out_dir: "/tmp/out".to_string(),
             executable: executable_input.clone(),
             cargo_messages: linked_input("cargo-messages.jsonl"),
             rust_archive: linked_input("rust-archive.rlib"),
@@ -1818,7 +1815,6 @@ mod tests {
             ("feature", serde_json::json!("audio_heart")),
             ("cargo_executable_path", serde_json::json!("/tmp/other")),
             ("cargo_rust_archive_path", serde_json::json!("/tmp/other.a")),
-            ("cargo_out_dir", serde_json::json!("/tmp/other-out")),
         ];
         for (field, replacement) in mutations {
             let mut changed = linked_receipt_value.clone();

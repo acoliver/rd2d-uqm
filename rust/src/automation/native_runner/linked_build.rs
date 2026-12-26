@@ -103,7 +103,6 @@ pub(super) fn validate_linked_build_receipt(
         || receipt.executable != *executable
         || !Path::new(&receipt.cargo_executable_path).is_absolute()
         || !Path::new(&receipt.cargo_rust_archive_path).is_absolute()
-        || !Path::new(&receipt.cargo_out_dir).is_absolute()
     {
         return Err("linked-build receipt contract or executable identity differs".to_string());
     }
@@ -201,11 +200,8 @@ pub(super) fn validate_linked_build_cargo_messages(
         })
         .collect::<Result<_, _>>()?;
     let package_id = unique_uqm_package(receipt, &messages)?;
-    // The SDL probe build script whose OUT_DIR the receipt records is uqm-platform's.
-    let build_package = package_id.replace("#uqm@", "/crates/platform#uqm-platform@");
     let mut executables = std::collections::BTreeSet::new();
     let mut rust_archives = std::collections::BTreeSet::new();
-    let mut out_dirs = std::collections::BTreeSet::new();
     let mut build_finished = Vec::new();
     for message in &messages {
         match message["reason"].as_str() {
@@ -215,20 +211,12 @@ pub(super) fn validate_linked_build_cargo_messages(
             Some("compiler-artifact") if is_target(message, &package_id, "uqm_rust", "rlib") => {
                 rust_archives.extend(uqm_rust_archives(message));
             }
-            Some("build-script-executed")
-                if message["package_id"].as_str() == Some(build_package.as_str()) =>
-            {
-                if let Some(path) = message["out_dir"].as_str() {
-                    out_dirs.insert(path.to_string());
-                }
-            }
             Some("build-finished") => build_finished.push(message["success"] == true),
             _ => {}
         }
     }
     if executables != BTreeSet::from([receipt.cargo_executable_path.clone()])
         || rust_archives != BTreeSet::from([receipt.cargo_rust_archive_path.clone()])
-        || out_dirs != BTreeSet::from([receipt.cargo_out_dir.clone()])
         || build_finished != [true]
     {
         return Err("linked-build Cargo capture differs from the receipt".to_string());

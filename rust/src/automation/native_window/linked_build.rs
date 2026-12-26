@@ -68,7 +68,6 @@ pub(super) fn validate_linked_build_receipt_bundle(
             .is_none_or(|path| !is_normalized_absolute_path(path))
         || !is_normalized_absolute_path(&receipt.cargo_executable_path)
         || !is_normalized_absolute_path(&receipt.cargo_rust_archive_path)
-        || !is_normalized_absolute_path(&receipt.cargo_out_dir)
     {
         return Err(NativeWindowProofError::Receipt);
     }
@@ -127,7 +126,6 @@ fn validate_linked_cargo_messages(
     let outputs = CargoOutputs::collect(&messages, &package_id);
     if outputs.executables != BTreeSet::from([receipt.cargo_executable_path.clone()])
         || outputs.rust_archives != BTreeSet::from([receipt.cargo_rust_archive_path.clone()])
-        || outputs.out_dirs != BTreeSet::from([receipt.cargo_out_dir.clone()])
         || outputs.build_finished != [true]
     {
         return Err(NativeWindowProofError::Receipt);
@@ -160,13 +158,11 @@ fn linked_package_id(
 struct CargoOutputs {
     executables: BTreeSet<String>,
     rust_archives: BTreeSet<String>,
-    out_dirs: BTreeSet<String>,
     build_finished: Vec<bool>,
 }
 
 impl CargoOutputs {
     fn collect(messages: &[serde_json::Value], package_id: &str) -> Self {
-        let build_package = package_id.replace("#uqm@", "/crates/platform#uqm-platform@");
         let mut outputs = Self::default();
         for message in messages {
             match message["reason"].as_str() {
@@ -185,13 +181,6 @@ impl CargoOutputs {
                         && cargo_target_has_kind(message, "rlib") =>
                 {
                     outputs.rust_archives.extend(uqm_rust_archives(message));
-                }
-                Some("build-script-executed")
-                    if message["package_id"].as_str() == Some(build_package.as_str()) =>
-                {
-                    if let Some(path) = message["out_dir"].as_str() {
-                        outputs.out_dirs.insert(path.to_string());
-                    }
                 }
                 Some("build-finished") => outputs.build_finished.push(message["success"] == true),
                 _ => {}

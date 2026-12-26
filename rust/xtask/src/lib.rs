@@ -80,7 +80,6 @@ const NATIVE_ACCEPTANCE_COMMAND: &str = "native-acceptance";
 struct ProductionPaths {
     executable: PathBuf,
     rust_archive: PathBuf,
-    out_dir: PathBuf,
 }
 
 #[cfg(feature = "native")]
@@ -202,7 +201,11 @@ pub(crate) fn require_native_platform(is_macos: bool) -> Result<(), String> {
 fn build_linked_test_proof(root: &Path) -> Result<LinkedBuildProof, String> {
     let cargo = cargo_program();
     let (output, arguments, paths) = cargo_json_build(root, &cargo)?;
-    let directory = tempfile::tempdir_in(&paths.out_dir)
+    let build_directory = paths
+        .executable
+        .parent()
+        .ok_or("uqm executable has no parent directory")?;
+    let directory = tempfile::tempdir_in(build_directory)
         .map_err(|error| format!("create linked-build proof directory: {error}"))?;
     let member_limit = native_config::runtime_contract()
         .inventory_limits
@@ -228,7 +231,6 @@ fn build_linked_test_proof(root: &Path) -> Result<LinkedBuildProof, String> {
         feature: LINKED_TEST_FEATURES.to_string(),
         cargo_executable_path: path_text(&paths.executable, "Cargo executable")?,
         cargo_rust_archive_path: path_text(&paths.rust_archive, "Cargo Rust archive")?,
-        cargo_out_dir: path_text(&paths.out_dir, "Cargo OUT_DIR")?,
         executable: retained_identity("inputs/uqm", &executable_bytes),
         cargo_messages: messages,
         rust_archive,
@@ -632,22 +634,11 @@ fn parse_production_paths(root: &Path, messages: &[u8]) -> Result<ProductionPath
         .filter_map(|message| message["package_id"].as_str().map(str::to_string))
         .collect();
     let package_id = exactly_one(package_ids, "UQM Cargo package identity")?;
-    let build_package = build_script_package(root, &messages, &package_id)?;
     let (executables, rust_archives) =
         uqm_artifacts(&messages, &package_id, &expected_main, &expected_lib);
-    let out_dirs = messages
-        .iter()
-        .filter(|m| {
-            m["reason"] == "build-script-executed"
-                && m["package_id"].as_str() == Some(build_package.as_str())
-        })
-        .filter_map(|m| m["out_dir"].as_str().map(PathBuf::from))
-        .collect();
-    let out_dir = exactly_one(out_dirs, "uqm OUT_DIR")?;
     Ok(ProductionPaths {
         executable: exactly_one(executables, "uqm executable")?,
         rust_archive: exactly_one(rust_archives, "uqm Rust archive")?,
-        out_dir,
     })
 }
 
@@ -695,34 +686,6 @@ fn uqm_artifacts(
         }
     }
     (executables, rust_archives)
-}
-
-#[cfg(feature = "native")]
-fn build_script_package(
-    root: &Path,
-    messages: &[serde_json::Value],
-    package_id: &str,
-) -> Result<String, String> {
-    // The SDL probe build script, whose OUT_DIR the harness uses, lives in
-    // uqm-platform.
-    let platform_source = root.join("rust/crates/platform/src/lib.rs");
-    if platform_source.exists() {
-        exactly_one(
-            messages
-                .iter()
-                .filter(|message| {
-                    message["reason"] == "compiler-artifact"
-                        && message["target"]["name"] == "uqm_platform"
-                        && cargo_message_has_target_kind(message, "rlib")
-                        && message_source_is(message, &platform_source)
-                })
-                .filter_map(|message| message["package_id"].as_str().map(str::to_owned))
-                .collect(),
-            "platform Cargo package identity",
-        )
-    } else {
-        Ok(package_id.to_owned())
-    }
 }
 
 #[cfg(feature = "native")]
@@ -911,10 +874,6 @@ mod tests {
                     "target": {"name": "uqm_rust", "kind": [kind], "src_path": lib},
                     "filenames": [archive]
                 }),
-                serde_json::json!({
-                    "reason": "build-script-executed", "package_id": "uqm-package",
-                    "out_dir": "/target/release/build/uqm/out"
-                }),
             ]
             .into_iter()
             .map(|message| format!("{message}\n"))
@@ -926,26 +885,6 @@ mod tests {
         assert_eq!(
             paths.rust_archive,
             Path::new("/target/release/deps/libuqm_rust-test.rlib")
-        );
-        let platform_source = root.path().join("rust/crates/platform/src/lib.rs");
-        fs::create_dir_all(platform_source.parent().unwrap()).unwrap();
-        fs::write(&platform_source, "").unwrap();
-        let platform_messages = messages.replace(
-            "\"package_id\":\"uqm-package\",\"reason\":\"build-script-executed\"",
-            "\"package_id\":\"platform-package\",\"reason\":\"build-script-executed\"",
-        ) + &format!(
-            "{}\n",
-            serde_json::json!({
-                "reason": "compiler-artifact", "package_id": "platform-package",
-                "target": {"name": "uqm_platform", "kind": ["rlib"], "src_path": platform_source},
-                "filenames": ["/target/release/deps/libuqm_platform-test.rlib"]
-            })
-        );
-        assert_eq!(
-            parse_production_paths(root.path(), platform_messages.as_bytes())
-                .unwrap()
-                .out_dir,
-            Path::new("/target/release/build/uqm/out")
         );
         let legacy = capture("staticlib", "/target/release/deps/libuqm_rust-test.a");
         assert!(parse_production_paths(root.path(), legacy.as_bytes()).is_err());

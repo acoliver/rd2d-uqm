@@ -15,7 +15,6 @@ fn linked_build_receipt_for_cargo_test() -> NativeLinkedBuildReceipt {
         feature: "audio_heart,debug-process".to_string(),
         cargo_executable_path: "/target/release/uqm".to_string(),
         cargo_rust_archive_path: "/target/release/deps/libuqm_rust-test.rlib".to_string(),
-        cargo_out_dir: "/target/release/build/uqm-test/out".to_string(),
         executable: input("inputs/uqm"),
         cargo_messages: input("inputs/linked-build/cargo-messages.jsonl"),
         rust_archive: input("inputs/linked-build/rust-archive.rlib"),
@@ -39,11 +38,6 @@ fn cargo_messages_for_test(package_id: &str, archive_package_id: &str) -> Vec<u8
             "target": {"name": "uqm_rust", "kind": ["rlib"]},
             "executable": null,
             "filenames": ["/target/release/deps/libuqm_rust-test.rlib"]
-        }),
-        serde_json::json!({
-            "reason": "build-script-executed",
-            "package_id": package_id.replace("#uqm@", "/crates/platform#uqm-platform@"),
-            "out_dir": "/target/release/build/uqm-test/out"
         }),
         serde_json::json!({"reason": "build-finished", "success": true}),
     ]
