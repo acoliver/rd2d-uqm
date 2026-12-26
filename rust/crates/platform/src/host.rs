@@ -50,11 +50,14 @@ fn open_display(
     }
     // RD is the only desktop presenter; there is no renderer selection and
     // no fallback. A failed startup is a visible error.
-    crate::rd2d::host::with_event_loop(|event_loop| -> Result<Box<dyn Display>, String> {
-        Ok(Box::new(RdDisplay::open(
-            event_loop, flags, position, width, height,
-        )?))
-    })
+    crate::rd2d::host::with_event_loop(
+        position.is_some(),
+        |event_loop| -> Result<Box<dyn Display>, String> {
+            Ok(Box::new(RdDisplay::open(
+                event_loop, flags, position, width, height,
+            )?))
+        },
+    )
 }
 
 struct OsPlatform {

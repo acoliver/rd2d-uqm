@@ -11,10 +11,17 @@ use std::cell::RefCell;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use winit::event_loop::EventLoop;
+#[cfg(target_os = "macos")]
+use winit::platform::macos::{ActivationPolicy, EventLoopBuilderExtMacOS};
 
 use super::input::InputAdapter;
 use super::joystick::JoystickHost;
 use super::WinitWindow;
+
+#[cfg(any(target_os = "macos", test))]
+fn activation_override(proof_window: bool) -> Option<bool> {
+    proof_window.then_some(false)
+}
 
 /// The platform window-token counter. Tokens are opaque engine identities,
 /// never OS or winit ids.
@@ -51,13 +58,26 @@ thread_local! {
 /// Run `f` with the process event loop, creating it on the main thread on
 /// first use. winit allows one event loop per process; a later call reuses it.
 pub fn with_event_loop<T>(
+    proof_window: bool,
     f: impl FnOnce(&mut EventLoop<()>) -> Result<T, String>,
 ) -> Result<T, String> {
     EVENT_LOOP.with(|slot| {
         let mut borrow = slot.borrow_mut();
         if borrow.is_none() {
+            let mut builder = EventLoop::<()>::with_user_event();
+            #[cfg(target_os = "macos")]
+            if let Some(ignore_other_apps) = activation_override(proof_window) {
+                // winit asks macOS to activate the app at launch even when
+                // this flag is false, and macOS can grant it. The Prohibited
+                // policy keeps the game out of front.
+                builder
+                    .with_activation_policy(ActivationPolicy::Prohibited)
+                    .with_activate_ignoring_other_apps(ignore_other_apps);
+            }
+            #[cfg(not(target_os = "macos"))]
+            let _ = proof_window;
             *borrow = Some(
-                EventLoop::<()>::with_user_event()
+                builder
                     .build()
                     .map_err(|e| format!("event loop creation failed: {e}"))?,
             );
@@ -86,7 +106,7 @@ pub(crate) fn pump_app_events() -> Vec<uqm_engine::host::HostEvent> {
             .as_mut()
             .ok_or("pump handler unavailable")
             .map_err(String::from)?;
-        with_event_loop(|loop_| {
+        with_event_loop(false, |loop_| {
             loop_.pump_app_events(Some(std::time::Duration::ZERO), handler);
             Ok(())
         })?;
@@ -192,6 +212,47 @@ pub(crate) fn create_window_in_pump(
     })
 }
 
+/// Pump until macOS reports the new proof window visible, for about two
+/// seconds at most. macOS delivers that report through the event loop, so a
+/// first frame drawn without pumping finds the window still occluded. A
+/// window that stays covered is refused later, at its first captured frame.
+pub(crate) fn wait_for_visible_window(event_loop: &mut EventLoop<()>) -> Result<(), String> {
+    use winit::platform::pump_events::{EventLoopExtPumpEvents, PumpStatus};
+    let visible = PUMP.with(|slot| {
+        let mut borrow = slot.borrow_mut();
+        let handler = borrow.get_or_insert_with(PumpHandler::new);
+        pump_until_visible(120, || {
+            if handler.window_visible {
+                return Ok(true);
+            }
+            let timeout = Some(std::time::Duration::from_millis(16));
+            match event_loop.pump_app_events(timeout, handler) {
+                PumpStatus::Exit(code) => {
+                    Err(format!("window visibility pump exited with status {code}"))
+                }
+                PumpStatus::Continue => Ok(handler.window_visible),
+            }
+        })
+    })?;
+    if !visible {
+        eprintln!("RD2D_INIT: the proof window was not reported visible");
+    }
+    Ok(())
+}
+
+/// Call `pump` until it reports a visible window, at most `attempts` times.
+fn pump_until_visible(
+    attempts: u32,
+    mut pump: impl FnMut() -> Result<bool, String>,
+) -> Result<bool, String> {
+    for _ in 0..attempts {
+        if pump()? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 /// The winit application handler that collects translated window events.
 /// One instance lives per thread for the process lifetime, so the input
 /// adapter's held-key, text-mode and modifier state persists across pumps.
@@ -200,6 +261,8 @@ struct PumpHandler {
     adapter: InputAdapter,
     joysticks: JoystickHost,
     creation: WindowCreationRequest,
+    /// Whether the window system last reported the window visible.
+    window_visible: bool,
 }
 
 impl PumpHandler {
@@ -230,6 +293,7 @@ impl PumpHandler {
             adapter: InputAdapter::new(),
             joysticks,
             creation: WindowCreationRequest::new(),
+            window_visible: false,
         }
     }
 
@@ -259,6 +323,9 @@ impl winit::application::ApplicationHandler for PumpHandler {
         event: winit::event::WindowEvent,
     ) {
         use uqm_engine::host::{HostEvent, WindowSurfaceChange, WindowSurfaceChangeReason};
+        if let winit::event::WindowEvent::Occluded(occluded) = event {
+            self.window_visible = !occluded;
+        }
         match event {
             winit::event::WindowEvent::CloseRequested => {
                 self.events.push(HostEvent::Quit);
@@ -326,6 +393,32 @@ mod tests {
 
     fn request_attributes() -> winit::window::WindowAttributes {
         winit::window::Window::default_attributes()
+    }
+
+    #[test]
+    fn the_visibility_wait_stops_at_the_first_visible_report() {
+        let mut calls = 0;
+        let visible = super::pump_until_visible(5, || {
+            calls += 1;
+            Ok(calls == 3)
+        });
+        assert_eq!((visible, calls), (Ok(true), 3));
+    }
+
+    #[test]
+    fn the_visibility_wait_gives_up_on_a_covered_window() {
+        let mut calls = 0;
+        let visible = super::pump_until_visible(5, || {
+            calls += 1;
+            Ok(false)
+        });
+        assert_eq!((visible, calls), (Ok(false), 5));
+    }
+
+    #[test]
+    fn only_proof_windows_override_event_loop_activation() {
+        assert_eq!(activation_override(false), None);
+        assert_eq!(activation_override(true), Some(false));
     }
 
     #[test]

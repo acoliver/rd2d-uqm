@@ -40,6 +40,7 @@ pub(crate) struct BorrowingSurface<'a, 'window> {
     pub presenter: &'a mut Presenter<'window>,
     pub device: &'a wgpu::Device,
     pub gpu_capture: bool,
+    pub proof_window: bool,
     pub submit_count: u64,
 }
 
@@ -48,6 +49,7 @@ pub(crate) struct BorrowingSurface<'a, 'window> {
 /// mutator adapter at the same time. The delivery and the presentation
 /// samples stay owned by `RdDisplay`; an early return cannot lose them.
 pub(crate) struct BorrowingReconfigureMutators<'a, 'window> {
+    pub proof_window: bool,
     pub window: &'a WinitWindow,
     pub presenter: &'a mut Presenter<'window>,
     pub device: &'a wgpu::Device,
@@ -88,9 +90,8 @@ impl ReconfigureMutators for BorrowingReconfigureMutators<'_, '_> {
     fn set_window_size(&mut self, width: i32, height: i32) -> Result<(), String> {
         let width = u32::try_from(width).map_err(|_| "invalid window width".to_string())?;
         let height = u32::try_from(height).map_err(|_| "invalid window height".to_string())?;
-        let _ = self.window.request_inner_size(winit::dpi::Size::Physical(
-            winit::dpi::PhysicalSize::new(width, height),
-        ));
+        let size = super::window::requested_size(self.proof_window, width, height);
+        let _ = self.window.request_inner_size(size);
         Ok(())
     }
 
@@ -127,7 +128,10 @@ impl PresentSurface for BorrowingSurface<'_, '_> {
             .presenter
             .acquire(self.device)
             .map_err(|e| format!("RD2D acquire failed: {e}"))?;
-        if self.gpu_capture && self.submit_count == 0 && is_drawable_unavailable(&acquired) {
+        if (self.gpu_capture || self.proof_window)
+            && self.submit_count == 0
+            && is_drawable_unavailable(&acquired)
+        {
             // The first draw can precede the window system's visibility
             // update. Sleep briefly and retry the same frame before notifying
             // automation; the winit event loop is pumped elsewhere.

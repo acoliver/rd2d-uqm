@@ -59,6 +59,19 @@ impl Gpu<'static> {
     }
 }
 
+pub(super) fn require_visible_proof(
+    outcome: PresentOutcome,
+    proof_window: bool,
+    generation: Option<u64>,
+) -> Result<(), String> {
+    match (outcome, proof_window, generation) {
+        (PresentOutcome::Occluded, true, Some(generation)) => Err(format!(
+            "proof window was covered by another window or not visible for generation {generation}"
+        )),
+        _ => Ok(()),
+    }
+}
+
 pub(super) fn require_submitted_capture(
     outcome: PresentOutcome,
     generation: u64,
@@ -67,6 +80,9 @@ pub(super) fn require_submitted_capture(
         PresentOutcome::Submitted => Ok(()),
         PresentOutcome::Skip => Err(format!(
             "GPU capture generation {generation} requested on a skipped surface present"
+        )),
+        PresentOutcome::Occluded => Err(format!(
+            "GPU capture generation {generation} requested on an occluded surface present"
         )),
         PresentOutcome::Reconfigure => Err(format!(
             "GPU capture generation {generation} requested during surface reconfiguration"
@@ -386,8 +402,32 @@ mod tests {
     }
 
     #[test]
+    fn covered_proof_generation_is_refused_but_skip_and_normal_window_are_not() {
+        let error = require_visible_proof(PresentOutcome::Occluded, true, Some(42))
+            .expect_err("covered proof window must fail");
+        assert!(error.contains("covered by another window or not visible"));
+        assert!(error.contains("generation 42"));
+        assert_eq!(
+            require_visible_proof(PresentOutcome::Skip, true, Some(42)),
+            Ok(())
+        );
+        assert_eq!(
+            require_visible_proof(PresentOutcome::Occluded, false, Some(42)),
+            Ok(())
+        );
+        assert_eq!(
+            require_visible_proof(PresentOutcome::Occluded, true, None),
+            Ok(())
+        );
+    }
+
+    #[test]
     fn gpu_capture_refuses_skip_and_reconfigure_requests_including_generation_zero() {
-        for outcome in [PresentOutcome::Skip, PresentOutcome::Reconfigure] {
+        for outcome in [
+            PresentOutcome::Skip,
+            PresentOutcome::Occluded,
+            PresentOutcome::Reconfigure,
+        ] {
             let error = require_submitted_capture(outcome, 0)
                 .expect_err("capture must not use stale texture data");
             assert!(error.contains("generation 0"));

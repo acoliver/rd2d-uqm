@@ -69,7 +69,7 @@ fn main() {
     );
 
     println!("PHASE: open");
-    let mut display = uqm_platform::rd2d::host::with_event_loop(|event_loop| {
+    let mut display = uqm_platform::rd2d::host::with_event_loop(false, |event_loop| {
         RdDisplay::open(event_loop, 0, None, 640, 480)
     })
     .unwrap_or_else(|error| panic!("RdDisplay::open: {error}"));

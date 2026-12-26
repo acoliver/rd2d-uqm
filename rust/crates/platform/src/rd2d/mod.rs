@@ -110,6 +110,7 @@ pub struct RdDisplay {
     gpu: Gpu<'static>,
     window: std::sync::Arc<WinitWindow>,
     flags: i32,
+    proof_window: bool,
     size: (u32, u32),
     /// The composed pixels of the current frame, for capture readback.
     composed: Vec<u8>,
@@ -139,6 +140,7 @@ pub struct RdDisplay {
 enum PresentOutcome {
     Submitted,
     Skip,
+    Occluded,
     Reconfigure,
 }
 
@@ -160,6 +162,7 @@ impl RdDisplay {
 
     fn resize_presenter(&mut self, size: [u32; 2]) -> Result<(), String> {
         let mut mutators = restore_surface::BorrowingReconfigureMutators {
+            proof_window: self.proof_window,
             window: &self.window,
             presenter: &mut self.gpu.presenter,
             device: &self.gpu.device,
@@ -184,6 +187,9 @@ impl RdDisplay {
         let attributes = window::window_attributes(flags, native_position, width, height);
         let (window, token) = crate::rd2d::host::create_window_in_pump(event_loop, attributes)?;
         crate::rd2d::host::set_current_window(window.clone());
+        if native_position.is_some() && cfg!(target_os = "macos") {
+            crate::rd2d::host::wait_for_visible_window(event_loop)?;
+        }
         let gpu_capture = std::env::var("UQM_RD2D_GPU_CAPTURE").as_deref() == Ok("1");
         let gpu_sprites_enabled = std::env::var("UQM_RD2D_GPU_SPRITES").as_deref() == Ok("1");
         let display_handle = event_loop.owned_display_handle();
@@ -196,6 +202,7 @@ impl RdDisplay {
             gpu,
             window,
             flags,
+            proof_window: native_position.is_some(),
             size: (width as u32, height as u32),
             composed: Vec::new(),
             presentation_count: 0,
@@ -273,7 +280,8 @@ impl RdDisplay {
             AcquiredFrame::Frame(drawable) => {
                 self.draw_acquired_frame(drawable, frame, tail, &mut mark)
             }
-            AcquiredFrame::Skip | AcquiredFrame::Occluded => Ok(PresentOutcome::Skip),
+            AcquiredFrame::Skip => Ok(PresentOutcome::Skip),
+            AcquiredFrame::Occluded => Ok(PresentOutcome::Occluded),
             AcquiredFrame::Reconfigure => self.handle_acquired_reconfigure(),
             AcquiredFrame::Recreate => self.handle_acquired_recreate(),
         }
@@ -288,6 +296,7 @@ impl RdDisplay {
             presenter: &mut self.gpu.presenter,
             device: &self.gpu.device,
             gpu_capture: self.gpu_capture,
+            proof_window: self.proof_window,
             submit_count: self.submit_count,
         };
         restore_surface::retire_restore_for_pending_transition(
@@ -303,6 +312,7 @@ impl RdDisplay {
             presenter: &mut self.gpu.presenter,
             device: &self.gpu.device,
             gpu_capture: self.gpu_capture,
+            proof_window: self.proof_window,
             submit_count: self.submit_count,
         };
         surface.acquire_outcome(size)
@@ -416,6 +426,9 @@ impl RdDisplay {
         };
         self.presentation_count = self.presentation_count.saturating_add(1);
         let generation = capture(self.presentation_count, &self.samples);
+        if let Err(error) = capture::require_visible_proof(outcome, self.proof_window, generation) {
+            panic!("RD2D GPU capture refused: {error}");
+        }
         // Only a captured generation whose final pass reached a drawable has
         // an output readback; any other present supersedes the last one.
         #[cfg(feature = "debug-process")]
@@ -538,19 +551,15 @@ impl Display for RdDisplay {
         show: bool,
     ) -> (uqm_engine::host::WindowToken, u32, (i32, i32, u32, u32)) {
         let window = &self.window;
-        if show {
+        if show && !self.proof_window {
             window.focus_window();
         }
-        let (x, y) = window
-            .inner_position()
-            .map(|p| (p.x, p.y))
-            .unwrap_or((0, 0));
-        let size = window.inner_size();
-        (
-            self.token,
-            self.os_window_number,
-            (x, y, size.width, size.height),
-        )
+        let bounds = window::window_list_bounds(
+            window.inner_position().unwrap_or_default(),
+            window.inner_size(),
+            window.scale_factor(),
+        );
+        (self.token, self.os_window_number, bounds)
     }
 
     #[cfg(feature = "debug-process")]
@@ -576,6 +585,7 @@ impl Display for RdDisplay {
             presenter: &mut self.gpu.presenter,
             device: &self.gpu.device,
             gpu_capture: self.gpu_capture,
+            proof_window: self.proof_window,
             submit_count: self.submit_count,
         };
         restore_surface::service_restore_with_pending_retirement(
@@ -595,6 +605,7 @@ impl Display for RdDisplay {
         // when a mutator errors. The old epoch is never restored on
         // fallback or error.
         let mut mutators = restore_surface::BorrowingReconfigureMutators {
+            proof_window: self.proof_window,
             window: &self.window,
             presenter: &mut self.gpu.presenter,
             device: &self.gpu.device,
@@ -793,7 +804,11 @@ mod tests {
         ));
         // A skipped or reconfiguring present staged nothing, so a capture of
         // it must compose (the old order composed before acquiring).
-        for outcome in [PresentOutcome::Skip, PresentOutcome::Reconfigure] {
+        for outcome in [
+            PresentOutcome::Skip,
+            PresentOutcome::Occluded,
+            PresentOutcome::Reconfigure,
+        ] {
             assert!(!present_composed_on_cpu(outcome, false, false));
         }
         // Sprite tails and GPU compose never fill the CPU frame.
