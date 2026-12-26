@@ -4,7 +4,6 @@
 
 use std::time::Duration;
 
-use uqm_engine::graphics::state::GFXFLAGS_FULLSCREEN;
 use uqm_engine::host::{RestoreArmed, RestoreDelivery, RestoreDeliveryStatus};
 use uqm_engine::logging::diagnostic;
 use worldrunner_render_gpu::surface::{AcquiredFrame, Presenter};
@@ -12,11 +11,12 @@ use worldrunner_render_gpu::surface::{AcquiredFrame, Presenter};
 use super::WinitWindow;
 
 /// The ordered native mutations `reconfigure` performs after the
-/// positive-dimensions guard: fullscreen, optional window size, then the
+/// size and mode checks: fullscreen, optional window size, then the
 /// presenter surface resize. The gate is retired once before the first
 /// mutation, never per mutator.
 pub(crate) trait ReconfigureMutators {
-    fn set_fullscreen_mode(&mut self, flags: i32) -> Result<(), String>;
+    fn is_proof_window(&self) -> bool;
+    fn set_fullscreen_mode(&mut self, fullscreen: bool) -> Result<(), String>;
     fn set_window_size(&mut self, width: i32, height: i32) -> Result<(), String>;
     fn fullscreen_is_off(&self) -> bool;
     fn window_size(&self) -> (u32, u32);
@@ -76,13 +76,13 @@ pub(crate) fn retry_startup_drawable(
 }
 
 impl ReconfigureMutators for BorrowingReconfigureMutators<'_, '_> {
-    fn set_fullscreen_mode(&mut self, flags: i32) -> Result<(), String> {
-        let fullscreen = if flags & GFXFLAGS_FULLSCREEN != 0 {
-            let monitor = self.window.current_monitor();
-            Some(winit::window::Fullscreen::Borderless(monitor))
-        } else {
-            None
-        };
+    fn is_proof_window(&self) -> bool {
+        self.proof_window
+    }
+
+    fn set_fullscreen_mode(&mut self, fullscreen: bool) -> Result<(), String> {
+        let fullscreen = fullscreen
+            .then(|| winit::window::Fullscreen::Borderless(self.window.current_monitor()));
         self.window.set_fullscreen(fullscreen);
         Ok(())
     }
@@ -195,7 +195,7 @@ pub(crate) fn service_restore_with_pending_retirement(
 }
 
 /// The reconfigure sequence shared by `RdDisplay::reconfigure` and the
-/// boundary tests: the dimension guard, one retirement, then the ordered
+/// boundary tests: size and mode checks, one retirement, then the ordered
 /// native mutations. `record` runs once, after the retirement and before
 /// the first mutator, so a rejected size records nothing. The caller
 /// applies the upscale and records the new flags and size after this
@@ -211,9 +211,10 @@ pub(crate) fn reconfigure_body(
     if width <= 0 || height <= 0 {
         return Err("invalid video dimensions".into());
     }
+    let fullscreen = super::window::fullscreen_requested(mutators.is_proof_window(), flags)?;
     delivery.invalidate();
     record();
-    mutators.set_fullscreen_mode(flags)?;
+    mutators.set_fullscreen_mode(fullscreen)?;
     if mutators.fullscreen_is_off() {
         mutators.set_window_size(width, height)?;
     }
@@ -225,6 +226,7 @@ pub(crate) fn reconfigure_body(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use uqm_engine::graphics::state::GFXFLAGS_FULLSCREEN;
     use uqm_engine::host::RestoreReceipt;
     use uqm_engine::observe_port::ShipSpinInvocation;
 
@@ -246,6 +248,7 @@ mod tests {
     struct FakeReconfigureMutators {
         events: Vec<String>,
         fail_at: Option<String>,
+        proof_window: bool,
         fullscreen_off: bool,
         window_size: (u32, u32),
     }
@@ -255,6 +258,7 @@ mod tests {
             Self {
                 events: Vec::new(),
                 fail_at: None,
+                proof_window: false,
                 fullscreen_off: true,
                 window_size: (800, 600),
             }
@@ -267,7 +271,12 @@ mod tests {
     }
 
     impl ReconfigureMutators for FakeReconfigureMutators {
-        fn set_fullscreen_mode(&mut self, _flags: i32) -> Result<(), String> {
+        fn is_proof_window(&self) -> bool {
+            self.proof_window
+        }
+
+        fn set_fullscreen_mode(&mut self, fullscreen: bool) -> Result<(), String> {
+            self.fullscreen_off = !fullscreen;
             self.events.push("set_fullscreen".into());
             if self.fail_at.as_deref() == Some("set_fullscreen") {
                 Err("fullscreen: test error".into())
@@ -428,6 +437,51 @@ mod tests {
         assert!(mutators.events.is_empty(), "the guard runs no mutator");
         assert_eq!(records, 0, "a rejected size records nothing");
         assert_eq!(delivery.service(armed), Some(receipt));
+        assert_eq!(delivery.service(armed), None);
+    }
+
+    #[test]
+    fn proof_window_fullscreen_rejection_precedes_reconfigure_mutations() {
+        let (mut delivery, armed, receipt) = queued_restore_receipt();
+        let mut mutators = FakeReconfigureMutators::new();
+        let mut records = 0;
+        mutators.proof_window = true;
+        let error = reconfigure_body(
+            &mut delivery,
+            &mut mutators,
+            GFXFLAGS_FULLSCREEN | 0x100,
+            800,
+            600,
+            &mut || records += 1,
+        )
+        .expect_err("proof window fullscreen must be rejected");
+
+        assert_eq!(error, "fullscreen is unsupported for native proof windows");
+        assert!(
+            mutators.events.is_empty(),
+            "no native or surface mutation runs"
+        );
+        assert_eq!(records, 0, "rejected reconfiguration is not recorded");
+        assert_eq!(delivery.service(armed), Some(receipt));
+    }
+
+    #[test]
+    fn normal_window_can_enter_fullscreen_during_reconfigure() {
+        let (mut delivery, armed, _) = queued_restore_receipt();
+        let mut mutators = FakeReconfigureMutators::new();
+        reconfigure_body(
+            &mut delivery,
+            &mut mutators,
+            GFXFLAGS_FULLSCREEN,
+            800,
+            600,
+            &mut || {},
+        )
+        .unwrap();
+        assert_eq!(
+            mutators.events,
+            ["set_fullscreen", "resize_presenter:800x600"]
+        );
         assert_eq!(delivery.service(armed), None);
     }
 

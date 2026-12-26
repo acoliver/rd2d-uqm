@@ -1,6 +1,7 @@
 //! The window `RdDisplay::open` presents to: its attributes.
 
-use super::{startup_fullscreen, WINDOW_TITLE};
+use super::WINDOW_TITLE;
+use uqm_engine::graphics::state::GFXFLAGS_FULLSCREEN;
 
 /// The window attributes for `flags` and the native proof placement:
 /// title and clamped inner size, borderless inactive placement only when a
@@ -10,7 +11,9 @@ pub(super) fn window_attributes(
     native_position: Option<(i32, i32)>,
     width: i32,
     height: i32,
-) -> winit::window::WindowAttributes {
+) -> Result<winit::window::WindowAttributes, String> {
+    let fullscreen = fullscreen_requested(native_position.is_some(), flags)?
+        .then_some(winit::window::Fullscreen::Borderless(None));
     let mut attributes = winit::window::Window::default_attributes()
         .with_title(WINDOW_TITLE)
         .with_inner_size(requested_size(
@@ -27,7 +30,17 @@ pub(super) fn window_attributes(
             .with_active(false)
             .with_position(proof_position(x, y));
     }
-    attributes.with_fullscreen(startup_fullscreen(flags))
+    Ok(attributes.with_fullscreen(fullscreen))
+}
+
+/// Resolve the requested startup or reconfiguration mode before touching a
+/// native window. Proof windows must remain windowed regardless of other flags.
+pub(super) fn fullscreen_requested(proof_window: bool, flags: i32) -> Result<bool, String> {
+    let fullscreen = flags & GFXFLAGS_FULLSCREEN != 0;
+    if proof_window && fullscreen {
+        return Err("fullscreen is unsupported for native proof windows".into());
+    }
+    Ok(fullscreen)
 }
 
 /// The inner size to request from winit. A proof window on macOS is sized in
@@ -71,17 +84,27 @@ pub(super) fn window_list_bounds(
 #[cfg(test)]
 mod tests {
     use super::{requested_size, window_attributes, window_list_bounds};
+    use uqm_engine::graphics::state::GFXFLAGS_FULLSCREEN;
     use winit::dpi::{LogicalPosition, LogicalSize, PhysicalPosition, PhysicalSize};
 
     #[test]
     fn proof_window_attributes_are_inactive_and_normal_attributes_are_active() {
-        assert!(!window_attributes(0, Some((0, 0)), 640, 480).active);
-        assert!(window_attributes(0, None, 640, 480).active);
+        assert!(!window_attributes(0, Some((0, 0)), 640, 480).unwrap().active);
+        assert!(window_attributes(0, None, 640, 480).unwrap().active);
+    }
+
+    #[test]
+    fn proof_window_rejects_fullscreen_at_startup() {
+        for flags in [GFXFLAGS_FULLSCREEN, GFXFLAGS_FULLSCREEN | 0x100] {
+            let error = window_attributes(flags, Some((80, 48)), 640, 480)
+                .expect_err("proof window must stay windowed");
+            assert_eq!(error, "fullscreen is unsupported for native proof windows");
+        }
     }
 
     #[test]
     fn proof_windows_are_placed_in_window_list_units() {
-        let attributes = window_attributes(0, Some((80, 48)), 1280, 960);
+        let attributes = window_attributes(0, Some((80, 48)), 1280, 960).unwrap();
         if cfg!(target_os = "macos") {
             assert_eq!(
                 attributes.position,

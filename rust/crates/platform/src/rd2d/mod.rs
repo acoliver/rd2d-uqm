@@ -18,7 +18,7 @@ use std::time::{Duration, Instant};
 use uqm_engine::graphics::canvas::{Canvas, PixelFormat};
 use uqm_engine::graphics::presentation_diagnostics::PresentationSample;
 use uqm_engine::graphics::presented_frame::PresentedFrame;
-use uqm_engine::graphics::state::{GFXFLAGS_FULLSCREEN, SCREEN_HEIGHT, SCREEN_WIDTH};
+use uqm_engine::graphics::state::{SCREEN_HEIGHT, SCREEN_WIDTH};
 use uqm_engine::host::{
     Display, Layer, PresentFrame, RestoreArmed, RestoreDelivery, RestoreDeliveryStatus,
     TailSpriteBatch, WindowSurfaceChange, WindowToken,
@@ -82,12 +82,6 @@ fn invalidate_restore_for_window_change(
 /// cap failed surface configuration there and left the old windowed extent.
 fn presenter_limits(adapter: wgpu::Limits) -> wgpu::Limits {
     wgpu::Limits::downlevel_defaults().using_resolution(adapter)
-}
-
-/// The fullscreen mode a new window starts in: borderless on its monitor when
-/// the graphics flags request fullscreen, windowed otherwise.
-fn startup_fullscreen(flags: i32) -> Option<winit::window::Fullscreen> {
-    (flags & GFXFLAGS_FULLSCREEN != 0).then_some(winit::window::Fullscreen::Borderless(None))
 }
 
 /// The surface extent to queue after a window change: the owned window's
@@ -184,7 +178,7 @@ impl RdDisplay {
         eprintln!(
             "RD2D_INIT: flags=0x{flags:x} ({flags}) width={width} height={height} pin={ENGINE_PIN}"
         );
-        let attributes = window::window_attributes(flags, native_position, width, height);
+        let attributes = window::window_attributes(flags, native_position, width, height)?;
         let (window, token) = crate::rd2d::host::create_window_in_pump(event_loop, attributes)?;
         crate::rd2d::host::set_current_window(window.clone());
         if native_position.is_some() && cfg!(target_os = "macos") {
@@ -600,8 +594,8 @@ impl Display for RdDisplay {
     }
 
     fn reconfigure(&mut self, flags: i32, width: i32, height: i32) -> Result<(), String> {
-        // The shared body retires the old surface once, after the dimension
-        // guard and before the first mutator, even for same dimensions or
+        // The shared body retires the old surface once, after checking the
+        // size and mode and before the first mutator, even for same dimensions or
         // when a mutator errors. The old epoch is never restored on
         // fallback or error.
         let mut mutators = restore_surface::BorrowingReconfigureMutators {
@@ -684,11 +678,14 @@ mod tests {
 
     #[test]
     fn the_fullscreen_flag_opens_a_borderless_fullscreen_window() {
+        use uqm_engine::graphics::state::GFXFLAGS_FULLSCREEN;
+        let attributes = |flags| window::window_attributes(flags, None, 640, 480).unwrap();
+
         assert!(matches!(
-            startup_fullscreen(GFXFLAGS_FULLSCREEN | 0x100),
+            attributes(GFXFLAGS_FULLSCREEN | 0x100).fullscreen,
             Some(winit::window::Fullscreen::Borderless(None))
         ));
-        assert!(startup_fullscreen(0x100).is_none());
+        assert!(attributes(0x100).fullscreen.is_none());
     }
 
     #[test]
