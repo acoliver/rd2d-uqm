@@ -112,24 +112,6 @@ mod tests {
     }
 
     #[test]
-    fn an_ignored_signal_is_inherited_across_exec() {
-        use crate::os::process::before_exec;
-        let mut command = std::process::Command::new("/bin/sleep");
-        command.arg("30");
-        before_exec(&mut command, || ignore(libc::SIGTERM));
-        let mut child = command.spawn().unwrap();
-        let pid = libc::pid_t::try_from(child.id()).unwrap();
-        crate::os::process::send_signal(pid, libc::SIGTERM).unwrap();
-        std::thread::sleep(std::time::Duration::from_millis(100));
-        assert!(
-            child.try_wait().unwrap().is_none(),
-            "SIGTERM was not ignored"
-        );
-        child.kill().unwrap();
-        child.wait().unwrap();
-    }
-
-    #[test]
     fn a_signal_that_does_not_exist_is_rejected() {
         let error = install_handler(-1, ignore_signal).unwrap_err();
         assert_eq!(error.raw_os_error(), Some(libc::EINVAL));

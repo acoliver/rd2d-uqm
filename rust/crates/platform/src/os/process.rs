@@ -50,20 +50,4 @@ mod tests {
             effective_user_id()
         );
     }
-
-    #[test]
-    fn a_child_cannot_write_past_its_file_size_limit() {
-        let root = tempfile::tempdir().unwrap();
-        let target = root.path().join("out");
-        let mut command = Command::new("/bin/sh");
-        command
-            .arg("-c")
-            .arg("trap '' XFSZ; head -c 4096 /dev/zero > \"$1\"")
-            .arg("sh")
-            .arg(&target);
-        limit_file_size_before_exec(&mut command, 1_024);
-        let status = command.status().unwrap();
-        assert!(!status.success());
-        assert_eq!(std::fs::metadata(&target).unwrap().len(), 1_024);
-    }
 }

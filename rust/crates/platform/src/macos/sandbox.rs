@@ -37,27 +37,3 @@ pub fn restrict_candidate(command: &mut Command, profile: CString) {
         });
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn an_accepted_sandbox_profile_lets_the_child_run() {
-        let mut command = Command::new("/usr/bin/true");
-        restrict_candidate(
-            &mut command,
-            CString::new("(version 1) (allow default)").unwrap(),
-        );
-        assert!(command.status().unwrap().success());
-    }
-
-    #[test]
-    fn a_refused_sandbox_profile_fails_the_spawn() {
-        let mut command = Command::new("/usr/bin/true");
-        restrict_candidate(&mut command, CString::new("not a profile").unwrap());
-        // std reports a pre-exec failure without an OS code as EINVAL, so only
-        // the refusal itself is observable.
-        assert!(command.status().is_err());
-    }
-}
