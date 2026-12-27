@@ -339,9 +339,10 @@ pub(super) fn extract_archive_file<R: io::Read>(
         ));
     }
     use std::os::unix::fs::PermissionsExt as _;
+    // Not synced: this copy is deleted after the run, and a sync per file can
+    // use up the run's whole time limit on a slow disk.
     output
         .set_permissions(fs::Permissions::from_mode(0o640))
-        .and_then(|()| output.sync_all())
         .map_err(|error| format!("publish content entry {}: {error}", relative.display()))
 }
 
