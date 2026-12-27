@@ -11,6 +11,7 @@ pub mod location;
 pub mod queues;
 pub mod slots;
 pub mod statefiles;
+pub mod story;
 pub mod summary;
 
 use super::battle::schema::GameRecord as CGameState;
@@ -44,6 +45,7 @@ pub enum RuntimeError {
     StateFiles(statefiles::StateSectionError),
     Queues(queues::QueueError),
     Groups(groups::GroupError),
+    Story(story::StoryError),
 }
 
 impl fmt::Display for RuntimeError {
@@ -54,6 +56,7 @@ impl fmt::Display for RuntimeError {
             Self::StateFiles(error) => write!(f, "state files: {error}"),
             Self::Queues(error) => write!(f, "ship queues: {error}"),
             Self::Groups(error) => write!(f, "group queues: {error}"),
+            Self::Story(error) => write!(f, "story: {error}"),
         }
     }
 }
@@ -263,6 +266,7 @@ fn apply_with_files(
     events::validate_restore(&save.events).map_err(RuntimeError::from)?;
     queues::validate_restore(world, &queues)?;
     groups::validate_restore(world, &groups)?;
+    story::validate_restore(&save.game_state).map_err(RuntimeError::Story)?;
     if matches!(files, StateFiles::Sections) {
         statefiles::validate_restore(&save.game_state, &sections)
             .map_err(RuntimeError::StateFiles)?;

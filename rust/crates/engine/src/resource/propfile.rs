@@ -50,9 +50,7 @@ pub fn parse_propfile(data: &str, handler: &mut dyn FnMut(&str, &str), prefix: O
 
         if let Some(pfx) = prefix {
             let mut full_key = format!("{}{}", pfx, key);
-            if full_key.len() > 255 {
-                full_key.truncate(255);
-            }
+            full_key.truncate(full_key.floor_char_boundary(255));
             handler(&full_key, value);
         } else {
             handler(key, value);
@@ -253,6 +251,21 @@ key = value",
         // 250 prefix + 10 key = 260, should be truncated to 255
         assert!(calls[0].0.len() <= 255);
         assert!(calls[0].0.starts_with(&long_prefix[..245]));
+    }
+
+    #[test]
+    fn test_propfile_prefix_length_limit_keeps_whole_characters() {
+        // The two bytes of the last character are bytes 254 and 255.
+        let prefix = "a".repeat(254);
+        let mut calls: Vec<(String, String)> = Vec::new();
+        parse_propfile(
+            "\u{e9} = value",
+            &mut |k, v| {
+                calls.push((k.to_string(), v.to_string()));
+            },
+            Some(&prefix),
+        );
+        assert_eq!(calls, [(prefix, "value".to_string())]);
     }
 
     #[test]

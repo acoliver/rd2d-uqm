@@ -244,4 +244,56 @@ mod profile_tests {
         assert_eq!(game.world.data.game.in_orbit, 0);
         assert_eq!(profile.slots().read(1).unwrap().global.in_orbit, 2);
     }
+
+    #[test]
+    #[serial_test::serial]
+    fn a_save_with_impossible_story_flags_is_refused_and_leaves_the_campaign_unchanged() {
+        use uqm_engine::{
+            save::{story::StoryError, RuntimeError},
+            world::story::StoryState,
+            StoryKey,
+        };
+        let profile = SaveDirFixture::new();
+        let mut seed = crate::savegame::decode_save(include_bytes!(
+            "../../tests/fixtures/savegame/legacy-save.00"
+        ))
+        .unwrap();
+        seed.summary.year_index = 2156;
+        seed.global.clock.year_index = 2156;
+        seed.global.current_activity = 3;
+        seed.summary.sis.crew_enlisted = 17;
+        profile.slots().write(0, &seed).unwrap();
+
+        let sound = StoryState::from_bytes(&seed.game_state);
+        let mut oversold = sound.clone();
+        oversold.set(StoryKey::RAINBOW_WORLD0, 1);
+        oversold.set(StoryKey::RAINBOW_WORLD1, 0);
+        oversold.set(StoryKey::MELNORME_RAINBOW_COUNT, 2);
+        let mut unnamed = sound;
+        unnamed.set(StoryKey::THRADD_MANNER, 1);
+        unnamed.set(StoryKey::THRADD_CULTURE, 0);
+        seed.global.clock.year_index = 2158;
+        for (slot, story) in [(1, oversold), (2, unnamed)] {
+            seed.game_state = story.packed();
+            profile.slots().write(slot, &seed).unwrap();
+        }
+
+        let mut game = game(&profile);
+        let mut battle = Battle::new();
+        restore(&mut game, &mut battle, 0, 2156, 17);
+        let before = campaign_state(&game);
+        for (slot, expected) in [
+            (1, StoryError::RainbowWorldsOversold { sold: 2, found: 1 }),
+            (2, StoryError::UnnamedThraddashCulture),
+        ] {
+            let service = game.kernel.save_slots();
+            let mut cx = Cx::new(&mut battle, &mut game.world, &mut game.kernel);
+            let error = service.load(&mut cx, slot).unwrap_err();
+            assert_eq!(
+                error.downcast_ref::<RuntimeError>(),
+                Some(&RuntimeError::Story(expected))
+            );
+            assert_eq!(campaign_state(&game), before);
+        }
+    }
 }
