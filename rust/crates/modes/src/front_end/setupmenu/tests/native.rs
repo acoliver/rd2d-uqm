@@ -191,6 +191,10 @@ impl uqm_engine::input::InputRuntime for Driver {
 #[serial_test::serial]
 fn root_cancel_applies_and_persists_on_the_actual_input_loop() {
     let fixture = Fixture::new();
+    fixture
+        .input
+        .configuration
+        .update_preferences(|preferences| preferences.gamma = 3.0);
     let mut settings = Settings::default();
     let mut bindings = std::mem::take(&mut *fixture._mount.bindings.borrow_mut());
     let driver = Rc::new(Driver {
@@ -211,7 +215,8 @@ fn root_cancel_applies_and_persists_on_the_actual_input_loop() {
     assert!(driver.keys.borrow().is_empty());
     assert_eq!(driver.sleeps.get(), 1);
     let saved = std::fs::read_to_string(fixture.files.path().join("uqm.cfg")).unwrap();
-    assert!(saved.contains("gamma = INT32:"));
+    // No slider position is exactly 3.0; leaving the menu must keep it anyway.
+    assert!(saved.contains("gamma = INT32:3000"), "{saved}");
     let keys = std::fs::read_to_string(fixture.files.path().join("flight.cfg")).unwrap();
     assert!(keys.contains("1.name = STRING:one"));
     assert!(keys.contains("1.up.1 = STRING:key Up"));

@@ -254,10 +254,10 @@ pub(super) fn prepare_display(
 pub fn set_global_options(
     input: &InputSession,
     opts: &GlobalOptions,
-    range: &GammaRange,
+    gamma: f32,
     settings: &mut Settings,
 ) {
-    apply_preferences(input, opts, range);
+    apply_preferences(input, opts, gamma);
     persist_preferences(input, opts, settings);
 }
 
@@ -269,9 +269,9 @@ fn console_type(value: u32) -> i32 {
     }
 }
 
-fn apply_preferences(input: &InputSession, o: &GlobalOptions, range: &GammaRange) {
+fn apply_preferences(input: &InputSession, o: &GlobalOptions, gamma: f32) {
     input.configuration.update_preferences(|p| {
-        p.gamma = range.slider_to_gamma(o.gamma);
+        p.gamma = gamma;
         p.subtitles = u32::from(o.subtitles == 1);
         p.menu = console_type(o.menu);
         p.fonts = console_type(o.text);

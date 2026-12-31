@@ -47,6 +47,7 @@ struct SetupSession<'a> {
     resources: SetupResources,
     menu: MenuState,
     gamma: GammaRange,
+    gamma_moved: bool,
     names: [CString; 6],
     controls: [[CString; 2]; 7],
     entry: NameEntry,
@@ -88,6 +89,7 @@ impl<'a> SetupSession<'a> {
             resources,
             menu,
             gamma,
+            gamma_moved: false,
             names,
             controls: std::array::from_fn(|_| std::array::from_fn(|_| CString::default())),
             entry: NameEntry::default(),
@@ -145,6 +147,7 @@ impl<'a> SetupSession<'a> {
             Action::ChoiceChanged(Choice::EditTemplate) => self.populate_keys(),
             Action::ChoiceChanged(_) => (),
             Action::GammaStep(direction) => {
+                self.gamma_moved = true;
                 self.gamma
                     .step(&mut self.menu.sliders.gamma, direction, |gamma| {
                         self.resources.context.renderer().set_gamma(gamma)
@@ -225,7 +228,13 @@ impl<'a> SetupSession<'a> {
         if display != current.display {
             RuntimeSettings::apply(&self.resources.context, Some(display), None);
         }
-        let gamma = self.gamma.slider_to_gamma(options.gamma);
+        // The slider only approximates a saved gamma, so an untouched slider
+        // must not replace it.
+        let gamma = if self.gamma_moved {
+            self.gamma.slider_to_gamma(options.gamma)
+        } else {
+            input.preferences().gamma
+        };
         if input.preferences().gamma != 1.0 || gamma != 1.0 {
             if self.resources.context.renderer().set_gamma(gamma) {
                 log::info!("Gamma correction set to {gamma:.4}.");
@@ -233,7 +242,7 @@ impl<'a> SetupSession<'a> {
                 log::warn!("Unable to set gamma correction.");
             }
         }
-        set_global_options(input, &options, &self.gamma, settings);
+        set_global_options(input, &options, gamma, settings);
         RuntimeSettings::apply(
             &self.resources.context,
             None,

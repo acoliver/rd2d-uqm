@@ -139,7 +139,12 @@ fn writes_every_preference_and_persists_restart_only_audio_options() {
                 gamma: range.gamma_to_slider(1.0),
             },
         );
-        set_global_options(&input, &options, &range, &mut settings);
+        set_global_options(
+            &input,
+            &options,
+            range.slider_to_gamma(options.gamma),
+            &mut settings,
+        );
         let p = input.preferences();
         let console = if value == 1 { 1 } else { 2 };
         assert_eq!(
