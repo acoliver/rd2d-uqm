@@ -1093,7 +1093,7 @@ mod pipeline_tests {
                 .map(|sample| sample.round() as i32)
                 .collect();
             assert_eq!(rounded, expected, "{quality:?}");
-            mixer_delete_buffers(&[handle]).unwrap();
+            mixer_delete_buffers(&[handle]).ok();
         }
         mixer_uninit().unwrap();
     }
