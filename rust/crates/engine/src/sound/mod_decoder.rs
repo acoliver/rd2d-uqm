@@ -16,8 +16,10 @@ use super::mixer::MixerQuality;
 /// linearly at 44100 Hz. The rates and the choice to interpolate are C's.
 ///
 /// Differences from C: its high quality also oversamples and adds a light reverb,
-/// its low quality rounds the sample position down, and it interpolates to zero
-/// after the last sample of a voice that does not loop, where this holds it.
+/// and its low quality rounds the sample position down. It interpolates to zero
+/// after the last sample of a voice that does not loop, where this holds that
+/// sample and then fades it by 1/256 a frame. It mixes with whole-number volumes,
+/// so its gains differ by up to about 1/256, and it ramps large volume and pan changes.
 ///
 /// Length is the rendered frame count
 /// of one traversal, including finite pattern loops; an identical repeated

@@ -777,6 +777,30 @@ mod tests {
     }
 
     #[test]
+    fn interpolation_wraps_to_the_start_of_a_loop_inside_the_sample() {
+        let mut bytes = module();
+        // The loop covers bytes 8 to 15 of 32.
+        bytes[47] = 4;
+        bytes[49] = 4;
+        for (index, value) in [(0, 100_i8), (8, -60), (9, 20), (15, 40), (16, 120)] {
+            bytes[2108 + index] = value as u8;
+        }
+        let song = Song::parse(&bytes).unwrap();
+        // Halfway from the last looped byte to the first, then half a byte past the wrap.
+        for (position, expected) in [(15.5, -10.0), (16.5, -20.0)] {
+            let mut channel = Channel {
+                sample: 1,
+                period: 428.0,
+                volume: 64.0,
+                position,
+                ..Channel::default()
+            };
+            let value = channel.voice_value(&song, 0, 44100, true).unwrap();
+            assert!((value * 256.0 - expected).abs() < 1e-9, "{position}");
+        }
+    }
+
+    #[test]
     fn flow_effects_and_tempo_advance_orders_and_end_without_panics() {
         let song = Song::parse(&module()).unwrap();
         let mut player = Player::new(&song, 44100, true);
