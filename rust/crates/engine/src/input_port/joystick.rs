@@ -3,26 +3,42 @@
 use super::frames::{InputState, Target};
 use super::gesture::hat;
 
-/// The control words one input drives.
-type Bindings = Vec<Target>;
+// A direct write can supersede one target while the physical input stays held.
+#[derive(Debug, Clone)]
+struct Binding {
+    target: Target,
+    contributing: bool,
+}
+
+type Bindings = Vec<Binding>;
 
 fn add_unique(bindings: &mut Bindings, target: Target) -> bool {
-    if bindings.contains(&target) {
+    if bindings.iter().any(|binding| binding.target == target) {
         return false;
     }
-    bindings.push(target);
+    bindings.push(Binding {
+        target,
+        contributing: false,
+    });
     true
 }
 
-fn remove(bindings: &mut Bindings, target: Target) -> bool {
-    let before = bindings.len();
-    bindings.retain(|bound| *bound != target);
-    bindings.len() != before
+fn remove(bindings: &mut Bindings, target: Target, state: &mut InputState) -> bool {
+    let Some(index) = bindings.iter().position(|binding| binding.target == target) else {
+        return false;
+    };
+    if bindings.remove(index).contributing {
+        *state.slot(target) -= 1;
+    }
+    true
 }
 
-fn adjust_all(bindings: &Bindings, state: &mut InputState, delta: i32) {
-    for &target in bindings {
-        *state.slot(target) += delta;
+fn set_active(bindings: &mut [Binding], state: &mut InputState, active: bool) {
+    for binding in bindings {
+        if binding.contributing != active {
+            *state.slot(binding.target) += if active { 1 } else { -1 };
+            binding.contributing = active;
+        }
     }
 }
 
@@ -49,13 +65,13 @@ impl JoystickAxis {
             return;
         }
         match self.polarity {
-            -1 => adjust_all(&self.neg, state, -1),
-            1 => adjust_all(&self.pos, state, -1),
+            -1 => set_active(&mut self.neg, state, false),
+            1 => set_active(&mut self.pos, state, false),
             _ => (),
         }
         match next {
-            -1 => adjust_all(&self.neg, state, 1),
-            1 => adjust_all(&self.pos, state, 1),
+            -1 => set_active(&mut self.neg, state, true),
+            1 => set_active(&mut self.pos, state, true),
             _ => (),
         }
         self.polarity = next;
@@ -77,12 +93,12 @@ pub struct JoystickHat {
 }
 
 impl JoystickHat {
-    fn directions(&self) -> [(u8, &Bindings); 4] {
+    fn directions(&mut self) -> [(u8, &mut Bindings); 4] {
         [
-            (hat::UP, &self.up),
-            (hat::DOWN, &self.down),
-            (hat::LEFT, &self.left),
-            (hat::RIGHT, &self.right),
+            (hat::UP, &mut self.up),
+            (hat::DOWN, &mut self.down),
+            (hat::LEFT, &mut self.left),
+            (hat::RIGHT, &mut self.right),
         ]
     }
 
@@ -98,10 +114,11 @@ impl JoystickHat {
 
     /// Update the bindings of every direction whose state changed.
     pub fn handle_value(&mut self, value: u8, state: &mut InputState) {
+        let last = self.last;
         for (bit, bindings) in self.directions() {
             let now = value & bit != 0;
-            if now != (self.last & bit != 0) {
-                adjust_all(bindings, state, if now { 1 } else { -1 });
+            if now != (last & bit != 0) {
+                set_active(bindings, state, now);
             }
         }
         self.last = value;
@@ -180,11 +197,7 @@ impl Joystick {
         let Some(bindings) = self.buttons.get_mut(index) else {
             return false;
         };
-        let removed = remove(bindings, target);
-        if removed && self.buttons_down[index] {
-            *state.slot(target) -= 1;
-        }
-        removed
+        remove(bindings, target, state)
     }
 
     pub fn add_axis_binding(&mut self, axis: i32, polarity: i32, target: Target) -> bool {
@@ -210,21 +223,12 @@ impl Joystick {
         let Some(axis) = self.axis_mut(axis) else {
             return false;
         };
-        let active = if polarity < 0 {
-            axis.polarity < 0
-        } else {
-            axis.polarity > 0
-        };
         let bindings = if polarity < 0 {
             &mut axis.neg
         } else {
             &mut axis.pos
         };
-        let removed = remove(bindings, target);
-        if removed && active {
-            *state.slot(target) -= 1;
-        }
-        removed
+        remove(bindings, target, state)
     }
 
     pub fn add_hat_binding(&mut self, hat: i32, direction: u8, target: Target) -> bool {
@@ -243,15 +247,10 @@ impl Joystick {
         let Some(hat) = self.hat_mut(hat) else {
             return false;
         };
-        let active = hat.last & direction != 0;
         let Some(bindings) = hat.direction_mut(direction) else {
             return false;
         };
-        let removed = remove(bindings, target);
-        if removed && active {
-            *state.slot(target) -= 1;
-        }
-        removed
+        remove(bindings, target, state)
     }
 
     pub fn handle_button(&mut self, button: i32, pressed: bool, state: &mut InputState) {
@@ -260,7 +259,7 @@ impl Joystick {
         };
         if let Some(down) = self.buttons_down.get_mut(index) {
             if *down != pressed {
-                adjust_all(&self.buttons[index], state, if pressed { 1 } else { -1 });
+                set_active(&mut self.buttons[index], state, pressed);
                 *down = pressed;
             }
         }
@@ -279,11 +278,28 @@ impl Joystick {
         }
     }
 
+    /// Forget only the overwritten contribution, keeping physical edges intact.
+    pub fn reconcile_target(&mut self, target: Target) {
+        let axes = self
+            .axes
+            .iter_mut()
+            .flat_map(|axis| [&mut axis.neg, &mut axis.pos]);
+        let hats = self
+            .hats
+            .iter_mut()
+            .flat_map(|hat| hat.directions().map(|(_, bindings)| bindings));
+        for binding in self.buttons.iter_mut().chain(axes).chain(hats).flatten() {
+            if binding.target == target {
+                binding.contributing = false;
+            }
+        }
+    }
+
     /// Release every bound control and centre every axis and hat.
     pub fn reset_all(&mut self, state: &mut InputState) {
         for (index, down) in self.buttons_down.iter_mut().enumerate() {
             if *down {
-                adjust_all(&self.buttons[index], state, -1);
+                set_active(&mut self.buttons[index], state, false);
                 *down = false;
             }
         }

@@ -88,6 +88,15 @@ impl VControl {
         &mut self.state
     }
 
+    /// Replace one target's value and discard stale physical contributions.
+    pub fn set_target(&mut self, target: Target, pressed: bool) {
+        self.keyboard.reconcile_target(target);
+        for joystick in self.joysticks.iter_mut().flatten() {
+            joystick.reconcile_target(target);
+        }
+        *self.state.slot(target) = i32::from(pressed);
+    }
+
     /// Zero every bound control word and centre every joystick.
     pub fn reset_states(&mut self) {
         for joystick in self.joysticks.iter_mut().flatten() {

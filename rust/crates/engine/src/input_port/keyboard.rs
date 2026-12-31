@@ -69,6 +69,15 @@ impl KeyboardBindings {
         }
     }
 
+    /// Forget held ownership for one target without changing other targets.
+    pub fn reconcile_target(&mut self, target: Target) {
+        for binding in self.bindings.values_mut().flatten() {
+            if binding.target == target {
+                binding.presses = 0;
+            }
+        }
+    }
+
     /// Count the press and mark it as the frame's start.
     pub fn handle_key_down(&mut self, keycode: i32, state: &mut InputState) {
         for binding in self.bindings.get_mut(&keycode).into_iter().flatten() {
