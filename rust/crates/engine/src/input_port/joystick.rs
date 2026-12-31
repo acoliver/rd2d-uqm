@@ -168,9 +168,23 @@ impl Joystick {
             .is_some_and(|bindings| add_unique(bindings, target))
     }
 
-    pub fn remove_button_binding(&mut self, button: i32, target: Target) -> bool {
-        self.button_mut(button)
-            .is_some_and(|bindings| remove(bindings, target))
+    pub fn remove_button_binding(
+        &mut self,
+        button: i32,
+        target: Target,
+        state: &mut InputState,
+    ) -> bool {
+        let Ok(index) = usize::try_from(button) else {
+            return false;
+        };
+        let Some(bindings) = self.buttons.get_mut(index) else {
+            return false;
+        };
+        let removed = remove(bindings, target);
+        if removed && self.buttons_down[index] {
+            *state.slot(target) -= 1;
+        }
+        removed
     }
 
     pub fn add_axis_binding(&mut self, axis: i32, polarity: i32, target: Target) -> bool {
@@ -186,17 +200,31 @@ impl Joystick {
         })
     }
 
-    pub fn remove_axis_binding(&mut self, axis: i32, polarity: i32, target: Target) -> bool {
-        self.axis_mut(axis).is_some_and(|axis| {
-            remove(
-                if polarity < 0 {
-                    &mut axis.neg
-                } else {
-                    &mut axis.pos
-                },
-                target,
-            )
-        })
+    pub fn remove_axis_binding(
+        &mut self,
+        axis: i32,
+        polarity: i32,
+        target: Target,
+        state: &mut InputState,
+    ) -> bool {
+        let Some(axis) = self.axis_mut(axis) else {
+            return false;
+        };
+        let active = if polarity < 0 {
+            axis.polarity < 0
+        } else {
+            axis.polarity > 0
+        };
+        let bindings = if polarity < 0 {
+            &mut axis.neg
+        } else {
+            &mut axis.pos
+        };
+        let removed = remove(bindings, target);
+        if removed && active {
+            *state.slot(target) -= 1;
+        }
+        removed
     }
 
     pub fn add_hat_binding(&mut self, hat: i32, direction: u8, target: Target) -> bool {
@@ -205,10 +233,25 @@ impl Joystick {
             .is_some_and(|bindings| add_unique(bindings, target))
     }
 
-    pub fn remove_hat_binding(&mut self, hat: i32, direction: u8, target: Target) -> bool {
-        self.hat_mut(hat)
-            .and_then(|hat| hat.direction_mut(direction))
-            .is_some_and(|bindings| remove(bindings, target))
+    pub fn remove_hat_binding(
+        &mut self,
+        hat: i32,
+        direction: u8,
+        target: Target,
+        state: &mut InputState,
+    ) -> bool {
+        let Some(hat) = self.hat_mut(hat) else {
+            return false;
+        };
+        let active = hat.last & direction != 0;
+        let Some(bindings) = hat.direction_mut(direction) else {
+            return false;
+        };
+        let removed = remove(bindings, target);
+        if removed && active {
+            *state.slot(target) -= 1;
+        }
+        removed
     }
 
     pub fn handle_button(&mut self, button: i32, pressed: bool, state: &mut InputState) {
@@ -284,6 +327,7 @@ mod tests {
     #[test]
     fn bindings_are_bounded_by_the_pad_and_unique() {
         let mut pad = pad(2, 3, 1);
+        let mut state = InputState::default();
         assert!(pad.add_button_binding(2, A));
         assert!(!pad.add_button_binding(2, A));
         assert!(!pad.add_button_binding(3, A));
@@ -293,10 +337,10 @@ mod tests {
         assert!(!pad.add_axis_binding(2, 1, A));
         assert!(pad.add_hat_binding(0, hat::UP, A));
         assert!(!pad.add_hat_binding(0, hat::RIGHT | hat::UP, A));
-        assert!(pad.remove_button_binding(2, A));
-        assert!(!pad.remove_button_binding(2, A));
-        assert!(pad.remove_axis_binding(1, -1, A));
-        assert!(pad.remove_hat_binding(0, hat::UP, A));
+        assert!(pad.remove_button_binding(2, A, &mut state));
+        assert!(!pad.remove_button_binding(2, A, &mut state));
+        assert!(pad.remove_axis_binding(1, -1, A, &mut state));
+        assert!(pad.remove_hat_binding(0, hat::UP, A, &mut state));
     }
 
     #[test]

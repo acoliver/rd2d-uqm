@@ -746,6 +746,110 @@ mod tests {
     }
 
     #[test]
+    fn held_flight_bindings_respect_rebind_and_clear() {
+        use uqm_engine::host::AudioMode;
+        use uqm_engine::input::InputSession;
+        use uqm_engine::input_port::sdl_input::{
+            init_input, process_input_event, rebind_input_state, remove_input_state, uninit_input,
+        };
+        use uqm_engine::resource::settings::Bindings;
+
+        let platform = crate::host::new_headless_with(false, AudioMode::Silent);
+        let input = InputSession::default();
+        let mut bindings = Bindings::default();
+        bindings.put_string("keys.1.up.1", "key Up");
+        bindings.put_string("keys.1.up.2", "key w");
+        bindings.put_string("keys.2.up.1", "key i");
+        init_input(&*platform, &input, &mut bindings, None, None).unwrap();
+        input.controls().set_player_control(1, 1);
+
+        let mut adapter = InputAdapter::new();
+        let mut events = Vec::new();
+        let mut deliver = |adapter: &mut InputAdapter, key: &KeyInput| {
+            adapter.on_key(key, &mut events);
+            for event in events.drain(..) {
+                process_input_event(&input, &*platform, &event);
+            }
+        };
+        let arrow = press(named(NamedKey::ArrowUp), KeyCode::ArrowUp, None);
+        let arrow_up = release(named(NamedKey::ArrowUp), KeyCode::ArrowUp);
+        let other = press(ch("w"), KeyCode::KeyW, None);
+        let other_up = release(ch("w"), KeyCode::KeyW);
+        let second = press(ch("i"), KeyCode::KeyI, None);
+        let second_up = release(ch("i"), KeyCode::KeyI);
+        let fresh = press(named(NamedKey::Space), KeyCode::Space, None);
+        let fresh_up = release(named(NamedKey::Space), KeyCode::Space);
+        let sample = |tick| {
+            let before = input.immediate();
+            input.begin_input_frame();
+            input.advance(before, input.immediate(), tick);
+            [0, 1].map(|player| input.controls().current_battle_input(player))
+        };
+        let thrust = 1 << 2;
+        let flush = || {
+            input.reset_controls();
+            input.controls().clear_menu_state();
+        };
+
+        // Setup flushes around the prompt, but the adapter still owns the releases.
+        deliver(&mut adapter, &arrow);
+        assert_eq!(sample(1), [thrust, 0]);
+        flush();
+        let mut prompt = Some(&fresh);
+        assert!(rebind_input_state(&input, &mut bindings, 0, 0, 0, || {
+            deliver(
+                &mut adapter,
+                prompt.take().expect("prompt key was not accepted"),
+            );
+            true
+        }));
+        flush();
+        assert_eq!(bindings.string("keys.1.up.1").as_deref(), Some("key Space"));
+        assert_eq!(sample(2), [0, 0]);
+        deliver(&mut adapter, &other);
+        deliver(&mut adapter, &second);
+        assert_eq!(sample(3), [thrust, thrust]);
+        deliver(&mut adapter, &arrow_up);
+        let old_release = sample(4);
+        deliver(&mut adapter, &fresh_up);
+        let prompt_release = sample(5);
+        deliver(&mut adapter, &other_up);
+        assert_eq!(sample(6), [0, thrust]);
+
+        // Clear only the first alternate while both physical keys are held.
+        deliver(&mut adapter, &fresh);
+        assert_eq!(sample(7), [thrust, thrust]);
+        deliver(&mut adapter, &other);
+        assert_eq!(sample(8), [thrust, thrust]);
+        assert_eq!(input.immediate().key[0][0], 2);
+        remove_input_state(&input, &mut bindings, 0, 0, 0);
+        assert_eq!(bindings.string("keys.1.up.1"), None);
+        deliver(&mut adapter, &fresh_up);
+        let cleared_release = sample(9);
+        deliver(&mut adapter, &other_up);
+        let last_release = sample(10);
+        deliver(&mut adapter, &second_up);
+        let idle = sample(11);
+        uninit_input(&input, &*platform);
+        assert_eq!(
+            [
+                old_release,
+                prompt_release,
+                cleared_release,
+                last_release,
+                idle
+            ],
+            [
+                [thrust, thrust],
+                [thrust, thrust],
+                [thrust, thrust],
+                [0, thrust],
+                [0, 0]
+            ]
+        );
+    }
+
+    #[test]
     fn the_mouse_reports_button_edges_and_nothing_else() {
         let mut adapter = InputAdapter::new();
         let mut out = Vec::new();

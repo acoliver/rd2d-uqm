@@ -93,9 +93,7 @@ impl VControl {
         for joystick in self.joysticks.iter_mut().flatten() {
             joystick.reset_all(&mut self.state);
         }
-        for target in self.keyboard.targets() {
-            *self.state.slot(target) = 0;
-        }
+        self.keyboard.reset_states(&mut self.state);
     }
 
     /// Start a frame: clear the start bit that presses of the last one set.
@@ -116,7 +114,8 @@ impl VControl {
     }
 
     pub fn remove_key_binding(&mut self, keycode: i32, target: Target) -> bool {
-        self.keyboard.remove_binding(keycode, target)
+        self.keyboard
+            .remove_binding(keycode, target, &mut self.state)
     }
 
     pub fn clear_key_bindings(&mut self) {
@@ -198,7 +197,13 @@ impl VControl {
     }
 
     pub fn clear_joy_bindings(&mut self, joy: u32) -> VControlResult<()> {
-        self.joystick_mut(joy)?.clear_bindings();
+        let joystick = self
+            .joysticks
+            .get_mut(joy as usize)
+            .and_then(Option::as_mut)
+            .ok_or(VControlError::JoystickNotFound(joy))?;
+        joystick.reset_all(&mut self.state);
+        joystick.clear_bindings();
         Ok(())
     }
 
@@ -254,20 +259,28 @@ impl VControl {
 
     pub fn unbind(&mut self, gesture: Gesture, target: Target) -> bool {
         match gesture {
-            Gesture::Key(key) => self.keyboard.remove_binding(key, target),
+            Gesture::Key(key) => self.keyboard.remove_binding(key, target, &mut self.state),
             Gesture::JoyAxis {
                 port,
                 axis,
                 polarity,
             } => self
-                .joystick_mut(port)
-                .is_ok_and(|joy| joy.remove_axis_binding(axis, polarity, target)),
+                .joysticks
+                .get_mut(port as usize)
+                .and_then(Option::as_mut)
+                .is_some_and(|joy| {
+                    joy.remove_axis_binding(axis, polarity, target, &mut self.state)
+                }),
             Gesture::JoyButton { port, button } => self
-                .joystick_mut(port)
-                .is_ok_and(|joy| joy.remove_button_binding(button, target)),
+                .joysticks
+                .get_mut(port as usize)
+                .and_then(Option::as_mut)
+                .is_some_and(|joy| joy.remove_button_binding(button, target, &mut self.state)),
             Gesture::JoyHat { port, hat, dir } => self
-                .joystick_mut(port)
-                .is_ok_and(|joy| joy.remove_hat_binding(hat, dir, target)),
+                .joysticks
+                .get_mut(port as usize)
+                .and_then(Option::as_mut)
+                .is_some_and(|joy| joy.remove_hat_binding(hat, dir, target, &mut self.state)),
         }
     }
 
@@ -332,7 +345,7 @@ mod tests {
         assert_eq!(vc.state().key[1][2], START_BIT | 1);
         assert!(vc.remove_key_binding(32, A));
         vc.handle_key_up(32);
-        assert_eq!(vc.state().menu[0], START_BIT | 1, "no longer bound");
+        assert_eq!(vc.state().menu[0], START_BIT, "removed held contribution");
         assert_eq!(vc.state().key[1][2], START_BIT);
         vc.clear_key_bindings();
         assert!(!vc.has_key_bindings(32));
@@ -451,6 +464,55 @@ mod tests {
         assert_eq!(vc.state().menu[0], 1, "the key is no longer bound");
         vc.handle_joy_button(1, 0, false);
         assert_eq!(vc.state().key[1][2], 1, "the pad is no longer bound");
+    }
+
+    #[test]
+    fn unbinding_a_held_key_releases_only_its_shared_contribution() {
+        let mut vc = with_pad(0, 1, 0);
+        let held = Target::Flight {
+            template: 0,
+            key: 2,
+        };
+        let unrelated = Target::Menu(4);
+        let key = Gesture::Key(32);
+        vc.bind(key, held);
+        vc.bind(Gesture::JoyButton { port: 0, button: 0 }, held);
+        vc.add_key_binding(65, unrelated);
+        vc.handle_key_down(32);
+        vc.handle_key_down(65);
+        vc.handle_joy_button(0, 0, true);
+        vc.set_last_gesture(Gesture::Key(90));
+
+        assert!(vc.unbind(key, held));
+        assert_eq!(vc.state().key[0][2] & COUNT_MASK, 1);
+        assert_eq!(vc.state().menu[4] & COUNT_MASK, 1);
+        vc.handle_key_up(32);
+        assert_eq!(vc.state().key[0][2] & COUNT_MASK, 1);
+        assert_eq!(vc.last_gesture(), Some(Gesture::Key(90)));
+    }
+
+    #[test]
+    fn clearing_held_joystick_bindings_preserves_other_held_contributions() {
+        let mut vc = with_pad(0, 1, 0);
+        vc.init_joystick(1, "Other".into(), 0, 1, 0).unwrap();
+        let held = Target::Flight {
+            template: 0,
+            key: 2,
+        };
+        vc.bind(Gesture::Key(32), held);
+        vc.bind(Gesture::JoyButton { port: 0, button: 0 }, held);
+        vc.bind(Gesture::JoyButton { port: 1, button: 0 }, held);
+        vc.handle_key_down(32);
+        vc.handle_joy_button(0, 0, true);
+        vc.handle_joy_button(1, 0, true);
+
+        vc.clear_joy_bindings(0).unwrap();
+        assert_eq!(vc.state().key[0][2] & COUNT_MASK, 2);
+        vc.handle_joy_button(0, 0, false);
+        assert_eq!(vc.state().key[0][2] & COUNT_MASK, 2);
+        vc.handle_joy_button(1, 0, false);
+        vc.handle_key_up(32);
+        assert_eq!(vc.state().key[0][2] & COUNT_MASK, 0);
     }
 
     #[test]
