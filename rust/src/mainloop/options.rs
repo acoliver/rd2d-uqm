@@ -314,7 +314,13 @@ fn apply_int32_config(opts: &mut ParsedOptions, key: &str, vstr: &str) {
     match key {
         "reswidth" => opts.saved_resolution[0] = Some(value),
         "resheight" => opts.saved_resolution[1] = Some(value),
-        "gamma" if (30..=9900).contains(&value) => opts.gamma = value as f32 / 1000.0,
+        "gamma" => {
+            opts.gamma = if (30..=9900).contains(&value) {
+                value as f32 / 1000.0
+            } else {
+                ParsedOptions::default().gamma
+            };
+        }
         "musicvol" => opts.music_volume_scale = value.clamp(0, 100) as f32 / 100.0,
         "sfxvol" => opts.sfx_volume_scale = value.clamp(0, 100) as f32 / 100.0,
         "speechvol" => opts.speech_volume_scale = value.clamp(0, 100) as f32 / 100.0,
@@ -1089,7 +1095,7 @@ mod config_file_tests {
             assert_eq!(opts.gamma, expected, "{saved}");
         }
         let opts = applied(&[("gamma", "INT32:1500"), ("gamma", "INT32:29")]);
-        assert_eq!(opts.gamma, 1.5, "the earlier value stays");
+        assert_eq!(opts.gamma, 1.0, "the last entry decides");
     }
 
     #[test]
@@ -1157,6 +1163,7 @@ mod config_file_tests {
         let opts = applied(&[
             ("fullscreen", "true"),
             ("fullscreen", "FLOAT:true"),
+            ("resheight", "INT32:1200"),
             ("reswidth", "INT32:wide"),
             ("reswidth", "INT32:"),
             ("nosuchkey", "BOOLEAN:true"),
@@ -1166,6 +1173,7 @@ mod config_file_tests {
         let defaults = ParsedOptions::default();
         assert_eq!(opts.fullscreen, defaults.fullscreen);
         assert_eq!(opts.resolution_width, defaults.resolution_width);
+        assert_eq!(opts.resolution_height, defaults.resolution_height);
         assert_eq!(opts.player1_control, None);
     }
 
