@@ -402,15 +402,25 @@ fn accumulate_playing_sources(
             continue;
         };
 
+        // Look the next buffer up before holding this one: the pool lock comes first.
+        let next_handle = {
+            let buf = buffer.lock();
+            let next = buf.next;
+            next.filter(|_| buf.reads_next(src_guard.pos))
+        };
+        let next = next_handle.and_then(crate::sound::mixer::buffer::mixer_get_buffer);
+
         let mut buf_guard = buffer.lock();
 
         if buf_guard.data.is_none() || buf_guard.size == 0 {
             continue;
         }
+        let next_guard = next.as_ref().map(|next| next.lock());
 
         let sample = next_source_sample(
             &mut src_guard,
             &buf_guard,
+            next_guard.as_deref(),
             left,
             chansize,
             channels,
@@ -440,6 +450,7 @@ fn accumulate_playing_sources(
 pub(super) fn next_source_sample(
     src_guard: &mut MixerSource,
     buf_guard: &MixerBuffer,
+    next: Option<&MixerBuffer>,
     left: bool,
     chansize: u32,
     channels: u32,
@@ -486,7 +497,9 @@ pub(super) fn next_source_sample(
         return s as f32 * src_guard.gain;
     }
 
-    // ResampleNearest: d0 = data + pos; d0 += SourceAdvance(left); return sample(d0)
+    let fraction = src_guard.count as f32 / 65536.0;
+
+    // d0 = data + pos; d0 += SourceAdvance(left)
     let return_offset = if buf_org_channels == 2 && channels == 2 && left {
         0usize
     } else {
@@ -506,13 +519,40 @@ pub(super) fn next_source_sample(
 
     let read_offset = pos_before + return_offset;
 
-    let s = if read_offset + 1 < data.len() && read_offset < buf_size as usize {
-        i16::from_le_bytes([data[read_offset], data[read_offset + 1]])
-    } else {
-        0
+    let Some(s1) = buf_guard.sample_at(read_offset) else {
+        return 0.0;
+    };
+    let frame = buf_sampsize as usize;
+    let following = |frames: usize| {
+        let offset = read_offset + frames * frame;
+        buf_guard
+            .sample_at(offset)
+            .or_else(|| next?.sample_at(offset.checked_sub(buf_size as usize)?))
     };
 
-    s as f32 * src_guard.gain
+    let sample = match buf_guard.resample {
+        Resample::Nearest => s1,
+        // C `mixer_UpsampleLinear`
+        Resample::Linear => s1 + fraction * (following(1).unwrap_or(s1) - s1),
+        // C `mixer_UpsampleCubic`
+        Resample::Cubic => {
+            let s0 = match read_offset.checked_sub(frame) {
+                Some(offset) => buf_guard.sample_at(offset),
+                None => src_guard
+                    .tail
+                    .map(|tail| tail[usize::from(return_offset != 0)]),
+            }
+            .unwrap_or(s1);
+            let s2 = following(1).unwrap_or(s1);
+            let s3 = following(2).unwrap_or(s2);
+            let a = (3.0 * (s1 - s2) - s0 + s3) * 0.5;
+            let b = 2.0 * s2 + s0 - (5.0 * s1 + s3) * 0.5;
+            let c = (s2 - s0) * 0.5;
+            ((a * fraction + b) * fraction + c) * fraction + s1
+        }
+    };
+
+    sample * src_guard.gain
 }
 
 /// Advance to the next queued buffer once this one is spent.
@@ -539,6 +579,7 @@ fn retire_buffer_if_exhausted(
         eprintln!("[MIXER_EXHAUST#{}] handle={} pos={} buf_size={} left={} buf_sampsize={} mixer_sampsize={} buf_org_chans={} processed_count={}", ec, handle, src_guard.pos, buf_size, left, buf_sampsize, mixer_sampsize, buf_guard.org_channels, src_guard.processed_count);
     }
     buf_guard.state = BufferState::Processed as u32;
+    src_guard.tail = buf_guard.last_frame();
     src_guard.pos = 0;
     src_guard.prev_queued = src_guard.next_queued;
     src_guard.next_queued = buf_guard.next;
@@ -989,29 +1030,54 @@ mod pipeline_tests {
         mixer_delete_buffers(&[handle]).ok();
     }
 
-    #[test]
-    fn half_rate_audio_repeats_each_frame_to_fill_the_mixer_rate() {
+    fn half_rate_buffer(samples: &[i16], resample: Resample) -> usize {
         let handle = mixer_gen_buffers(1).unwrap()[0];
         mixer_buffer_data(
             handle,
             MONO16,
-            &le16(&[10, 20, 30]),
+            &le16(samples),
             22050,
             44100,
             MixerFormat::Mono16,
         )
         .unwrap();
         let buffer = crate::sound::mixer::buffer::mixer_get_buffer(handle).unwrap();
-        let guard = buffer.lock();
-        let mut source = MixerSource::new();
-        source.gain = 1.0;
+        buffer.lock().resample = resample;
+        handle
+    }
 
-        let heard: Vec<f32> = (0..6)
-            .map(|_| next_source_sample(&mut source, &guard, true, 2, 1, 44100))
-            .collect();
-        assert_eq!(heard, [10.0, 10.0, 20.0, 20.0, 30.0, 30.0]);
-        drop(guard);
-        mixer_delete_buffers(&[handle]).ok();
+    fn heard(first: usize, count: usize) -> Vec<f32> {
+        let sources = [(0, playing_source(Some(first), 1.0))];
+        (0..count)
+            .map(|_| accumulate_playing_sources(&sources, true, 2, 2, 1, 44100))
+            .collect()
+    }
+
+    #[test]
+    fn half_rate_audio_fills_the_mixer_rate_with_the_chosen_interpolation() {
+        for (resample, expected) in [
+            (Resample::Nearest, [800, 800, 1600, 1600, 2400, 2400]),
+            (Resample::Linear, [800, 1200, 1600, 2000, 2400, 2400]),
+            (Resample::Cubic, [800, 1150, 1600, 2050, 2400, 2450]),
+        ] {
+            let handle = half_rate_buffer(&[800, 1600, 2400], resample);
+            let rounded: Vec<i32> = heard(handle, 6).iter().map(|s| s.round() as i32).collect();
+            assert_eq!(rounded, expected, "{resample:?}");
+            mixer_delete_buffers(&[handle]).ok();
+        }
+    }
+
+    #[test]
+    fn interpolation_is_continuous_across_queued_buffers() {
+        for resample in [Resample::Linear, Resample::Cubic] {
+            let whole = half_rate_buffer(&[800, 1600, 400, 3200, 2400, 900], resample);
+            let first = half_rate_buffer(&[800, 1600, 400], resample);
+            let second = half_rate_buffer(&[3200, 2400, 900], resample);
+            let buffer = crate::sound::mixer::buffer::mixer_get_buffer(first).unwrap();
+            buffer.lock().next = Some(second);
+            assert_eq!(heard(first, 12), heard(whole, 12), "{resample:?}");
+            mixer_delete_buffers(&[whole, first, second]).ok();
+        }
     }
 
     #[test]
@@ -1023,7 +1089,7 @@ mod pipeline_tests {
         source.gain = 1.0;
         source.pos = 2;
         assert_eq!(
-            next_source_sample(&mut source, &guard, true, 2, 1, 44100),
+            next_source_sample(&mut source, &guard, None, true, 2, 1, 44100),
             0.0
         );
         assert_eq!(source.pos, 4, "the position still advances");

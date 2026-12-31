@@ -135,6 +135,14 @@ impl MixerQuality {
     pub const DEFAULT: MixerQuality = MixerQuality::Medium;
 }
 
+/// How a buffer is brought to the mixer's rate, chosen when it is filled
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Resample {
+    Nearest,
+    Linear,
+    Cubic,
+}
+
 /// Mixer flags
 #[repr(u32)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

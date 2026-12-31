@@ -137,3 +137,24 @@ fn settings_changes_reach_playing_music_later_effects_and_speech() {
         },
     );
 }
+
+#[test]
+fn the_admitted_quality_reaches_the_mixer() {
+    in_child(
+        "sound::settings_gain_tests::the_admitted_quality_reaches_the_mixer",
+        || {
+            crate::host::install_test(true);
+            for (flags, quality) in [
+                (1, mixer::MixerQuality::High),
+                (2, mixer::MixerQuality::Medium),
+                (4, mixer::MixerQuality::Low),
+            ] {
+                update_sound_options(|options| options.flags = flags);
+                let mut audio = init_audio(crate::host::platform())?;
+                assert_eq!(mixer::mix::mixer_get_quality(), quality);
+                audio.finish()?;
+            }
+            Ok(())
+        },
+    );
+}

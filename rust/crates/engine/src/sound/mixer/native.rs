@@ -199,6 +199,7 @@ impl Voice {
                     }
                     self.cursor.pos = 0;
                     self.cursor.count = 0;
+                    self.cursor.tail = None;
                     self.cursor.sample_cache = 0.0;
                     self.cursor.state = SourceState::Initial;
                     self.epoch = command.epoch;
@@ -234,12 +235,15 @@ impl Voice {
             self.mailbox.stopped.store(self.serial, Ordering::Release);
             return 0.0;
         };
-        let sample = super::mix::next_source_sample(&mut self.cursor, buffer, left, 2, 2, 44100);
+        let next = self.queue.get(1).map(|(_, next)| &**next);
+        let sample =
+            super::mix::next_source_sample(&mut self.cursor, buffer, next, left, 2, 2, 44100);
         if left || buffer.org_channels != 1 {
             self.cursor.sample_cache = sample;
         }
         if self.cursor.pos >= buffer.size && (!left || buffer.sampsize == 4) {
             self.cursor.pos = 0;
+            self.cursor.tail = buffer.last_frame();
             self.return_front(true);
         }
         sample

@@ -70,3 +70,42 @@ fn pause_resume_and_queue_reuse_keep_cursor_and_steady_state_storage() {
         assert_eq!(voice.queue.capacity(), capacity);
     }
 }
+
+#[test]
+fn device_interpolation_is_continuous_across_queued_buffers() {
+    use crate::sound::mixer::types::Resample;
+
+    let half_rate = |samples: &[i16], resample| {
+        let mut buffer = MixerBuffer::new();
+        let bytes: Vec<u8> = samples.iter().flat_map(|s| s.to_le_bytes()).collect();
+        buffer.size = bytes.len() as u32;
+        buffer.data = Some(bytes.into());
+        buffer.sampsize = 4;
+        buffer.low = 32768;
+        buffer.org_freq = 22050;
+        buffer.org_channels = 2;
+        buffer.resample = resample;
+        Arc::new(buffer)
+    };
+    let heard = |buffers: Vec<Arc<MixerBuffer>>| {
+        let (mut control, mut voice) = voice();
+        for (handle, buffer) in buffers.into_iter().enumerate() {
+            control.send(Operation::Queue(handle, buffer));
+        }
+        control.send(Operation::Play);
+        voice.commands();
+        (0..16)
+            .map(|i| voice.sample(i % 2 == 0))
+            .collect::<Vec<_>>()
+    };
+    let samples = [800, -100, 1600, -900, 400, -300, 3200, -700];
+    for resample in [Resample::Linear, Resample::Cubic] {
+        let whole = heard(vec![half_rate(&samples, resample)]);
+        let split = heard(vec![
+            half_rate(&samples[..4], resample),
+            half_rate(&samples[4..], resample),
+        ]);
+        assert_eq!(split, whole, "{resample:?}");
+        assert_ne!(whole[2], whole[0], "{resample:?} interpolates");
+    }
+}

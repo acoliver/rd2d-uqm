@@ -7,12 +7,26 @@ use crate::sound::mixer::{mixer_init, mixer_uninit, MixerFlags, MixerFormat, Mix
 
 const MIXER_FREQUENCY: u32 = 44100;
 
-/// Start the mixer at 44.1 kHz, 16-bit stereo, medium quality.
+/// The player's quality in C's `audio_QUALITY_*` flags; medium unless high or low is set.
+fn admitted_quality() -> MixerQuality {
+    let flags = super::volume_globals::sound_options().flags;
+    if flags & 1 != 0 {
+        MixerQuality::High
+    } else if flags & 4 != 0 {
+        MixerQuality::Low
+    } else {
+        MixerQuality::Medium
+    }
+}
+
+/// Start the mixer at 44.1 kHz, 16-bit stereo, in the admitted quality.
 fn start_mixer() -> bool {
+    let quality = admitted_quality();
     let log = crate::logging::diagnostic;
-    // The log keeps the C encoding: MIX_FORMAT_MAKE(2, 2) and quality 1.
+    // The log keeps the C encoding: MIX_FORMAT_MAKE(2, 2) and the quality number.
     log(&format!(
-        "RUST_MIXER_INIT: freq={MIXER_FREQUENCY} format=0x202 quality=1 flags=0"
+        "RUST_MIXER_INIT: freq={MIXER_FREQUENCY} format=0x202 quality={} flags=0",
+        quality as u32
     ));
     log(&format!(
         "RUST_MIXER_INIT: decoded format={:?}",
@@ -21,7 +35,7 @@ fn start_mixer() -> bool {
     match mixer_init(
         MIXER_FREQUENCY,
         MixerFormat::Stereo16,
-        MixerQuality::Medium,
+        quality,
         MixerFlags::None,
     ) {
         Ok(()) => {

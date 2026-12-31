@@ -44,6 +44,8 @@ pub struct MixerSource {
     pub count: u32,
     /// Cached sample for mono->stereo duplication
     pub sample_cache: f32,
+    /// Final frame of the previous buffer, for interpolating across the join
+    pub(crate) tail: Option<[f32; 2]>,
     // @plan PLAN-20260225-AUDIO-HEART.P02b
     // @requirement REQ-SFX-POSITION-01
     /// Positional audio X (stored, not used for panning — matches C behavior)
@@ -73,6 +75,7 @@ impl MixerSource {
             pos: 0,
             count: 0,
             sample_cache: 0.0,
+            tail: None,
             pos_x: 0.0,
             pos_y: 0.0,
             pos_z: -1.0,
@@ -237,6 +240,7 @@ pub fn mixer_set_buffer(handle: usize, buffer: Option<usize>) -> Result<(), Mixe
         src.processed_count = 0;
         src.pos = 0;
         src.count = 0;
+        src.tail = None;
     }
 
     if let Some(buf_handle) = buffer {
@@ -358,6 +362,7 @@ pub fn mixer_source_play(handle: usize) -> Result<(), MixerError> {
     {
         src.pos = 0;
         src.count = 0;
+        src.tail = None;
         src.next_queued = src.first_queued;
         src.prev_queued = None;
         native::rewind(&mut src);
@@ -419,6 +424,7 @@ fn stop_source(src: &mut MixerSource) -> Result<(), MixerError> {
     src.processed_count = 0;
     src.pos = 0;
     src.count = 0;
+    src.tail = None;
 
     src.state = SourceState::Stopped;
     native::clear(src);
@@ -449,6 +455,7 @@ pub fn mixer_source_rewind(handle: usize) -> Result<(), MixerError> {
 
     src.pos = 0;
     src.count = 0;
+    src.tail = None;
     src.processed_count = 0;
     src.next_queued = src.first_queued;
     src.prev_queued = None;
