@@ -140,7 +140,12 @@ fn writes_every_preference_and_persists_restart_only_audio_options() {
                 gamma: range.gamma_to_slider(1.0),
             },
         );
-        set_global_options(&input, &options, &range, &mut settings);
+        set_global_options(
+            &input,
+            &options,
+            range.slider_to_gamma(options.gamma),
+            &mut settings,
+        );
         let p = input.preferences();
         let console = if value == 1 { 1 } else { 2 };
         assert_eq!(
@@ -281,4 +286,25 @@ fn gamma_rejection_adopts_the_reached_bound_and_keeps_unity_exact() {
     value = 100;
     range.step(&mut value, 1, |_| true);
     assert_eq!(value, 100);
+}
+
+#[test]
+fn the_gamma_limits_have_a_slider_position() {
+    for gamma in [0.03, 9.9] {
+        let input = InputSession::default();
+        input
+            .configuration
+            .update_preferences(|preferences| preferences.gamma = gamma);
+        let mut range = GammaRange::new(0.4, 2.5);
+        let options = get_global_options(
+            &input,
+            DisplaySettings::default(),
+            AudioSettings::default(),
+            None,
+            &mut range,
+        );
+        assert!((0..=100).contains(&options.gamma));
+        let shown = range.slider_to_gamma(options.gamma);
+        assert!((shown / gamma - 1.0).abs() < 0.05, "{gamma} shows {shown}");
+    }
 }

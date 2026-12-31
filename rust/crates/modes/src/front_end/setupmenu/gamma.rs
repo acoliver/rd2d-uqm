@@ -26,12 +26,13 @@ impl GammaRange {
         (((x - 1.0) * GAMMA_CURVE_B) as f64).exp() as f32
     }
 
+    /// Move the slider one step; false when `set` refuses the new gamma.
     pub(super) fn step(
         &mut self,
         value: &mut i32,
         direction: i32,
         mut set: impl FnMut(f32) -> bool,
-    ) {
+    ) -> bool {
         let previous = *value;
         *value += direction;
         let mut gamma = self.slider_to_gamma(*value);
@@ -49,6 +50,7 @@ impl GammaRange {
             self.update_bounds(false);
             *value = 100;
         }
+        accepted
     }
 
     fn solve(y: f32) -> f32 {

@@ -6,10 +6,13 @@
 //! through the `InputAdapter`. The wgpu surface is created from the winit
 //! window directly. Each present composes the ordered layers into one logical
 //! `{SCREEN_WIDTH}x{SCREEN_HEIGHT}` RGBA buffer on the CPU (the same order as
-//! the stock display, but no filters and no scanlines), uploads it as a
+//! the stock display, before any filter or scanlines), uploads it as a
 //! persistent bottom-first RGBA8 texture and uses the engine's checked
 //! nearest-copy draw (`CopyOutput`/`CopySource`) to scale it into a centered
-//! aspect-preserving viewport of each acquired drawable.
+//! aspect-preserving viewport of each acquired drawable. The graphics flags
+//! can select an xBR upscale before that draw and scanlines over it, and the
+//! draw applies the player's gamma. With "keep aspect ratio" off the viewport
+//! is the whole drawable.
 //!
 //! RD is the only desktop presenter; a failed RD startup is a hard error and
 //! a failed present exits visibly, never a silent fallback.
@@ -18,7 +21,7 @@ use std::time::{Duration, Instant};
 use uqm_engine::graphics::canvas::{Canvas, PixelFormat};
 use uqm_engine::graphics::presentation_diagnostics::PresentationSample;
 use uqm_engine::graphics::presented_frame::PresentedFrame;
-use uqm_engine::graphics::state::{SCREEN_HEIGHT, SCREEN_WIDTH};
+use uqm_engine::graphics::state::{GFXFLAGS_SCANLINES, SCREEN_HEIGHT, SCREEN_WIDTH};
 use uqm_engine::host::{
     Display, Layer, PresentFrame, RestoreArmed, RestoreDelivery, RestoreDeliveryStatus,
     TailSpriteBatch, WindowSurfaceChange, WindowToken,
@@ -26,6 +29,7 @@ use uqm_engine::host::{
 use uqm_engine::logging::diagnostic;
 use worldrunner_render_gpu::surface::AcquiredFrame;
 mod capture;
+mod gamma;
 mod gpu;
 mod gpu_compose;
 mod gpu_sprites;
@@ -35,6 +39,7 @@ pub(crate) mod joystick;
 mod open;
 mod present;
 mod restore_surface;
+mod scanlines;
 #[cfg(test)]
 mod test_gpu;
 mod upscale;
@@ -442,6 +447,23 @@ impl RdDisplay {
 }
 
 impl Display for RdDisplay {
+    /// The bounds are the ones C puts on a saved gamma. The setup slider extends
+    /// its range for every accepted step past an end, so it needs a limit.
+    fn set_gamma(&mut self, gamma: f32) -> bool {
+        if !(0.03..=9.9).contains(&gamma) {
+            return false;
+        }
+        if let Err(error) = self.gpu.set_gamma(gamma) {
+            uqm_engine::logging::diagnostic(&format!("RD2D_GAMMA: {error}"));
+            return false;
+        }
+        true
+    }
+
+    fn set_keep_aspect(&mut self, keep: bool) {
+        self.gpu.keep_aspect = keep;
+    }
+
     fn window_surface_changed(&mut self, change: WindowSurfaceChange) {
         invalidate_restore_for_window_change(&mut self.restore_delivery, self.token, change);
         // macOS finishes a fullscreen or resize transition asynchronously, so
@@ -617,6 +639,7 @@ impl Display for RdDisplay {
             },
         )?;
         self.gpu.set_upscale(upscale::xbr_factor(flags))?;
+        self.gpu.set_scanlines(flags & GFXFLAGS_SCANLINES != 0);
         self.flags = flags;
         self.size = (width as u32, height as u32);
         Ok(())
@@ -729,6 +752,14 @@ mod tests {
         assert_eq!((vx, vy), (0, 300));
         assert_eq!((vw, vh), (800, 600));
         assert!((vw as f64 / vh as f64 - game).abs() < 0.001);
+    }
+
+    #[test]
+    fn the_picture_fills_the_window_only_when_its_shape_is_not_kept() {
+        use crate::rd2d::gpu::game_viewport;
+        assert_eq!(game_viewport((1000, 600), true), (100, 0, 800, 600));
+        assert_eq!(game_viewport((1000, 600), false), (0, 0, 1000, 600));
+        assert_eq!(game_viewport((800, 1200), false), (0, 0, 800, 1200));
     }
 
     #[test]

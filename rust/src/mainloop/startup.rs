@@ -230,7 +230,12 @@ fn start_media(
     ) {
         return Err(1);
     }
-    let gamma = if globals::set_gamma_correction(parsed.gamma) {
+    services
+        .game
+        .kernel
+        .renderer
+        .set_keep_aspect(parsed.keep_aspect_ratio);
+    let gamma = if globals::set_gamma_correction(&services.game.kernel.renderer, parsed.gamma) {
         parsed.gamma
     } else {
         1.0
