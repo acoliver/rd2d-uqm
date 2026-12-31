@@ -283,15 +283,17 @@ mod tests {
     fn a_saved_control_that_does_not_exist_falls_back_to_the_players_default() {
         let input = uqm_engine::input::InputSession::default();
         for (saved, expected) in [
-            (None, [0, 3]),
-            (Some(0), [0, 0]),
-            (Some(5), [5, 5]),
-            (Some(6), [0, 3]),
-            (Some(-1), [0, 3]),
+            ([None, None], [0, 3]),
+            ([Some(0), Some(0)], [0, 0]),
+            ([Some(5), Some(5)], [5, 5]),
+            ([Some(6), Some(6)], [0, 3]),
+            ([Some(-1), Some(-1)], [0, 3]),
+            ([Some(6), Some(5)], [0, 5]),
+            ([Some(4), Some(-1)], [4, 3]),
         ] {
             let parsed = options::ParsedOptions {
-                player1_control: saved,
-                player2_control: saved,
+                player1_control: saved[0],
+                player2_control: saved[1],
                 ..Default::default()
             };
             apply_player_controls(&input, &parsed);

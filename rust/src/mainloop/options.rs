@@ -893,8 +893,8 @@ mod tests {
         let mut opts = ParsedOptions::default();
         // Verify config key parsing matches the real uqm.cfg format
         apply_config_value(&mut opts, "reswidth", "INT32:1920");
-        assert_eq!(opts.resolution_width, 1920);
         apply_config_value(&mut opts, "resheight", "INT32:1200");
+        assert_eq!(opts.resolution_width, 1920);
         assert_eq!(opts.resolution_height, 1200);
         apply_config_value(&mut opts, "fullscreen", "BOOLEAN:true");
         assert!(opts.fullscreen);
@@ -1081,6 +1081,20 @@ mod config_file_tests {
             let opts = applied(&[("gamma", &format!("INT32:{saved}"))]);
             assert_eq!(opts.gamma, expected, "{saved}");
         }
+        let opts = applied(&[("gamma", "INT32:1500"), ("gamma", "INT32:29")]);
+        assert_eq!(opts.gamma, 1.5, "the earlier value stays");
+    }
+
+    #[test]
+    fn a_saved_width_or_height_alone_is_ignored() {
+        for key in ["reswidth", "resheight"] {
+            let opts = applied(&[(key, "INT32:1920")]);
+            assert_eq!(
+                (opts.resolution_width, opts.resolution_height),
+                (DEFAULT_RESOLUTION_WIDTH, DEFAULT_RESOLUTION_HEIGHT),
+                "{key}"
+            );
+        }
     }
 
     #[test]
@@ -1201,9 +1215,14 @@ mod config_file_tests {
     #[test]
     #[serial]
     fn explicit_config_directory_controls_the_loaded_defaults() {
-        let _user_config = ConfigDir::with_file(Some("reswidth = INT32:1024\n"));
+        let _user_config =
+            ConfigDir::with_file(Some("reswidth = INT32:1024\nresheight = INT32:768\n"));
         let explicit = tempfile::tempdir().unwrap();
-        std::fs::write(explicit.path().join("uqm.cfg"), "reswidth = INT32:800\n").unwrap();
+        std::fs::write(
+            explicit.path().join("uqm.cfg"),
+            "reswidth = INT32:800\nresheight = INT32:600\n",
+        )
+        .unwrap();
         let opts = load_config_defaults(Some(explicit.path().to_str().unwrap()));
         assert_eq!(opts.resolution_width, 800);
     }
