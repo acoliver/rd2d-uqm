@@ -408,8 +408,8 @@ fn fps_applies_without_a_mode_change_and_survives_a_refused_one() {
         uqm_engine::graphics::state::VideoMode {
             driver: 1,
             flags: 256,
-            width: 320,
-            height: 240,
+            width: 1280,
+            height: 960,
         },
         Box::new(display.clone()),
     );
