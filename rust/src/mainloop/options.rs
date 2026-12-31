@@ -894,6 +894,21 @@ mod tests {
     }
 
     #[test]
+    fn network_play_options_are_accepted_and_listed_in_the_help() {
+        let help = build_command().render_long_help().to_string();
+        for (option, value) in [
+            ("--nethost1", "a.example"),
+            ("--netport1", "4000"),
+            ("--nethost2", "b.example"),
+            ("--netport2", "4001"),
+            ("--netdelay", "35"),
+        ] {
+            assert!(!parse(&["uqm", option, value]).parse_error, "{option}");
+            assert!(help.contains(option), "{option}");
+        }
+    }
+
+    #[test]
     fn check_content_is_an_early_exit_mode_with_an_optional_explicit_path() {
         let opts = parse(&["uqm", "--check-content", "--contentdir=custom"]);
         assert_eq!(opts.run_mode, RunMode::CheckContent);
