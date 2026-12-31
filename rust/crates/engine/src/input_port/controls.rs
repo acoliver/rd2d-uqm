@@ -281,12 +281,12 @@ mod tests {
             assert!(vc.bind(button, Target::Menu(0)));
             vc.add_key_binding(32, flight);
             vc.handle_joy_button(0, 0, true);
-            assert_eq!(vc.state().key[2][0], 1);
+            assert_eq!(vc.state().key[2][0], 0x101);
         });
         controls.set_player_key(1, 0, false);
         controls.vcontrol(|vc| {
             assert_eq!(vc.state().key[2][0], 0);
-            assert_eq!(vc.state().menu[0], 1);
+            assert_eq!(vc.state().menu[0], 0x101);
             vc.handle_key_down(32);
             vc.handle_joy_button(0, 0, false);
             vc.begin_frame();

@@ -43,7 +43,7 @@ fn held_hat_rebind_stays_neutral_through_setup_flush_and_release() {
     input.clear_menu_state();
     input.begin_input_frame();
     assert_eq!(input.immediate().key[0][0], 0);
-    for (state, expected) in [(0, 0), (UP, 1), (0, 0)] {
+    for (state, expected) in [(0, 0), (UP, 0x101), (0, 0x100)] {
         deliver_hat(&input, state);
         assert_eq!(input.immediate().key[0][0], expected);
     }
@@ -71,7 +71,7 @@ fn same_poll_hat_cancel_preserves_the_original_flight_binding() {
         polled = true;
         deliver_hat(&input, UP);
         deliver_hat(&input, 0);
-        assert_eq!(input.immediate().menu[KEY_MENU_CANCEL as usize], 0);
+        assert_eq!(input.immediate().menu[KEY_MENU_CANCEL as usize] & 0xff, 0);
         true
     }));
     assert_eq!(control_name(&input, 0, 0, 0), "Up");
@@ -257,7 +257,7 @@ fn instance_reuse_starts_neutral_and_detach_preserves_other_sources() {
             down: true,
         },
     );
-    assert_eq!(input.immediate().key[0][0], 1);
+    assert_eq!(input.immediate().key[0][0] & 0xff, 1);
 }
 
 #[test]

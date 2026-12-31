@@ -332,6 +332,7 @@ impl Joystick {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::input_port::keyboard::START_BIT;
 
     const A: Target = Target::Menu(0);
     const B: Target = Target::Menu(1);
@@ -365,11 +366,11 @@ mod tests {
         let mut state = InputState::default();
         pad.add_button_binding(2, A);
         pad.handle_button(2, true, &mut state);
-        assert_eq!(state.menu[0], 1);
+        assert_eq!(state.menu[0], START_BIT | 1);
         pad.handle_button(2, false, &mut state);
-        assert_eq!(state.menu[0], 0);
+        assert_eq!(state.menu[0], START_BIT);
         pad.handle_button(9, true, &mut state);
-        assert_eq!(state.menu[0], 0);
+        assert_eq!(state.menu[0], START_BIT);
     }
 
     #[test]
@@ -379,13 +380,13 @@ mod tests {
         pad.add_axis_binding(0, -1, A);
         pad.add_axis_binding(0, 1, B);
         pad.handle_axis(0, -15000, &mut state);
-        assert_eq!(state.menu[..2], [1, 0]);
+        assert_eq!(state.menu[..2], [START_BIT | 1, 0]);
         pad.handle_axis(0, 5000, &mut state);
-        assert_eq!(state.menu[..2], [0, 0]);
+        assert_eq!(state.menu[..2], [START_BIT, 0]);
         pad.handle_axis(0, 15000, &mut state);
-        assert_eq!(state.menu[..2], [0, 1]);
+        assert_eq!(state.menu[..2], [START_BIT, START_BIT | 1]);
         pad.handle_axis(0, -15000, &mut state);
-        assert_eq!(state.menu[..2], [1, 0]);
+        assert_eq!(state.menu[..2], [START_BIT | 1, START_BIT]);
     }
 
     #[test]
@@ -401,7 +402,7 @@ mod tests {
         pad.handle_axis(0, 15_000, &mut state);
         assert_eq!(state.menu[0], 0);
         pad.handle_axis(0, 25_000, &mut state);
-        assert_eq!(state.menu[0], 1);
+        assert_eq!(state.menu[0], START_BIT | 1);
     }
 
     #[test]
@@ -411,30 +412,52 @@ mod tests {
         pad.add_hat_binding(0, hat::UP, A);
         pad.add_hat_binding(0, hat::RIGHT, B);
         pad.handle_hat(0, hat::UP | hat::RIGHT, &mut state);
-        assert_eq!(state.menu[..2], [1, 1]);
+        assert_eq!(state.menu[..2], [START_BIT | 1; 2]);
         pad.handle_hat(0, hat::RIGHT, &mut state);
-        assert_eq!(state.menu[..2], [0, 1]);
+        assert_eq!(state.menu[..2], [START_BIT, START_BIT | 1]);
         pad.handle_hat(0, 0, &mut state);
-        assert_eq!(state.menu[..2], [0, 0]);
+        assert_eq!(state.menu[..2], [START_BIT; 2]);
     }
 
     #[test]
-    fn reset_releases_everything_and_centres_axes_and_hats() {
+    fn after_a_reset_held_controls_act_again_only_once_released() {
         let mut pad = pad(1, 1, 1);
         let mut state = InputState::default();
         pad.add_button_binding(0, A);
         pad.add_axis_binding(0, 1, B);
         pad.add_hat_binding(0, hat::UP, Target::Menu(2));
-        pad.handle_button(0, true, &mut state);
-        pad.handle_axis(0, 30_000, &mut state);
-        pad.handle_hat(0, hat::UP, &mut state);
-        assert_eq!(state.menu[..3], [1, 1, 1]);
+        let hold = |pad: &mut Joystick, state: &mut InputState| {
+            pad.handle_button(0, true, state);
+            pad.handle_axis(0, 30_000, state);
+            pad.handle_hat(0, hat::UP, state);
+        };
+        hold(&mut pad, &mut state);
+        assert_eq!(state.menu[..3], [START_BIT | 1; 3]);
+
         pad.reset_all(&mut state);
-        assert_eq!(state.menu[..3], [0, 0, 0]);
-        // Centred again, so the same push is a fresh transition.
-        pad.handle_axis(0, 30_000, &mut state);
-        pad.handle_hat(0, hat::UP, &mut state);
-        assert_eq!(state.menu[1..3], [1, 1]);
+        assert_eq!(state.menu[..3], [0; 3]);
+        pad.handle_axis(0, 31_000, &mut state);
+        pad.handle_hat(0, hat::UP | hat::LEFT, &mut state);
+        assert_eq!(state.menu[1..3], [0; 2], "still held from before the reset");
+
+        pad.handle_button(0, false, &mut state);
+        pad.handle_axis(0, 0, &mut state);
+        pad.handle_hat(0, 0, &mut state);
+        assert_eq!(state.menu[..3], [0; 3], "a late release counts nothing");
+        hold(&mut pad, &mut state);
+        assert_eq!(state.menu[..3], [START_BIT | 1; 3]);
+    }
+
+    #[test]
+    fn reset_zeroes_every_bound_word_whatever_wrote_it() {
+        let mut pad = pad(1, 1, 1);
+        let mut state = InputState::default();
+        pad.add_button_binding(0, A);
+        pad.add_axis_binding(0, -1, B);
+        pad.add_hat_binding(0, hat::DOWN, Target::Menu(2));
+        state.menu[..4].fill(1);
+        pad.reset_all(&mut state);
+        assert_eq!(state.menu[..4], [0, 0, 0, 1], "only the last is unbound");
     }
 
     #[test]

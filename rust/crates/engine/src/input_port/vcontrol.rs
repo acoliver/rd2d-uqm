@@ -370,6 +370,33 @@ mod tests {
     }
 
     #[test]
+    fn a_pad_tap_within_one_frame_is_seen_until_the_next() {
+        let button = Gesture::JoyButton { port: 0, button: 0 };
+        let axis = Gesture::JoyAxis {
+            port: 0,
+            axis: 0,
+            polarity: 1,
+        };
+        let up = Gesture::JoyHat {
+            port: 0,
+            hat: 0,
+            dir: hat::UP,
+        };
+        for gesture in [button, axis, up] {
+            let mut vc = with_pad(1, 1, 1);
+            assert!(vc.bind(gesture, A));
+            for down in [true, false] {
+                vc.handle_joy_button(0, 0, down);
+                vc.handle_joy_axis(0, 0, if down { i16::MAX } else { 0 });
+                vc.handle_joy_hat(0, 0, if down { hat::UP } else { 0 });
+            }
+            assert_eq!(vc.state().menu[0], START_BIT, "{gesture:?}");
+            vc.begin_frame();
+            assert_eq!(vc.state().menu[0], 0, "{gesture:?}");
+        }
+    }
+
+    #[test]
     fn reset_releases_bound_keys_and_pads_but_not_unbound_words() {
         let mut vc = with_pad(0, 1, 0);
         vc.add_key_binding(32, A);
@@ -494,7 +521,7 @@ mod tests {
         vc.handle_joy_button(0, 0, true);
         assert_eq!(vc.state().menu[0], 0);
         vc.handle_joy_button(1, 0, true);
-        assert_eq!(vc.state().key[1][2], 1);
+        assert_eq!(vc.state().key[1][2], START_BIT | 1);
         vc.handle_key_down(32);
         assert_eq!(vc.state().menu[0] & COUNT_MASK, 1);
         vc.remove_all_bindings();
@@ -568,6 +595,7 @@ mod tests {
         vc.set_last_gesture(Gesture::Key(32));
         vc.uninit_joystick(0).unwrap();
         assert_eq!(vc.last_gesture(), Some(Gesture::Key(32)));
+        vc.begin_frame();
         assert_eq!(vc.state().menu[0], 0, "disconnected pad control released");
         assert_eq!(vc.state().key[1][2], 1, "other pad control retained");
 
@@ -579,10 +607,11 @@ mod tests {
         vc.init_joystick(0, "Pad".into(), 0, 1, 0).unwrap();
         assert!(vc.bind(disconnected, A));
         vc.handle_joy_button(0, 0, true);
-        assert_eq!(vc.state().menu[0], 1);
+        assert_eq!(vc.state().menu[0], START_BIT | 1);
         vc.set_last_gesture(disconnected);
         vc.uninit_joystick(0).unwrap();
         assert_eq!(vc.last_gesture(), None);
+        vc.begin_frame();
         assert_eq!(vc.state().menu[0], 0, "reconnected pad control released");
         assert_eq!(vc.state().key[1][2], 1, "other pad control retained");
     }

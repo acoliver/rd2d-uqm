@@ -324,16 +324,20 @@ fn joystick_events_drive_bindings_and_only_deliberate_moves_become_gestures() {
         value,
     };
     process_input_event(&driver.controls, crate::host::platform(), &button(true));
-    assert_eq!(driver.menu(3), 1);
+    assert_eq!(driver.menu(3), 0x101);
     assert_eq!(
         driver.controls.vcontrol(|vc| vc.last_gesture()),
         Some(Gesture::JoyButton { port: 0, button: 1 })
     );
     process_input_event(&driver.controls, crate::host::platform(), &button(false));
-    assert_eq!(driver.menu(3), 0);
+    assert_eq!(driver.menu(3), 0x100);
     driver.controls.vcontrol(|vc| vc.clear_gesture());
     process_input_event(&driver.controls, crate::host::platform(), &axis(-12000));
-    assert_eq!(driver.menu(4), 1, "past the dead zone it drives the word");
+    assert_eq!(
+        driver.menu(4),
+        0x101,
+        "past the dead zone it drives the word"
+    );
     assert_eq!(driver.controls.vcontrol(|vc| vc.last_gesture()), None);
     process_input_event(&driver.controls, crate::host::platform(), &axis(-20000));
     assert_eq!(
@@ -535,7 +539,7 @@ fn rebinding_captures_cardinal_hat_tap_before_center_release_in_same_poll() {
         || {
             assert!(!polled, "tap should be captured in one poll");
             polled = true;
-            for (state, expected) in [(UP, 1), (0, 0)] {
+            for (state, expected) in [(UP, 0x101), (0, 0x100)] {
                 process_input_event(
                     &driver.controls,
                     crate::host::platform(),
