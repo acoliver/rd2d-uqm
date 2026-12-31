@@ -546,7 +546,8 @@ impl Player {
                 }
             }
             7 => channel.tremolo_wave = argument,
-            8 => channel.pan = f64::from(argument) / 15.0,
+            // C's scale, which puts E88 in the center.
+            8 => channel.pan = f64::from(argument * if argument <= 8 { 16 } else { 17 }) / 255.0,
             10 => channel.volume = (channel.volume + f64::from(argument)).min(64.0),
             11 => channel.volume = (channel.volume - f64::from(argument)).max(0.0),
             12 if argument == 0 => channel.volume = 0.0,
@@ -749,6 +750,29 @@ mod tests {
             let song = Song::parse(&bytes).unwrap();
             let (left, right) = Player::new(&song, 44100, true).next_sample(&song);
             assert!((left / (left + right) - share).abs() < 1e-6, "{effect}");
+        }
+    }
+
+    #[test]
+    fn pan_commands_move_a_voice_within_half_width() {
+        let center = 0.75 - 128.0 / 510.0;
+        for (effect, argument, share) in [
+            (8, 0x00, 0.75),
+            (8, 0x80, center),
+            (8, 0xff, 0.25),
+            (14, 0x80, 0.75),
+            (14, 0x88, center),
+            (14, 0x8f, 0.25),
+        ] {
+            let mut bytes = module();
+            bytes[1086] |= effect;
+            bytes[1087] = argument;
+            let song = Song::parse(&bytes).unwrap();
+            let (left, right) = Player::new(&song, 44100, true).next_sample(&song);
+            assert!(
+                (left / (left + right) - share).abs() < 1e-6,
+                "{effect:x} {argument:x}"
+            );
         }
     }
 

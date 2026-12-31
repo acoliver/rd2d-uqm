@@ -12,9 +12,14 @@ use super::mixer::MixerQuality;
 /// In-memory ProTracker MOD decoder.
 ///
 /// Produces stereo16 PCM with PAL sample timing and C's narrowed channel panning.
-/// As in C, low quality takes the nearest sample at 22050 Hz; medium and high
-/// interpolate linearly at 44100 Hz. C's high quality also oversamples and adds
-/// a light reverb, which this decoder does not. Length is the rendered frame count
+/// Low quality takes the nearest sample at 22050 Hz; medium and high interpolate
+/// linearly at 44100 Hz. The rates and the choice to interpolate are C's.
+///
+/// Differences from C: its high quality also oversamples and adds a light reverb,
+/// its low quality rounds the sample position down, and it interpolates to zero
+/// after the last sample of a voice that does not loop, where this holds it.
+///
+/// Length is the rendered frame count
 /// of one traversal, including finite pattern loops; an identical repeated
 /// sequencer state ends a programmed song loop. Seeking replays from the start
 /// to preserve effect memory and sample phase and clamps requests at EOF.

@@ -21,7 +21,8 @@ fn start_mixer(platform: &dyn crate::host::Platform) -> bool {
     let log = crate::logging::diagnostic;
     // The log keeps the C encoding: MIX_FORMAT_MAKE(2, 2) and the quality number.
     log(&format!(
-        "RUST_MIXER_INIT: freq={frequency} format=0x202 quality={} flags=0",
+        "RUST_MIXER_INIT: freq={frequency} format={:#x} quality={} flags=0",
+        MixerFormat::Stereo16 as u32,
         quality as u32
     ));
     log(&format!(

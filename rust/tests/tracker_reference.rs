@@ -15,7 +15,11 @@ fn fixture(name: &str, extension: &str) -> Vec<u8> {
 }
 
 fn decoder(name: &str) -> ModDecoder {
-    let mut decoder = ModDecoder::new(MixerQuality::Medium);
+    decoder_at(name, MixerQuality::Medium)
+}
+
+fn decoder_at(name: &str, quality: MixerQuality) -> ModDecoder {
+    let mut decoder = ModDecoder::new(quality);
     assert!(decoder.init());
     decoder
         .open_from_bytes(&fixture(name, "mod"), name)
@@ -165,12 +169,9 @@ fn reference_pcm_pitch_gain_pan_and_effects() {
 
 #[test]
 fn low_quality_matches_the_nearest_sample_reference_at_half_rate() {
-    let mut decoder = ModDecoder::new(MixerQuality::Low);
-    assert!(decoder.init());
-    decoder
-        .open_from_bytes(&fixture("pcm", "mod"), "pcm")
-        .unwrap();
+    let mut decoder = decoder_at("pcm", MixerQuality::Low);
     assert_eq!(decoder.frequency(), 22050);
+    assert!((decoder.length() - 0.84).abs() < 0.00001);
     let reference = fixture("pcm-low", "f32le");
     let mut pcm = vec![0; reference.len() / 2];
     assert_eq!(decoder.decode(&mut pcm).unwrap(), pcm.len());
@@ -188,6 +189,23 @@ fn low_quality_matches_the_nearest_sample_reference_at_half_rate() {
     // Fixed-point rounding in the reference can pick the neighboring sample.
     let mean = error / (pcm.len() / 2) as f64;
     assert!(mean < 0.003, "mean absolute error {mean}");
+    assert_eq!(decoder.seek(7000).unwrap(), 7000);
+    let mut chunk = [0; 1024];
+    assert_eq!(decoder.decode(&mut chunk).unwrap(), chunk.len());
+    assert_eq!(chunk, pcm[7000 * 4..7000 * 4 + 1024]);
+}
+
+#[test]
+fn high_quality_interpolates_like_medium() {
+    let render = |quality| {
+        let mut pcm = vec![0; 37044 * 4];
+        assert_eq!(
+            decoder_at("pcm", quality).decode(&mut pcm).unwrap(),
+            pcm.len()
+        );
+        pcm
+    };
+    assert!(render(MixerQuality::High) == render(MixerQuality::Medium));
 }
 
 #[test]
