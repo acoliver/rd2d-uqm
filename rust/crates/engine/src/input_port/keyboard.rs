@@ -9,7 +9,7 @@ use super::frames::{InputState, Target};
 pub const START_BIT: i32 = 0x100;
 pub const COUNT_MASK: i32 = 0xFF;
 
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone)]
 pub struct KeyboardBindings {
     bindings: HashMap<i32, Vec<Target>>,
 }

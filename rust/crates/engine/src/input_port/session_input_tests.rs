@@ -1,6 +1,83 @@
 use super::tests::{key_event, text, Driver, TestPad};
 use super::*;
 
+fn setup_hat(bindings: &mut Bindings) -> InputSession {
+    let input = InputSession::default();
+    install_controls(&input, bindings, None, None);
+    input.register_device(Box::new(TestPad(crate::host::JoystickInfo {
+        instance: 45,
+        name: "Pad".into(),
+        axes: 0,
+        buttons: 0,
+        hats: 1,
+        sdl_order: true,
+    })));
+    input
+}
+
+fn deliver_hat(input: &InputSession, state: u8) {
+    process_input_event(
+        input,
+        crate::host::platform(),
+        &HostEvent::JoyHat {
+            port: 45,
+            hat: 0,
+            state,
+        },
+    );
+}
+
+#[test]
+fn held_hat_rebind_stays_neutral_through_setup_flush_and_release() {
+    use super::super::gesture::hat::UP;
+    let mut bindings = Bindings::default();
+    let input = setup_hat(&mut bindings);
+    assert!(rebind_input_state(&input, &mut bindings, 0, 0, 0, || {
+        deliver_hat(&input, UP);
+        true
+    }));
+    input.reset_controls();
+    input.clear_menu_state();
+    input.begin_input_frame();
+    assert_eq!(input.immediate().key[0][0], 0);
+    for (state, expected) in [(0, 0), (UP, 1), (0, 0)] {
+        deliver_hat(&input, state);
+        assert_eq!(input.immediate().key[0][0], expected);
+    }
+}
+
+#[test]
+fn same_poll_hat_cancel_preserves_the_original_flight_binding() {
+    use super::super::{frames::KEY_MENU_CANCEL, gesture::hat::UP};
+    let mut bindings = Bindings::default();
+    bindings.put_string("keys.1.up.1", "key Up");
+    let input = setup_hat(&mut bindings);
+    input.vcontrol(|vc| {
+        assert!(vc.bind(
+            Gesture::JoyHat {
+                port: 0,
+                hat: 0,
+                dir: UP
+            },
+            Target::Menu(KEY_MENU_CANCEL as usize)
+        ))
+    });
+    assert!(!rebind_input_state(&input, &mut bindings, 0, 0, 0, || {
+        deliver_hat(&input, UP);
+        deliver_hat(&input, 0);
+        assert_eq!(input.immediate().menu[KEY_MENU_CANCEL as usize], 0);
+        true
+    }));
+    assert_eq!(control_name(&input, 0, 0, 0), "Up");
+    assert_eq!(bindings.string("keys.1.up.1").as_deref(), Some("key Up"));
+    process_input_event(
+        &input,
+        crate::host::platform(),
+        &key_event(true, sdl2_keys::SDLK_UP, false, false),
+    );
+    assert_eq!(input.immediate().key[0][0] & 0xff, 1);
+}
+
 #[test]
 fn rebinding_unnamed_key_preserves_live_and_saved_binding() {
     let input = InputSession::default();

@@ -26,7 +26,7 @@ impl std::error::Error for VControlError {}
 pub type VControlResult<T> = Result<T, VControlError>;
 
 /// The control words and every binding that writes them.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct VControl {
     initialized: bool,
     /// The words the bindings write; owned here so no binding holds an address.
