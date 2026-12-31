@@ -63,6 +63,44 @@ fn a_device_that_fails_during_play_still_has_its_mixer_pulled() {
     output.stop().unwrap();
 }
 
+/// A lost device whose thread never ends, so closing it never returns.
+struct StuckClose;
+
+impl Drop for StuckClose {
+    fn drop(&mut self) {
+        loop {
+            std::thread::park();
+        }
+    }
+}
+
+#[test]
+fn stop_returns_and_releases_the_mixer_when_a_lost_device_cannot_close() {
+    let owner = Arc::new(());
+    let retained = Arc::downgrade(&owner);
+    let (pulled, pulls) = mpsc::channel();
+    let fill: FillAudio = Box::new(move |output| {
+        let _ = &owner;
+        output.fill(0.0);
+        let _ = pulled.send(());
+    });
+    let output = start_selected(AudioMode::Device, 44100, fill, |fill, failures, _| {
+        failures.device.store(true, Ordering::Release);
+        Ok((fill, StuckClose))
+    })
+    .expect("device output");
+    pulls
+        .recv_timeout(Duration::from_secs(2))
+        .expect("mixer was pulled");
+    let (done, completed) = mpsc::channel();
+    std::thread::spawn(move || done.send(output.stop()));
+    completed
+        .recv_timeout(Duration::from_secs(2))
+        .expect("stop returned")
+        .unwrap();
+    assert!(retained.upgrade().is_none(), "the mixer was released");
+}
+
 #[test]
 fn the_stereo_mix_fits_the_channels_of_the_device() {
     for (channels, expected) in [

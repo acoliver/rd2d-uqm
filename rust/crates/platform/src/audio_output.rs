@@ -1,4 +1,5 @@
 //! The default output device pulls stereo at the mixer rate from device-owned cursors.
+use std::mem::ManuallyDrop;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{mpsc, Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
@@ -172,6 +173,7 @@ fn start_with<R: 'static>(
     let callback_failures = failures.clone();
     let worker_failures = failures.clone();
     let (device_fill, mut spare_fill) = (share(fill), share(fill));
+    let shared = fill.clone();
     let stats = Arc::new(CallbackStats::default());
     let callback_stats = stats.clone();
     let thread = std::thread::Builder::new()
@@ -187,21 +189,29 @@ fn start_with<R: 'static>(
             if admitted.send(()).is_err() {
                 return;
             }
-            while !worker_failures.device.load(Ordering::Acquire) {
-                match stop.recv_timeout(DEVICE_CHECK_PERIOD) {
-                    Err(mpsc::RecvTimeoutError::Timeout) => {}
-                    _ => return,
+            let device_lost = || worker_failures.device.load(Ordering::Acquire);
+            let mut stopped = false;
+            while !stopped && !device_lost() {
+                stopped = !matches!(
+                    stop.recv_timeout(DEVICE_CHECK_PERIOD),
+                    Err(mpsc::RecvTimeoutError::Timeout)
+                );
+            }
+            if !device_lost() {
+                return;
+            }
+            // Never closed: closing waits for the device thread, which on Linux
+            // can retry a lost device forever.
+            let _stream = ManuallyDrop::new(stream);
+            if !stopped && !worker_failures.mixer.load(Ordering::Acquire) {
+                eprintln!("[mixer_pump] output device lost; continuing without sound");
+                if !discard(rate, &mut spare_fill, &stop) {
+                    worker_failures.mixer.store(true, Ordering::Release);
                 }
             }
-            eprintln!("[mixer_pump] output device lost; continuing without sound");
-            if !worker_failures.mixer.load(Ordering::Acquire)
-                && !discard(rate, &mut spare_fill, &stop)
-            {
-                worker_failures.mixer.store(true, Ordering::Release);
-            }
-            // Last, because closing waits for the device thread, which on Linux
-            // can keep retrying a lost device.
-            drop(stream);
+            // The device thread may outlive this one, so take the mixer from it.
+            *shared.lock().unwrap_or_else(PoisonError::into_inner) =
+                Box::new(|output| output.fill(0.0));
         })
         .ok()?;
     if admission.recv().is_err() {
@@ -300,8 +310,12 @@ fn open(
                 stats.record(samples, rate, start.elapsed());
             },
             move |error| {
-                eprintln!("[mixer_pump] audio stream error: {error}");
-                device_failures.device.store(true, Ordering::Release);
+                if device_failures.device.swap(true, Ordering::AcqRel) {
+                    // Linux retries a failed write at once, so slow it down.
+                    std::thread::sleep(DEVICE_CHECK_PERIOD);
+                } else {
+                    eprintln!("[mixer_pump] audio stream error: {error}");
+                }
             },
             None,
         )
