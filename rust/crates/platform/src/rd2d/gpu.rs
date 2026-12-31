@@ -7,8 +7,10 @@ use worldrunner_render_gpu::submission::SubmissionAuthority;
 use worldrunner_render_gpu::surface::Presenter;
 use worldrunner_render_post::{CopyOutput, CopySource, Readback};
 
+use super::gamma::Gamma;
 use super::gpu_compose::GpuCompose;
 use super::gpu_sprites::GpuSprites;
+use super::scanlines::Scanlines;
 use super::upscale::Upscaler;
 use super::{open, WinitWindow};
 use crate::compose::LOGICAL;
@@ -40,11 +42,16 @@ pub(super) struct Gpu<'window> {
     /// The xBR upscale the graphics flags select; the final pass samples
     /// its output instead of the logical frame.
     pub(super) upscale: Option<Upscaler>,
+    /// Draws the game image instead of the plain copy when gamma is not 1.
+    gamma: Option<Gamma>,
+    /// Drawn over the game image when the graphics flags select scanlines.
+    pub(super) scanlines: Option<Scanlines>,
+    /// Bars around the game image, rather than stretching it to the window.
+    pub(super) keep_aspect: bool,
     pub(super) gpu_compose: Option<GpuCompose>,
     pub(super) capture_readback: Option<Readback>,
     pub(super) capture_authority: Option<SubmissionAuthority>,
     /// The surface format every final pass writes.
-    #[cfg(feature = "debug-process")]
     pub(super) output_format: wgpu::TextureFormat,
     /// The physical size of the drawable the last final pass wrote.
     #[cfg(feature = "debug-process")]
@@ -110,10 +117,12 @@ impl Gpu<'static> {
             source: Some(source),
             source_texture: Some(texture),
             upscale: None,
+            gamma: None,
+            scanlines: None,
+            keep_aspect: true,
             gpu_compose,
             capture_readback,
             capture_authority,
-            #[cfg(feature = "debug-process")]
             output_format: format,
             #[cfg(feature = "debug-process")]
             last_drawable_size: [0, 0],
@@ -151,7 +160,54 @@ impl Gpu<'static> {
             }
             None => None,
         };
+        let image = self.image_texture()?.clone();
+        if let Some(gamma) = &mut self.gamma {
+            gamma.set_image(&self.device, &image);
+        }
         Ok(())
+    }
+
+    /// The texture the final pass shows: the upscaled frame when an upscale
+    /// is selected, the logical frame otherwise.
+    fn image_texture(&self) -> Result<&wgpu::Texture, String> {
+        if let Some(upscale) = &self.upscale {
+            return Ok(upscale.texture());
+        }
+        self.source_texture
+            .as_ref()
+            .ok_or_else(|| "the frame texture outlives every present".to_string())
+    }
+
+    /// Apply `gamma`, a positive finite value, from the next present on.
+    pub(super) fn set_gamma(&mut self, gamma: f32) -> Result<(), String> {
+        if gamma == 1.0 {
+            self.gamma = None;
+            return Ok(());
+        }
+        let image = self.image_texture()?.clone();
+        self.gamma
+            .get_or_insert_with(|| Gamma::new(&self.device, self.output_format, &image))
+            .set(&self.queue, gamma);
+        Ok(())
+    }
+
+    /// Everything the final pass draws, as currently selected.
+    pub(super) fn final_image(&self) -> Result<FinalImage<'_>, String> {
+        Ok(FinalImage {
+            source: self.source()?,
+            gamma: self.gamma.as_ref(),
+            scanlines: self.scanlines.as_ref(),
+            keep_aspect: self.keep_aspect,
+        })
+    }
+
+    /// Turn the scanlines on or off, building their pipeline when needed.
+    pub(super) fn set_scanlines(&mut self, on: bool) {
+        if !on {
+            self.scanlines = None;
+        } else if self.scanlines.is_none() {
+            self.scanlines = Some(Scanlines::new(&self.device, self.output_format));
+        }
     }
 
     /// Upload one composed logical frame, flipping it bottom-first for the
@@ -255,7 +311,7 @@ impl Gpu<'static> {
         if let Some(upscale) = &self.upscale {
             upscale.record(&mut encoder)?;
         }
-        record_final_pass(&mut encoder, self.source()?, &drawable.texture);
+        record_final_pass(&mut encoder, self.final_image()?, &drawable.texture);
         #[cfg(feature = "debug-process")]
         {
             let size = drawable.texture.size();
@@ -276,8 +332,8 @@ impl Gpu<'static> {
 /// is letterboxed or pillarboxed in the other, nearest-sampled by the copy
 /// draw. Returns `(x, y, width, height)` in physical pixels of the drawable.
 ///
-/// The drawable's coordinate origin is bottom-left (wgpu convention); the
-/// game frame is centered inside it.
+/// The drawable's coordinate origin is top-left (wgpu convention); the game
+/// frame is centered inside it.
 pub(crate) fn aspect_viewport(drawable: (u32, u32), game_aspect: f64) -> (u32, u32, u32, u32) {
     let (dw, dh) = (drawable.0.max(1) as f64, drawable.1.max(1) as f64);
     let drawable_aspect = dw / dh;
@@ -297,16 +353,37 @@ pub(crate) fn aspect_viewport(drawable: (u32, u32), game_aspect: f64) -> (u32, u
     (vx, vy, vw.round() as u32, vh.round() as u32)
 }
 
+/// Where the game image goes in the drawable: centered in its own shape, or
+/// over all of it.
+pub(super) fn game_viewport(drawable: (u32, u32), keep_aspect: bool) -> (u32, u32, u32, u32) {
+    if keep_aspect {
+        aspect_viewport(drawable, GAME_ASPECT)
+    } else {
+        (0, 0, drawable.0, drawable.1)
+    }
+}
+
+/// What the final pass draws into the game's viewport.
+#[derive(Clone, Copy)]
+pub(super) struct FinalImage<'a> {
+    pub(super) source: &'a CopySource,
+    /// Replaces the plain copy of `source` when set.
+    pub(super) gamma: Option<&'a Gamma>,
+    pub(super) scanlines: Option<&'a Scanlines>,
+    pub(super) keep_aspect: bool,
+}
+
 /// Record the final pass into `target`: clear to black, then the
-/// aspect-preserving nearest copy of the frame texture. The drawable and the
-/// proof readback both go through here, so the readback is the same pass.
+/// nearest copy of the frame texture into the game viewport, with gamma and
+/// scanlines if selected. The drawable and the proof readback both go through here, so the
+/// readback is the same pass.
 pub(super) fn record_final_pass(
     encoder: &mut wgpu::CommandEncoder,
-    source: &CopySource,
+    image: FinalImage<'_>,
     target: &wgpu::Texture,
 ) {
     let size = target.size();
-    let (vx, vy, vw, vh) = aspect_viewport((size.width, size.height), GAME_ASPECT);
+    let (vx, vy, vw, vh) = game_viewport((size.width, size.height), image.keep_aspect);
     let view = target.create_view(&wgpu::TextureViewDescriptor::default());
     let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
         label: Some("uqm rd2d copy"),
@@ -328,5 +405,11 @@ pub(super) fn record_final_pass(
     // The scissor must name the viewport itself, not the origin
     // corner: a rect at (0, 0) clips away the whole offset viewport.
     pass.set_scissor_rect(vx, vy, vw, vh);
-    source.record(&mut pass);
+    match image.gamma {
+        Some(gamma) => gamma.record(&mut pass),
+        None => image.source.record(&mut pass),
+    }
+    if let Some(scanlines) = image.scanlines {
+        scanlines.record(&mut pass, vh, image.gamma.map_or(1.0, Gamma::power));
+    }
 }

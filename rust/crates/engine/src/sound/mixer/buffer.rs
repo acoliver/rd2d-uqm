@@ -31,6 +31,8 @@ pub struct MixerBuffer {
     pub high: u32,
     /// Low part of resampling ratio (fractional)
     pub low: u32,
+    /// Interpolation used while playing
+    pub(crate) resample: Resample,
 
     // Original buffer values for OpenAL compatibility
     /// Original frequency
@@ -52,6 +54,27 @@ impl MixerBuffer {
         self.data.as_deref().unwrap_or_default()
     }
 
+    /// The 16-bit sample at a byte offset, if the buffer reaches that far.
+    pub(crate) fn sample_at(&self, offset: usize) -> Option<f32> {
+        if offset >= self.size as usize {
+            return None;
+        }
+        let bytes = self.bytes().get(offset..offset + 2)?;
+        Some(f32::from(i16::from_le_bytes([bytes[0], bytes[1]])))
+    }
+
+    /// Left and right of the final frame; mono repeats its one channel.
+    pub(crate) fn last_frame(&self) -> Option<[f32; 2]> {
+        let start = self.size.checked_sub(self.sampsize)? as usize;
+        let left = self.sample_at(start)?;
+        Some([left, self.sample_at(start + 2).unwrap_or(left)])
+    }
+
+    /// Whether interpolating at `pos` needs frames from the following buffer.
+    pub(crate) fn reads_next(&self, pos: u32) -> bool {
+        self.resample != Resample::Nearest && pos + 3 * self.sampsize > self.size
+    }
+
     /// Create a new uninitialized buffer
     pub fn new() -> Self {
         MixerBuffer {
@@ -63,6 +86,7 @@ impl MixerBuffer {
             sampsize: 0,
             high: 0,
             low: 0,
+            resample: Resample::Nearest,
             org_freq: 0,
             org_size: 0,
             org_channels: 0,
@@ -211,6 +235,7 @@ pub fn mixer_buffer_data(
         return Err(MixerError::InvalidValue);
     }
 
+    let quality = super::mix::mixer_get_quality();
     let buffer = mixer_get_buffer(handle).ok_or(MixerError::InvalidName)?;
     let mut buf = buffer.lock();
 
@@ -266,8 +291,14 @@ pub fn mixer_buffer_data(
         buf.low = 0;
     } else {
         buf.high = (freq / mixer_freq) * buf.sampsize;
-        buf.low = ((freq % mixer_freq) << 16) / mixer_freq;
+        buf.low = ((u64::from(freq % mixer_freq) << 16) / u64::from(mixer_freq)) as u32;
     }
+    // Only upsampling interpolates, as in C.
+    buf.resample = match quality {
+        MixerQuality::Medium if freq < mixer_freq => Resample::Linear,
+        MixerQuality::High if freq < mixer_freq => Resample::Cubic,
+        _ => Resample::Nearest,
+    };
 
     Ok(())
 }
@@ -739,6 +770,8 @@ mod tests {
             (48000, 44100, 2, ((48000 % 44100) << 16) / 44100),
             // Double rate: two whole frames, no fraction.
             (88200, 44100, 4, 0),
+            // A remainder above 65535 needs more than 32 bits once shifted.
+            (88200, 96000, 0, 60211),
         ] {
             let buffer = load(MONO16, &data, freq, mixer_freq, MixerFormat::Mono16).unwrap();
             assert_eq!(

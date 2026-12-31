@@ -72,7 +72,11 @@ impl Platform for TestPlatform {
     }
     fn set_text_input(&self, _on: bool) {}
     /// Tests drive the mixer directly; nothing pulls from it.
-    fn audio_output(&self, _fill: super::FillAudio) -> Option<Box<dyn super::AudioOutput>> {
+    fn audio_output(
+        &self,
+        _rate: u32,
+        _fill: super::FillAudio,
+    ) -> Option<Box<dyn super::AudioOutput>> {
         None
     }
     fn system(&self) -> &dyn System {

@@ -66,8 +66,11 @@ pub fn prepare_addons(
     }
 }
 
-pub fn set_gamma_correction(gamma: f32) -> bool {
-    let set = uqm_engine::graphics::present::set_gamma(gamma);
+pub fn set_gamma_correction(
+    renderer: &uqm_engine::graphics::renderer::Renderer,
+    gamma: f32,
+) -> bool {
+    let set = renderer.set_gamma(gamma);
     if set {
         log::info!("Gamma correction set to {gamma:.4}.");
     } else {

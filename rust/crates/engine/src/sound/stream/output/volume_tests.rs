@@ -32,7 +32,7 @@ impl Voice {
         })
         .ok_or(AudioError::InvalidSource(channel))?;
         let pump = if native {
-            let (controls, pump) = MixerPump::prepare(&[handle]);
+            let (controls, pump) = MixerPump::prepare(&[handle], 44100);
             MixerPump::attach(&[handle], controls);
             source::mixer_source_rewind(handle)?;
             Some(pump)

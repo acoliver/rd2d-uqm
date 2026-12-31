@@ -5,25 +5,42 @@ use std::sync::Arc;
 
 use crate::sound::mixer::{mixer_init, mixer_uninit, MixerFlags, MixerFormat, MixerQuality};
 
-const MIXER_FREQUENCY: u32 = 44100;
+/// The player's quality in C's `audio_QUALITY_*` flags; medium unless high or low is set.
+fn admitted_quality() -> MixerQuality {
+    let flags = super::volume_globals::sound_options().flags;
+    if flags & 1 != 0 {
+        MixerQuality::High
+    } else if flags & 4 != 0 {
+        MixerQuality::Low
+    } else {
+        MixerQuality::Medium
+    }
+}
 
-/// Start the mixer at 44.1 kHz, 16-bit stereo, medium quality.
-fn start_mixer() -> bool {
+/// The output rate C `mixSDL_Init` asks for at each quality.
+fn wanted_rate(quality: MixerQuality) -> u32 {
+    match quality {
+        MixerQuality::Low => 22050,
+        MixerQuality::Medium | MixerQuality::High => 44100,
+    }
+}
+
+/// Start the mixer in 16-bit stereo, in the admitted quality. Like C, it runs at
+/// the rate the device gives, which can differ from the one asked for.
+fn start_mixer(platform: &dyn crate::host::Platform) -> bool {
+    let quality = admitted_quality();
+    let frequency = platform.output_rate(wanted_rate(quality));
     let log = crate::logging::diagnostic;
-    // The log keeps the C encoding: MIX_FORMAT_MAKE(2, 2) and quality 1.
+    // The log keeps the C encoding: MIX_FORMAT_MAKE(2, 2) and the quality number.
     log(&format!(
-        "RUST_MIXER_INIT: freq={MIXER_FREQUENCY} format=0x202 quality=1 flags=0"
+        "RUST_MIXER_INIT: freq={frequency} format=0x202 quality={} flags=0",
+        quality as u32
     ));
     log(&format!(
         "RUST_MIXER_INIT: decoded format={:?}",
         MixerFormat::Stereo16
     ));
-    match mixer_init(
-        MIXER_FREQUENCY,
-        MixerFormat::Stereo16,
-        MixerQuality::Medium,
-        MixerFlags::None,
-    ) {
+    match mixer_init(frequency, MixerFormat::Stereo16, quality, MixerFlags::None) {
         Ok(()) => {
             log("RUST_MIXER_INIT: success");
             true
@@ -55,7 +72,7 @@ pub fn init_audio(
     if platform.audio_mode() == crate::host::AudioMode::Silent {
         log::info!("initAudio: silent selection, no output device is opened");
     }
-    if !start_mixer() {
+    if !start_mixer(platform) {
         return Err(super::types::AudioError::NotInitialized);
     }
     super::stream::init_stream_decoder(platform)?;

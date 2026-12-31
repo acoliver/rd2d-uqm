@@ -44,6 +44,8 @@ pub struct MixerSource {
     pub count: u32,
     /// Cached sample for mono->stereo duplication
     pub sample_cache: f32,
+    /// Final frame of the previous buffer, for interpolating across the join
+    pub(crate) tail: Option<[f32; 2]>,
     // @plan PLAN-20260225-AUDIO-HEART.P02b
     // @requirement REQ-SFX-POSITION-01
     /// Positional audio X (stored, not used for panning — matches C behavior)
@@ -73,6 +75,7 @@ impl MixerSource {
             pos: 0,
             count: 0,
             sample_cache: 0.0,
+            tail: None,
             pos_x: 0.0,
             pos_y: 0.0,
             pos_z: -1.0,
@@ -237,6 +240,7 @@ pub fn mixer_set_buffer(handle: usize, buffer: Option<usize>) -> Result<(), Mixe
         src.processed_count = 0;
         src.pos = 0;
         src.count = 0;
+        src.tail = None;
     }
 
     if let Some(buf_handle) = buffer {
@@ -358,6 +362,7 @@ pub fn mixer_source_play(handle: usize) -> Result<(), MixerError> {
     {
         src.pos = 0;
         src.count = 0;
+        src.tail = None;
         src.next_queued = src.first_queued;
         src.prev_queued = None;
         native::rewind(&mut src);
@@ -419,6 +424,7 @@ fn stop_source(src: &mut MixerSource) -> Result<(), MixerError> {
     src.processed_count = 0;
     src.pos = 0;
     src.count = 0;
+    src.tail = None;
 
     src.state = SourceState::Stopped;
     native::clear(src);
@@ -449,6 +455,7 @@ pub fn mixer_source_rewind(handle: usize) -> Result<(), MixerError> {
 
     src.pos = 0;
     src.count = 0;
+    src.tail = None;
     src.processed_count = 0;
     src.next_queued = src.first_queued;
     src.prev_queued = None;
@@ -585,6 +592,7 @@ pub fn mixer_source_unqueue_buffers(handle: usize, n: u32) -> Result<Vec<usize>,
 mod tests {
     use super::*;
     use crate::sound::mixer::buffer::{mixer_buffer_data, mixer_gen_buffers};
+    use crate::sound::test_support::{Probe, ENGINE_TEST_LOCK};
 
     #[test]
     fn test_gen_sources() {
@@ -608,6 +616,8 @@ mod tests {
 
     #[test]
     fn deleting_a_playing_source_releases_its_buffers_for_sample_retirement() {
+        // Until it is deleted, any test that renders the shared pool hears this source.
+        let _lease = ENGINE_TEST_LOCK.lock();
         let handle = mixer_gen_sources(1).unwrap()[0];
         let buffers = mixer_gen_buffers(2).unwrap();
         for &buffer in &buffers {
@@ -633,6 +643,17 @@ mod tests {
             assert!(buffer.lock().next.is_none());
         }
         crate::sound::mixer::mixer_delete_buffers(&buffers).unwrap();
+    }
+
+    #[test]
+    fn the_test_that_plays_audible_samples_waits_for_the_engine_lock() {
+        let engine = ENGINE_TEST_LOCK.lock();
+        let probe =
+            Probe::spawn(deleting_a_playing_source_releases_its_buffers_for_sample_retirement);
+        let finished_early = probe.finishes_within_grace();
+        drop(engine);
+        assert!(probe.join().is_ok());
+        assert!(!finished_early, "it played without the engine lock");
     }
 
     #[test]

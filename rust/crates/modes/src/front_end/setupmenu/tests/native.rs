@@ -191,11 +191,16 @@ impl uqm_engine::input::InputRuntime for Driver {
 #[serial_test::serial]
 fn root_cancel_applies_and_persists_on_the_actual_input_loop() {
     let fixture = Fixture::new();
+    fixture
+        .input
+        .configuration
+        .update_preferences(|preferences| preferences.gamma = 3.0);
     let mut settings = Settings::default();
     let mut bindings = std::mem::take(&mut *fixture._mount.bindings.borrow_mut());
     let driver = Rc::new(Driver {
         input: fixture.input.clone(),
-        keys: RefCell::new([10].into()),
+        // One step right on the gamma slider, which this display refuses.
+        keys: RefCell::new([9, 6, 6, 6, 8, 10, 10].into()),
         sleeps: Cell::new(0),
     });
     let mut game = uqm_engine::Game::new();
@@ -209,13 +214,101 @@ fn root_cancel_applies_and_persists_on_the_actual_input_loop() {
     let resources = fixture.resources();
     game.with_context(|cx| setup_menu(cx, &mut io, configuration, resources));
     assert!(driver.keys.borrow().is_empty());
-    assert_eq!(driver.sleeps.get(), 1);
+    assert_eq!(driver.sleeps.get(), 7, "one per key");
     let saved = std::fs::read_to_string(fixture.files.path().join("uqm.cfg")).unwrap();
-    assert!(saved.contains("gamma = INT32:"));
+    // No slider position is exactly 3.0; without an accepted step it must stay.
+    assert!(saved.contains("gamma = INT32:3000"), "{saved}");
     let keys = std::fs::read_to_string(fixture.files.path().join("flight.cfg")).unwrap();
     assert!(keys.contains("1.name = STRING:one"));
     assert!(keys.contains("1.up.1 = STRING:key Up"));
     assert_eq!(game.world.activity() & 0x4000, 0);
+}
+
+/// Accepts every picture setting and records it.
+#[derive(Clone, Default)]
+struct PictureDisplay(Rc<RefCell<PictureSettings>>);
+#[derive(Default)]
+struct PictureSettings {
+    gammas: Vec<f32>,
+    aspects: Vec<bool>,
+    flags: Vec<i32>,
+}
+impl uqm_engine::host::Display for PictureDisplay {
+    fn present(
+        &mut self,
+        _: &uqm_engine::host::PresentFrame<'_>,
+        _: &mut dyn FnMut(
+            u64,
+            &[uqm_engine::graphics::presentation_diagnostics::PresentationSample],
+        ) -> Option<u64>,
+    ) -> Option<uqm_engine::graphics::presented_frame::PresentedFrame> {
+        None
+    }
+    fn record(&mut self, _: uqm_engine::graphics::presentation_diagnostics::PresentationSample) {}
+    #[cfg(feature = "debug-process")]
+    fn native_window(
+        &mut self,
+        _: bool,
+    ) -> (uqm_engine::host::WindowToken, u32, (i32, i32, u32, u32)) {
+        unreachable!()
+    }
+    fn set_gamma(&mut self, gamma: f32) -> bool {
+        self.0.borrow_mut().gammas.push(gamma);
+        true
+    }
+    fn set_keep_aspect(&mut self, keep: bool) {
+        self.0.borrow_mut().aspects.push(keep);
+    }
+    fn reconfigure(&mut self, flags: i32, _: i32, _: i32) -> Result<(), String> {
+        self.0.borrow_mut().flags.push(flags);
+        Ok(())
+    }
+}
+
+#[test]
+#[serial_test::serial]
+fn picture_settings_reach_the_display() {
+    let fixture = Fixture::new();
+    fixture
+        .input
+        .configuration
+        .update_preferences(|preferences| {
+            preferences.gamma = 1.0;
+            preferences.keep_aspect_ratio = 1;
+        });
+    let mut settings = Settings::default();
+    let mut bindings = std::mem::take(&mut *fixture._mount.bindings.borrow_mut());
+    let renderer = fixture.screen.as_ref().unwrap().renderer().clone();
+    let display = PictureDisplay::default();
+    renderer.uninit_graphics();
+    renderer.init_test_display(
+        uqm_engine::graphics::state::VideoMode {
+            driver: 1,
+            flags: 256,
+            width: 320,
+            height: 240,
+        },
+        Box::new(display.clone()),
+    );
+    let configuration = fixture.configuration(&mut settings, &mut bindings);
+    let mut session = SetupSession::new(configuration, fixture.resources());
+    let mut game = uqm_engine::Game::new();
+    let mut observer = uqm_engine::observe::Unobserved;
+    let mut io = Io {
+        observer: &mut observer,
+    };
+    game.with_context(|cx| session.act(Action::GammaStep(1), cx, &mut io));
+    let previewed = display.0.borrow().gammas.clone();
+    assert!(matches!(previewed[..], [gamma] if gamma > 1.0));
+    session.menu.choices.scanlines = 1;
+    session.menu.choices.keepaspect = 0;
+    session.finish();
+    drop(session);
+    let shown = display.0.borrow();
+    assert_eq!(shown.gammas, [previewed[0]; 2], "kept when leaving");
+    assert_eq!(shown.aspects, [false]);
+    assert_eq!(shown.flags, [256 | 4]);
+    assert_eq!(fixture.input.preferences().gamma, previewed[0]);
 }
 
 #[test]
