@@ -54,6 +54,14 @@ impl KeyboardBindings {
         self.bindings.clear();
     }
 
+    /// Unlike teardown, live clearing must release each held contribution.
+    pub fn release_and_clear(&mut self, state: &mut InputState) {
+        for binding in self.bindings.values().flatten() {
+            *state.slot(binding.target) -= binding.presses;
+        }
+        self.bindings.clear();
+    }
+
     pub fn has_bindings(&self, keycode: i32) -> bool {
         self.bindings.contains_key(&keycode)
     }

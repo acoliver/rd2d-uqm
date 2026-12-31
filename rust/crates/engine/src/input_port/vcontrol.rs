@@ -84,10 +84,6 @@ impl VControl {
         &self.state
     }
 
-    pub fn state_mut(&mut self) -> &mut InputState {
-        &mut self.state
-    }
-
     /// Replace one target's value and discard stale physical contributions.
     pub fn set_target(&mut self, target: Target, pressed: bool) {
         self.keyboard.reconcile_target(target);
@@ -128,7 +124,7 @@ impl VControl {
     }
 
     pub fn clear_key_bindings(&mut self) {
-        self.keyboard.clear();
+        self.keyboard.release_and_clear(&mut self.state);
     }
 
     pub fn has_key_bindings(&self, keycode: i32) -> bool {
@@ -378,11 +374,43 @@ mod tests {
         vc.bind(Gesture::JoyButton { port: 0, button: 0 }, B);
         vc.handle_key_down(32);
         vc.handle_joy_button(0, 0, true);
-        vc.state_mut().menu[5] = 1;
+        vc.set_target(Target::Menu(5), true);
         vc.reset_states();
         assert_eq!(vc.state().menu[0], 0);
         assert_eq!(vc.state().key[1][2], 0);
         assert_eq!(vc.state().menu[5], 1);
+    }
+
+    #[test]
+    fn clearing_keyboard_bindings_releases_only_keyboard_contributions() {
+        let mut vc = with_pad(0, 1, 0);
+        vc.add_key_binding(32, A);
+        vc.bind(Gesture::JoyButton { port: 0, button: 0 }, A);
+        vc.set_target(Target::Menu(5), true);
+        vc.handle_key_down(32);
+        vc.handle_joy_button(0, 0, true);
+
+        vc.clear_key_bindings();
+
+        assert_eq!(vc.state().menu[0], START_BIT | 1);
+        assert_eq!(vc.state().menu[5], 1);
+        vc.handle_joy_button(0, 0, false);
+        assert_eq!(vc.state().menu[0], START_BIT);
+    }
+
+    #[test]
+    fn overwritten_target_ignores_a_late_key_release() {
+        let mut vc = started();
+        vc.add_key_binding(32, A);
+        vc.handle_key_down(32);
+        vc.set_target(A, false);
+        vc.add_key_binding(32, B);
+        vc.set_target(B, true);
+
+        vc.handle_key_up(32);
+
+        assert_eq!(vc.state().menu[0], 0);
+        assert_eq!(vc.state().key[1][2], 1);
     }
 
     #[test]
