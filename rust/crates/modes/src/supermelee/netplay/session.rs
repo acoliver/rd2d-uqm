@@ -95,9 +95,11 @@ impl NetplaySession {
         *session.options_mut() = options;
         session
     }
-    /// Carry the player's choices to the next visit.
+    /// Carry the player's choices to the next visit. A replay's peer is not one.
     pub(crate) fn keep_options(&self, kept: &mut Options) {
-        kept.clone_from(&self.options);
+        if self.replay_remote_player.is_none() {
+            kept.clone_from(&self.options);
+        }
     }
     pub(crate) fn configure_peer(&mut self, side: usize, server: bool, port: u16) {
         let core = std::rc::Rc::get_mut(&mut self.0)
