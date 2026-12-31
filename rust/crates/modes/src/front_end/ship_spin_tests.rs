@@ -5,6 +5,8 @@ use std::{
     rc::Rc,
     time::{Duration, Instant},
 };
+#[cfg(feature = "debug-process")]
+use uqm_engine::host::WindowToken;
 use uqm_engine::{
     battle::{input::InputContext, Battle},
     graphics::{
@@ -13,7 +15,7 @@ use uqm_engine::{
     },
     host::{
         Display, Layer, PresentFrame, RestoreArmed, RestoreDelivery, RestoreDeliveryStatus,
-        RestoreReceipt, WindowToken,
+        RestoreReceipt,
     },
     input::{
         frames::{InputState, KEY_MENU_CANCEL, KEY_MENU_SPECIAL},
