@@ -18,11 +18,17 @@ struct Vertex {
     return Vertex(vec4<f32>(x, y, 0.0, 1.0), (1.0 - y) * 0.5);
 }
 @fragment fn fragment(in: Vertex) -> @location(0) vec4<f32> {
-    // The line under the pixel's top edge. The bias keeps edges that fall
-    // exactly on a line from rounding to the line above.
-    let top = in.down - 0.5 * fwidth(in.down);
-    let line = u32(max(top * LINES + 0.01, 0.0));
-    if (line & 1u) == 1u {
+    // The pixel's height and top edge in lines. The 0.01 absorbs rounding of
+    // edges that fall exactly on a line.
+    let height = fwidth(in.down) * LINES;
+    let top = in.down * LINES - 0.5 * height;
+    var dark = (u32(max(top + 0.01, 0.0)) & 1u) == 0u;
+    if height > 1.0 {
+        // Lines are thinner than pixels: sampling the top edge would leave
+        // wide dark and bright bands, so look for an even line starting here.
+        dark = 2.0 * ceil((top - 0.01) * 0.5) < top + height - 0.01;
+    }
+    if !dark {
         discard;
     }
     // The blend multiplies the image by the shade and ignores this color.
@@ -142,14 +148,18 @@ mod tests {
         let authority = SubmissionAuthority::new(queue.clone());
         let scanlines = Scanlines::new(&device, format);
         let mut gamma = Gamma::new(&device, format, &frame);
-        // Drawable size, first image row, image rows, and rows per line.
-        // 640x502 starts the image on an odd row; at 320x240 each row starts
-        // on an even line, so all of them darken.
-        for (size, top, rows, line) in [
-            ([640, 480], 0, 480, Some(1)),
-            ([1280, 960], 0, 960, Some(2)),
-            ([640, 502], 11, 480, Some(1)),
-            ([320, 240], 0, 240, None),
+        // Drawable size, keep aspect, first image row, image rows, and how many
+        // rows darken at the start of each period. 640x502 starts the image on
+        // an odd row. An even line starts in every row at heights up to 240 and
+        // in four rows of five at 300. 320x239 would have black side bars if
+        // the aspect were kept.
+        for (size, keep_aspect, top, rows, [darkened, period]) in [
+            ([640, 480], true, 0, 480, [1, 2]),
+            ([1280, 960], true, 0, 960, [2, 4]),
+            ([640, 502], true, 11, 480, [1, 2]),
+            ([400, 300], true, 0, 300, [4, 5]),
+            ([320, 240], true, 0, 240, [1, 1]),
+            ([320, 239], false, 0, 239, [1, 1]),
         ] {
             // Gamma applies to the darkened lines too: 255 * (191 / 255)^(1 / gamma).
             for (overlay, value, dark) in [
@@ -169,7 +179,7 @@ mod tests {
                         source: &source,
                         gamma: value.map(|_| &gamma),
                         scanlines: overlay,
-                        keep_aspect: true,
+                        keep_aspect,
                     },
                     size,
                     format,
@@ -178,7 +188,7 @@ mod tests {
                 for (y, row) in shown.chunks_exact(size[0] as usize * 4).enumerate() {
                     let expected = match (y as u32).checked_sub(top).filter(|y| *y < rows) {
                         None => 0,
-                        Some(y) if line.is_none_or(|line| (y / line) % 2 == 0) => dark,
+                        Some(y) if y % period < darkened => dark,
                         Some(_) => 255,
                     };
                     let pixel = [expected, expected, expected, 255];
