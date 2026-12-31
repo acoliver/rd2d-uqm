@@ -332,8 +332,8 @@ impl Gpu<'static> {
 /// is letterboxed or pillarboxed in the other, nearest-sampled by the copy
 /// draw. Returns `(x, y, width, height)` in physical pixels of the drawable.
 ///
-/// The drawable's coordinate origin is bottom-left (wgpu convention); the
-/// game frame is centered inside it.
+/// The drawable's coordinate origin is top-left (wgpu convention); the game
+/// frame is centered inside it.
 pub(crate) fn aspect_viewport(drawable: (u32, u32), game_aspect: f64) -> (u32, u32, u32, u32) {
     let (dw, dh) = (drawable.0.max(1) as f64, drawable.1.max(1) as f64);
     let drawable_aspect = dw / dh;

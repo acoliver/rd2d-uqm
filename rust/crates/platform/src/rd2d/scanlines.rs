@@ -2,9 +2,11 @@
 //! pass's image.
 //!
 //! The game image is divided into twice its logical height in lines, and
-//! every even line, counted from the top, is darkened by 64/255.
+//! every even line, counted from the top, is darkened by 64/255. As in SDL2, a
+//! pixel belongs to the line its center is in.
 //! Gamma applies after that. Raising a product to a power raises each factor,
-//! so darkening the adjusted image by the adjusted shade gives the same result.
+//! so darkening the adjusted image by the adjusted shade gives the same result,
+//! apart from rounding to 8 bits in between.
 
 const SHADER: &str = r"
 override LINES: u32;
@@ -20,13 +22,14 @@ struct Vertex {
     return Vertex(vec4<f32>(x, y, 0.0, 1.0), (1.0 - y) * 0.5, rows);
 }
 @fragment fn fragment(in: Vertex) -> @location(0) vec4<f32> {
-    // Whole numbers, in units of 1/rows of a line, so that edges falling
-    // exactly on a line stay exact.
-    let top = u32(in.down * f32(in.rows)) * LINES;
-    var dark = (top / in.rows) % 2u == 0u;
+    // Whole numbers, so that centers and edges falling exactly on a line
+    // stay exact.
+    let row = u32(in.down * f32(in.rows));
+    var dark = ((2u * row + 1u) * LINES / (2u * in.rows)) % 2u == 0u;
     if in.rows < LINES {
-        // Lines are thinner than pixels: sampling the top edge would leave
+        // Lines are thinner than pixels: sampling the center would leave
         // wide dark and bright bands, so look for an even line starting here.
+        let top = row * LINES;
         let pair = 2u * in.rows;
         dark = (top + pair - 1u) / pair * pair < top + LINES;
     }
@@ -152,23 +155,25 @@ mod tests {
         let mut gamma = Gamma::new(&device, format, &frame);
         // Drawable size, keep aspect, first image row and image rows. 640x502
         // starts the image on an odd row; 481 and 479 rows put pixel edges
-        // very close to line edges.
+        // very close to line edges; 600 and 720 rows put pixel centers on them.
         for (size, keep_aspect, top, rows) in [
             ([640, 480], true, 0, 480),
             ([1280, 960], true, 0, 960),
             ([640, 502], true, 11, 480),
+            ([800, 600], true, 0, 600),
+            ([960, 720], true, 0, 720),
             ([640, 481], false, 0, 481),
             ([640, 479], false, 0, 479),
             ([400, 300], true, 0, 300),
             ([320, 240], true, 0, 240),
             ([320, 239], false, 0, 239),
         ] {
-            // An even line covers the row's top edge or, when lines are thinner
+            // An even line covers the row's center or, when lines are thinner
             // than rows, starts inside the row.
             let darkened = |y: u32| {
                 (0..480).step_by(2).any(|line| {
                     if rows >= 480 {
-                        (line * rows..(line + 1) * rows).contains(&(y * 480))
+                        (2 * line * rows..2 * (line + 1) * rows).contains(&((2 * y + 1) * 480))
                     } else {
                         (y * 480..(y + 1) * 480).contains(&(line * rows))
                     }
