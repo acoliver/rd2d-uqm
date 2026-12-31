@@ -214,7 +214,7 @@ fn root_cancel_applies_and_persists_on_the_actual_input_loop() {
     let resources = fixture.resources();
     game.with_context(|cx| setup_menu(cx, &mut io, configuration, resources));
     assert!(driver.keys.borrow().is_empty());
-    assert_eq!(driver.sleeps.get(), 1);
+    assert_eq!(driver.sleeps.get(), 7, "one per key");
     let saved = std::fs::read_to_string(fixture.files.path().join("uqm.cfg")).unwrap();
     // No slider position is exactly 3.0; without an accepted step it must stay.
     assert!(saved.contains("gamma = INT32:3000"), "{saved}");
