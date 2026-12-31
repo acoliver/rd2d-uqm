@@ -1048,6 +1048,42 @@ mod config_file_tests {
     }
 
     #[test]
+    fn saved_volumes_are_limited_to_the_slider_range() {
+        for (saved, expected) in [(-1, 0.0), (0, 0.0), (100, 1.0), (101, 1.0), (i32::MAX, 1.0)] {
+            let value = format!("INT32:{saved}");
+            let opts = applied(&[
+                ("musicvol", &value),
+                ("sfxvol", &value),
+                ("speechvol", &value),
+            ]);
+            assert_eq!(
+                [
+                    opts.music_volume_scale,
+                    opts.sfx_volume_scale,
+                    opts.speech_volume_scale
+                ],
+                [expected; 3],
+                "{saved}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_saved_gamma_outside_the_usable_range_is_ignored() {
+        for (saved, expected) in [
+            (i32::MIN, 1.0),
+            (0, 1.0),
+            (29, 1.0),
+            (30, 0.03),
+            (9900, 9.9),
+            (9901, 1.0),
+        ] {
+            let opts = applied(&[("gamma", &format!("INT32:{saved}"))]);
+            assert_eq!(opts.gamma, expected, "{saved}");
+        }
+    }
+
+    #[test]
     fn string_settings_choose_scaler_driver_and_quality() {
         let opts = applied(&[
             ("scaler", "STRING:xbrz4"),
