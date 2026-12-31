@@ -368,6 +368,7 @@ mod tests {
                 source: &source,
                 gamma: None,
                 scanlines: None,
+                keep_aspect: true,
             },
             size,
             format,

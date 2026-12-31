@@ -174,6 +174,7 @@ mod tests {
                 source: &source,
                 gamma: value.map(|_| &gamma),
                 scanlines: None,
+                keep_aspect: true,
             };
             let shown =
                 read_final_pass(&device, &queue, &authority, image, [w, h], format).unwrap();

@@ -242,6 +242,10 @@ impl<'a> SetupSession<'a> {
                 log::warn!("Unable to set gamma correction.");
             }
         }
+        self.resources
+            .context
+            .renderer()
+            .set_keep_aspect(options.keepaspect == 1);
         set_global_options(input, &options, gamma, settings);
         RuntimeSettings::apply(
             &self.resources.context,

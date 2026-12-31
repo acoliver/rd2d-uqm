@@ -227,6 +227,7 @@ mod tests {
                     source: upscaler.source(),
                     gamma: None,
                     scanlines: None,
+                    keep_aspect: true,
                 },
                 size,
                 format,

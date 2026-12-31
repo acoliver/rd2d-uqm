@@ -46,6 +46,8 @@ pub(super) struct Gpu<'window> {
     gamma: Option<Gamma>,
     /// Drawn over the game image when the graphics flags select scanlines.
     pub(super) scanlines: Option<Scanlines>,
+    /// Bars around the game image, rather than stretching it to the window.
+    pub(super) keep_aspect: bool,
     pub(super) gpu_compose: Option<GpuCompose>,
     pub(super) capture_readback: Option<Readback>,
     pub(super) capture_authority: Option<SubmissionAuthority>,
@@ -117,6 +119,7 @@ impl Gpu<'static> {
             upscale: None,
             gamma: None,
             scanlines: None,
+            keep_aspect: true,
             gpu_compose,
             capture_readback,
             capture_authority,
@@ -194,6 +197,7 @@ impl Gpu<'static> {
             source: self.source()?,
             gamma: self.gamma.as_ref(),
             scanlines: self.scanlines.as_ref(),
+            keep_aspect: self.keep_aspect,
         })
     }
 
@@ -349,6 +353,16 @@ pub(crate) fn aspect_viewport(drawable: (u32, u32), game_aspect: f64) -> (u32, u
     (vx, vy, vw.round() as u32, vh.round() as u32)
 }
 
+/// Where the game image goes in the drawable: centered in its own shape, or
+/// over all of it.
+pub(super) fn game_viewport(drawable: (u32, u32), keep_aspect: bool) -> (u32, u32, u32, u32) {
+    if keep_aspect {
+        aspect_viewport(drawable, GAME_ASPECT)
+    } else {
+        (0, 0, drawable.0, drawable.1)
+    }
+}
+
 /// What the final pass draws into the game's viewport.
 #[derive(Clone, Copy)]
 pub(super) struct FinalImage<'a> {
@@ -356,10 +370,11 @@ pub(super) struct FinalImage<'a> {
     /// Replaces the plain copy of `source` when set.
     pub(super) gamma: Option<&'a Gamma>,
     pub(super) scanlines: Option<&'a Scanlines>,
+    pub(super) keep_aspect: bool,
 }
 
 /// Record the final pass into `target`: clear to black, then the
-/// aspect-preserving nearest copy of the frame texture, with gamma and
+/// nearest copy of the frame texture into the game viewport, with gamma and
 /// scanlines if selected. The drawable and the proof readback both go through here, so the
 /// readback is the same pass.
 pub(super) fn record_final_pass(
@@ -368,7 +383,7 @@ pub(super) fn record_final_pass(
     target: &wgpu::Texture,
 ) {
     let size = target.size();
-    let (vx, vy, vw, vh) = aspect_viewport((size.width, size.height), GAME_ASPECT);
+    let (vx, vy, vw, vh) = game_viewport((size.width, size.height), image.keep_aspect);
     let view = target.create_view(&wgpu::TextureViewDescriptor::default());
     let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
         label: Some("uqm rd2d copy"),

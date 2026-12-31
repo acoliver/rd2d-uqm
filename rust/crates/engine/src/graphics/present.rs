@@ -549,6 +549,15 @@ impl Renderer {
         })
     }
 
+    /// C: `optKeepAspectRatio`, read by every OpenGL redraw.
+    pub fn set_keep_aspect(&self, keep: bool) {
+        self.with(|g| {
+            if let Some(presentation) = g.display.as_mut() {
+                presentation.display.set_keep_aspect(keep);
+            }
+        });
+    }
+
     /// Queue a switch between fullscreen and windowed.
     pub fn toggle_fullscreen(&self) {
         self.with(|g| {

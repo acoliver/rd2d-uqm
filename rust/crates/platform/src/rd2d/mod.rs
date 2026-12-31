@@ -11,7 +11,8 @@
 //! nearest-copy draw (`CopyOutput`/`CopySource`) to scale it into a centered
 //! aspect-preserving viewport of each acquired drawable. The graphics flags
 //! can select an xBR upscale before that draw and scanlines over it, and the
-//! draw applies the player's gamma.
+//! draw applies the player's gamma. With "keep aspect ratio" off the viewport
+//! is the whole drawable.
 //!
 //! RD is the only desktop presenter; a failed RD startup is a hard error and
 //! a failed present exits visibly, never a silent fallback.
@@ -459,6 +460,10 @@ impl Display for RdDisplay {
         true
     }
 
+    fn set_keep_aspect(&mut self, keep: bool) {
+        self.gpu.keep_aspect = keep;
+    }
+
     fn window_surface_changed(&mut self, change: WindowSurfaceChange) {
         invalidate_restore_for_window_change(&mut self.restore_delivery, self.token, change);
         // macOS finishes a fullscreen or resize transition asynchronously, so
@@ -747,6 +752,14 @@ mod tests {
         assert_eq!((vx, vy), (0, 300));
         assert_eq!((vw, vh), (800, 600));
         assert!((vw as f64 / vh as f64 - game).abs() < 0.001);
+    }
+
+    #[test]
+    fn the_picture_fills_the_window_only_when_its_shape_is_not_kept() {
+        use crate::rd2d::gpu::game_viewport;
+        assert_eq!(game_viewport((1000, 600), true), (100, 0, 800, 600));
+        assert_eq!(game_viewport((1000, 600), false), (0, 0, 1000, 600));
+        assert_eq!(game_viewport((800, 1200), false), (0, 0, 800, 1200));
     }
 
     #[test]

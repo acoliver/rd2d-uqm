@@ -143,6 +143,9 @@ pub trait Display {
         false
     }
 
+    /// Keep the game's shape in later frames, or stretch it over the window.
+    fn set_keep_aspect(&mut self, _keep: bool) {}
+
     /// Apply a new video mode (fullscreen flag and window size).
     fn reconfigure(&mut self, flags: i32, width: i32, height: i32) -> Result<(), String>;
 }
