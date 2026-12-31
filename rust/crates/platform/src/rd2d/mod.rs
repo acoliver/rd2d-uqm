@@ -447,10 +447,10 @@ impl RdDisplay {
 }
 
 impl Display for RdDisplay {
-    /// The bounds keep the setup slider, which extends its range for every
-    /// accepted step past an end, within visibly different images.
+    /// The bounds are the ones C puts on a saved gamma. The setup slider extends
+    /// its range for every accepted step past an end, so it needs a limit.
     fn set_gamma(&mut self, gamma: f32) -> bool {
-        if !(0.1..=10.0).contains(&gamma) {
+        if !(0.03..=9.9).contains(&gamma) {
             return false;
         }
         if let Err(error) = self.gpu.set_gamma(gamma) {

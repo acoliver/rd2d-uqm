@@ -199,7 +199,8 @@ fn root_cancel_applies_and_persists_on_the_actual_input_loop() {
     let mut bindings = std::mem::take(&mut *fixture._mount.bindings.borrow_mut());
     let driver = Rc::new(Driver {
         input: fixture.input.clone(),
-        keys: RefCell::new([10].into()),
+        // One step right on the gamma slider, which this display refuses.
+        keys: RefCell::new([9, 6, 6, 6, 8, 10, 10].into()),
         sleeps: Cell::new(0),
     });
     let mut game = uqm_engine::Game::new();
@@ -215,7 +216,7 @@ fn root_cancel_applies_and_persists_on_the_actual_input_loop() {
     assert!(driver.keys.borrow().is_empty());
     assert_eq!(driver.sleeps.get(), 1);
     let saved = std::fs::read_to_string(fixture.files.path().join("uqm.cfg")).unwrap();
-    // No slider position is exactly 3.0; leaving the menu must keep it anyway.
+    // No slider position is exactly 3.0; without an accepted step it must stay.
     assert!(saved.contains("gamma = INT32:3000"), "{saved}");
     let keys = std::fs::read_to_string(fixture.files.path().join("flight.cfg")).unwrap();
     assert!(keys.contains("1.name = STRING:one"));
