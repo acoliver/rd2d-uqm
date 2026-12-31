@@ -164,7 +164,16 @@ impl VControl {
             joystick.reset_all(&mut self.state);
         }
         *slot = None;
-        self.last_gesture = None;
+        if matches!(
+            self.last_gesture,
+            Some(
+                Gesture::JoyAxis { port, .. }
+                    | Gesture::JoyButton { port, .. }
+                    | Gesture::JoyHat { port, .. }
+            ) if port == index
+        ) {
+            self.last_gesture = None;
+        }
         Ok(())
     }
 
@@ -442,6 +451,39 @@ mod tests {
         assert_eq!(vc.state().menu[0], 1, "the key is no longer bound");
         vc.handle_joy_button(1, 0, false);
         assert_eq!(vc.state().key[1][2], 1, "the pad is no longer bound");
+    }
+
+    #[test]
+    fn uninit_joystick_only_forgets_its_pending_gesture_and_releases_its_controls() {
+        let mut vc = with_pad(0, 1, 0);
+        vc.init_joystick(1, "Two".into(), 0, 1, 0).unwrap();
+        let disconnected = Gesture::JoyButton { port: 0, button: 0 };
+        let other_pad = Gesture::JoyButton { port: 1, button: 0 };
+        vc.bind(disconnected, A);
+        vc.bind(other_pad, B);
+        vc.handle_joy_button(0, 0, true);
+        vc.handle_joy_button(1, 0, true);
+
+        vc.set_last_gesture(Gesture::Key(32));
+        vc.uninit_joystick(0).unwrap();
+        assert_eq!(vc.last_gesture(), Some(Gesture::Key(32)));
+        assert_eq!(vc.state().menu[0], 0, "disconnected pad control released");
+        assert_eq!(vc.state().key[1][2], 1, "other pad control retained");
+
+        vc.init_joystick(0, "Pad".into(), 0, 1, 0).unwrap();
+        vc.set_last_gesture(other_pad);
+        vc.uninit_joystick(0).unwrap();
+        assert_eq!(vc.last_gesture(), Some(other_pad));
+
+        vc.init_joystick(0, "Pad".into(), 0, 1, 0).unwrap();
+        assert!(vc.bind(disconnected, A));
+        vc.handle_joy_button(0, 0, true);
+        assert_eq!(vc.state().menu[0], 1);
+        vc.set_last_gesture(disconnected);
+        vc.uninit_joystick(0).unwrap();
+        assert_eq!(vc.last_gesture(), None);
+        assert_eq!(vc.state().menu[0], 0, "reconnected pad control released");
+        assert_eq!(vc.state().key[1][2], 1, "other pad control retained");
     }
 
     #[test]

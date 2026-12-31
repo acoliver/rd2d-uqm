@@ -378,11 +378,20 @@ fn apply_event(vc: &mut super::vcontrol::VControl, event: &HostEvent) {
         }
         HostEvent::JoyHat { port, hat, state } => {
             vc.handle_joy_hat(port, hat, state);
-            vc.set_last_gesture(Gesture::JoyHat {
-                port,
-                hat,
-                dir: state,
-            });
+            if [
+                super::gesture::hat::UP,
+                super::gesture::hat::DOWN,
+                super::gesture::hat::LEFT,
+                super::gesture::hat::RIGHT,
+            ]
+            .contains(&state)
+            {
+                vc.set_last_gesture(Gesture::JoyHat {
+                    port,
+                    hat,
+                    dir: state,
+                });
+            }
         }
         HostEvent::JoyButton {
             port,

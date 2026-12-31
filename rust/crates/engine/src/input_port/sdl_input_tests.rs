@@ -494,6 +494,71 @@ impl crate::host::JoystickDevice for TestPad {
     }
 }
 
+#[test]
+#[serial]
+fn rebinding_captures_cardinal_hat_tap_before_center_release_in_same_poll() {
+    let mut bindings = Bindings::default();
+    use super::super::gesture::hat::UP;
+    bindings.put_string("keys.1.up.1", "key Up");
+    let driver = Driver {
+        controls: InputSession::default(),
+    };
+    install_controls(&driver.controls, &mut bindings, None, None);
+    driver
+        .controls
+        .register_device(Box::new(TestPad(crate::host::JoystickInfo {
+            instance: 45,
+            name: "Pad".into(),
+            axes: 0,
+            buttons: 0,
+            hats: 1,
+            sdl_order: true,
+        })));
+
+    driver.controls.vcontrol(|vc| {
+        assert!(vc.bind(
+            Gesture::JoyHat {
+                port: 0,
+                hat: 0,
+                dir: UP
+            },
+            Target::Menu(3)
+        ));
+    });
+    let mut polled = false;
+    assert!(rebind_input_state(
+        &driver.controls,
+        &mut bindings,
+        0,
+        0,
+        0,
+        || {
+            assert!(!polled, "tap should be captured in one poll");
+            polled = true;
+            for (state, expected) in [(UP, 1), (0, 0)] {
+                process_input_event(
+                    &driver.controls,
+                    crate::host::platform(),
+                    &HostEvent::JoyHat {
+                        port: 45,
+                        hat: 0,
+                        state,
+                    },
+                );
+                assert_eq!(driver.menu(3), expected);
+            }
+            true
+        }
+    ));
+
+    assert_eq!(control_name(&driver.controls, 0, 0, 0), "[J0 H0 1]");
+    assert_eq!(
+        bindings.string("keys.1.up.1").as_deref(),
+        Some("joystick 0 hat 0 up")
+    );
+    assert_eq!(driver.controls.immediate().key[0][0], 0);
+}
+
 /// A saved `flight.cfg` the SDL build wrote, in a user config directory over
 /// the shipped content, loaded for a session whose slot 0 holds a device that
 /// this host numbers differently than SDL did.
