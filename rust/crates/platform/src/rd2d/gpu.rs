@@ -395,6 +395,6 @@ pub(super) fn record_final_pass(
         None => image.source.record(&mut pass),
     }
     if let Some(scanlines) = image.scanlines {
-        scanlines.record(&mut pass);
+        scanlines.record(&mut pass, image.gamma.map_or(1.0, Gamma::power));
     }
 }

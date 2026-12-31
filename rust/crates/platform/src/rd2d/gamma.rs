@@ -28,6 +28,7 @@ pub(super) struct Gamma {
     pipeline: wgpu::RenderPipeline,
     exponent: wgpu::Buffer,
     group: wgpu::BindGroup,
+    power: f32,
 }
 
 impl Gamma {
@@ -72,6 +73,7 @@ impl Gamma {
             pipeline,
             exponent,
             group,
+            power: 1.0,
         }
     }
 
@@ -80,10 +82,16 @@ impl Gamma {
         self.group = bind(device, &self.pipeline, &self.exponent, image);
     }
 
-    pub(super) fn set(&self, queue: &wgpu::Queue, gamma: f32) {
+    pub(super) fn set(&mut self, queue: &wgpu::Queue, gamma: f32) {
+        self.power = gamma.recip();
         let mut bytes = [0; 16];
-        bytes[..4].copy_from_slice(&gamma.recip().to_le_bytes());
+        bytes[..4].copy_from_slice(&self.power.to_le_bytes());
         queue.write_buffer(&self.exponent, 0, &bytes);
+    }
+
+    /// The power each color is raised to.
+    pub(super) fn power(&self) -> f32 {
+        self.power
     }
 
     /// Draw the image over the pass's current viewport.
@@ -164,7 +172,7 @@ mod tests {
             .source(&device, &attachment)
             .unwrap();
         let authority = SubmissionAuthority::new(queue.clone());
-        let gamma = Gamma::new(&device, format, &frame);
+        let mut gamma = Gamma::new(&device, format, &frame);
         // What a stored 64 becomes: 255 * (64 / 255)^(1 / gamma).
         for (value, shown_64) in [(None, 64), (Some(2.0), 128), (Some(0.5), 16)] {
             if let Some(value) = value {
