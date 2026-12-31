@@ -512,7 +512,7 @@ pub fn rebind_input_state(
         let target = flight_target(template, control);
         let old_binding = input.driver.borrow().exclusive_gesture(index);
         if !controls.vcontrol(|vc| {
-            // Release only targets that saw the press. Stage the change so a
+            // Release every held control, then rebind. Stage the change so a
             // duplicate or unavailable binding leaves the live inputs intact.
             let mut next = vc.clone();
             next.reset_states();

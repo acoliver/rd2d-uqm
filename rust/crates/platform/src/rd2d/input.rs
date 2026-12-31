@@ -101,7 +101,12 @@ impl InputAdapter {
             else {
                 return;
             };
-            if remembered.is_none() {
+            if remembered.is_none() && !input.repeat {
+                // After a layout switch two physical keys can share a code. Press
+                // it afresh, in case the controls were reset under the first key.
+                if self.holds(key) {
+                    out.push(HostEvent::KeyUp { key, numlock });
+                }
                 self.held.push(HeldKey {
                     physical: input.physical,
                     key,
@@ -125,8 +130,15 @@ impl InputAdapter {
                     None => return,
                 },
             };
-            out.push(HostEvent::KeyUp { key, numlock });
+            // The code stays down until the last key producing it goes up.
+            if !self.holds(key) {
+                out.push(HostEvent::KeyUp { key, numlock });
+            }
         }
+    }
+
+    fn holds(&self, key: i32) -> bool {
+        self.held.iter().any(|held| held.key == key)
     }
 
     /// Ordinary key text, when no IME session will commit it instead.
@@ -847,6 +859,91 @@ mod tests {
                 [0, 0]
             ]
         );
+    }
+
+    #[test]
+    fn a_shared_code_stays_down_until_its_last_key_goes_up() {
+        for order in [
+            [KeyCode::KeyA, KeyCode::KeyQ],
+            [KeyCode::KeyQ, KeyCode::KeyA],
+        ] {
+            let mut adapter = InputAdapter::new();
+            feed(&mut adapter, &[press(ch("a"), KeyCode::KeyA, None)]);
+            // A repeat from a key whose press was missed neither ends nor extends it.
+            let mut repeat = press(ch("a"), KeyCode::KeyQ, None);
+            repeat.repeat = true;
+            let out = feed(&mut adapter, &[repeat]);
+            assert!(matches!(out[..], [HostEvent::KeyDown { repeat: true, .. }]));
+            let out = feed(&mut adapter, &[release(ch("a"), KeyCode::KeyA)]);
+            assert!(matches!(out[..], [HostEvent::KeyUp { key: 97, .. }]));
+            feed(&mut adapter, &[release(ch("a"), KeyCode::KeyQ)]);
+
+            feed(&mut adapter, &[press(ch("a"), KeyCode::KeyA, None)]);
+            let out = feed(&mut adapter, &[press(ch("a"), KeyCode::KeyQ, None)]);
+            assert!(matches!(
+                out[..],
+                [
+                    HostEvent::KeyUp { key: 97, .. },
+                    HostEvent::KeyDown {
+                        key: 97,
+                        repeat: false,
+                        ..
+                    }
+                ]
+            ));
+            assert!(feed(&mut adapter, &[release(ch("a"), order[0])]).is_empty());
+            let out = feed(&mut adapter, &[release(ch("a"), order[1])]);
+            assert!(matches!(out[..], [HostEvent::KeyUp { key: 97, .. }]));
+        }
+    }
+
+    #[test]
+    fn late_release_after_setup_flush_keeps_same_logical_key_held() {
+        use uqm_engine::host::AudioMode;
+        use uqm_engine::input::InputSession;
+        use uqm_engine::input_port::sdl_input::{init_input, process_input_event, uninit_input};
+        use uqm_engine::resource::settings::Bindings;
+
+        let platform = crate::host::new_headless_with(false, AudioMode::Silent);
+        let input = InputSession::default();
+        let mut bindings = Bindings::default();
+        bindings.put_string("keys.1.up.1", "key a");
+        init_input(&*platform, &input, &mut bindings, None, None).unwrap();
+
+        let mut adapter = InputAdapter::new();
+        let mut events = Vec::new();
+        let mut deliver = |key: &KeyInput| {
+            adapter.on_key(key, &mut events);
+            for event in events.drain(..) {
+                process_input_event(&input, &*platform, &event);
+            }
+        };
+        // Model a layout switch from QWERTY to AZERTY while the first key stays down.
+        let first = press(ch("a"), KeyCode::KeyA, None);
+        let first_up = release(ch("q"), KeyCode::KeyA);
+        let second = press(ch("a"), KeyCode::KeyQ, None);
+        let second_up = release(ch("a"), KeyCode::KeyQ);
+        let sample = |tick| {
+            let before = input.immediate();
+            input.begin_input_frame();
+            input.advance(before, input.immediate(), tick);
+            input.controls().current_battle_input(0)
+        };
+        let thrust = 1 << 2;
+
+        deliver(&first);
+        assert_eq!(sample(1), thrust);
+        input.reset_controls();
+        input.controls().clear_menu_state();
+        deliver(&second);
+        assert_eq!(sample(2), thrust);
+
+        deliver(&first_up);
+        let after_old_release = sample(3);
+        deliver(&second_up);
+        let after_new_release = sample(4);
+        uninit_input(&input, &*platform);
+        assert_eq!([after_old_release, after_new_release], [thrust, 0]);
     }
 
     #[test]

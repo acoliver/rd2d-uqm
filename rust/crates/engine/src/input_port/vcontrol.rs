@@ -212,7 +212,9 @@ impl VControl {
         Ok(())
     }
 
-    /// Drop every key and joystick binding.
+    /// Drop all bindings during teardown, leaving the control words unchanged.
+    /// For live input, use `clear_key_bindings` and `clear_joy_bindings` so
+    /// held contributions are released before the bindings disappear.
     pub fn remove_all_bindings(&mut self) {
         self.keyboard.clear();
         self.joysticks
