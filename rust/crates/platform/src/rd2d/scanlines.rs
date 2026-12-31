@@ -7,26 +7,28 @@
 //! so darkening the adjusted image by the adjusted shade gives the same result.
 
 const SHADER: &str = r"
-override LINES: f32;
+override LINES: u32;
 struct Vertex {
     @builtin(position) position: vec4<f32>,
     @location(0) down: f32,
+    @location(1) @interpolate(flat) rows: u32,
 }
-@vertex fn vertex(@builtin(vertex_index) i: u32) -> Vertex {
+// The instance index carries the height of the image in pixels.
+@vertex fn vertex(@builtin(vertex_index) i: u32, @builtin(instance_index) rows: u32) -> Vertex {
     let x = f32((i << 1u) & 2u) * 2.0 - 1.0;
     let y = f32(i & 2u) * 2.0 - 1.0;
-    return Vertex(vec4<f32>(x, y, 0.0, 1.0), (1.0 - y) * 0.5);
+    return Vertex(vec4<f32>(x, y, 0.0, 1.0), (1.0 - y) * 0.5, rows);
 }
 @fragment fn fragment(in: Vertex) -> @location(0) vec4<f32> {
-    // The pixel's height and top edge in lines. The 0.01 absorbs rounding of
-    // edges that fall exactly on a line.
-    let height = fwidth(in.down) * LINES;
-    let top = in.down * LINES - 0.5 * height;
-    var dark = (u32(max(top + 0.01, 0.0)) & 1u) == 0u;
-    if height > 1.0 {
+    // Whole numbers, in units of 1/rows of a line, so that edges falling
+    // exactly on a line stay exact.
+    let top = u32(in.down * f32(in.rows)) * LINES;
+    var dark = (top / in.rows) % 2u == 0u;
+    if in.rows < LINES {
         // Lines are thinner than pixels: sampling the top edge would leave
         // wide dark and bright bands, so look for an even line starting here.
-        dark = 2.0 * ceil((top - 0.01) * 0.5) < top + height - 0.01;
+        let pair = 2u * in.rows;
+        dark = (top + pair - 1u) / pair * pair < top + LINES;
     }
     if !dark {
         discard;
@@ -90,8 +92,8 @@ impl Scanlines {
     }
 
     /// Draw over the pass's current viewport, which must be the game image
-    /// already raised to `power`.
-    pub(super) fn record(&self, pass: &mut wgpu::RenderPass<'_>, power: f32) {
+    /// `rows` pixels high and already raised to `power`.
+    pub(super) fn record(&self, pass: &mut wgpu::RenderPass<'_>, rows: u32, power: f32) {
         let shade = f64::from(SHADE.powf(power));
         pass.set_pipeline(&self.pipeline);
         pass.set_blend_constant(wgpu::Color {
@@ -100,7 +102,7 @@ impl Scanlines {
             b: shade,
             a: 1.0,
         });
-        pass.draw(0..3, 0..1);
+        pass.draw(0..3, rows..rows + 1);
     }
 }
 
@@ -148,19 +150,30 @@ mod tests {
         let authority = SubmissionAuthority::new(queue.clone());
         let scanlines = Scanlines::new(&device, format);
         let mut gamma = Gamma::new(&device, format, &frame);
-        // Drawable size, keep aspect, first image row, image rows, and how many
-        // rows darken at the start of each period. 640x502 starts the image on
-        // an odd row. An even line starts in every row at heights up to 240 and
-        // in four rows of five at 300. 320x239 would have black side bars if
-        // the aspect were kept.
-        for (size, keep_aspect, top, rows, [darkened, period]) in [
-            ([640, 480], true, 0, 480, [1, 2]),
-            ([1280, 960], true, 0, 960, [2, 4]),
-            ([640, 502], true, 11, 480, [1, 2]),
-            ([400, 300], true, 0, 300, [4, 5]),
-            ([320, 240], true, 0, 240, [1, 1]),
-            ([320, 239], false, 0, 239, [1, 1]),
+        // Drawable size, keep aspect, first image row and image rows. 640x502
+        // starts the image on an odd row; 481 and 479 rows put pixel edges
+        // very close to line edges.
+        for (size, keep_aspect, top, rows) in [
+            ([640, 480], true, 0, 480),
+            ([1280, 960], true, 0, 960),
+            ([640, 502], true, 11, 480),
+            ([640, 481], false, 0, 481),
+            ([640, 479], false, 0, 479),
+            ([400, 300], true, 0, 300),
+            ([320, 240], true, 0, 240),
+            ([320, 239], false, 0, 239),
         ] {
+            // An even line covers the row's top edge or, when lines are thinner
+            // than rows, starts inside the row.
+            let darkened = |y: u32| {
+                (0..480).step_by(2).any(|line| {
+                    if rows >= 480 {
+                        (line * rows..(line + 1) * rows).contains(&(y * 480))
+                    } else {
+                        (y * 480..(y + 1) * 480).contains(&(line * rows))
+                    }
+                })
+            };
             // Gamma applies to the darkened lines too: 255 * (191 / 255)^(1 / gamma).
             for (overlay, value, dark) in [
                 (None, None, 255),
@@ -188,7 +201,7 @@ mod tests {
                 for (y, row) in shown.chunks_exact(size[0] as usize * 4).enumerate() {
                     let expected = match (y as u32).checked_sub(top).filter(|y| *y < rows) {
                         None => 0,
-                        Some(y) if y % period < darkened => dark,
+                        Some(y) if darkened(y) => dark,
                         Some(_) => 255,
                     };
                     let pixel = [expected, expected, expected, 255];
