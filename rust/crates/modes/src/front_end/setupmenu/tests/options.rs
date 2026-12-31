@@ -68,7 +68,8 @@ fn resolutions_scaler_precedence_audio_defaults_and_explicit_driver_round_trip()
         (1234, 987, 0, 6, 0),
         (320, 200, 0, 6, 0),
         (640, 480, 0, 1, 1),
-        (320, 200, 1, 0, 0),
+        (320, 200, 1, 6, 0),
+        (640, 360, 1, 6, 0),
     ] {
         let display = DisplaySettings {
             driver,

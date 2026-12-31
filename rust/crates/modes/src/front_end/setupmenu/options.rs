@@ -192,12 +192,10 @@ fn resolution_choice(display: DisplaySettings) -> (u32, u32) {
             } else {
                 (480, 1)
             };
-            if display.driver == 1 {
-                (res, 0)
-            } else if display.height != height {
+            if display.height != height {
                 (6, 0)
             } else {
-                (res, 1)
+                (res, u32::from(display.driver != 1))
             }
         }
         800 if display.height == 600 => (2, 0),

@@ -399,32 +399,39 @@ impl uqm_engine::host::Display for ModeDisplay {
 #[serial_test::serial]
 fn fps_applies_without_a_mode_change_and_survives_a_refused_one() {
     let fixture = Fixture::new();
-    let mut settings = Settings::default();
     let mut bindings = std::mem::take(&mut *fixture._mount.bindings.borrow_mut());
     let renderer = fixture.screen.as_ref().unwrap().renderer().clone();
-    let display = ModeDisplay::default();
-    renderer.uninit_graphics();
-    renderer.init_test_display(
-        uqm_engine::graphics::state::VideoMode {
-            driver: 1,
-            flags: 256,
-            width: 1280,
-            height: 960,
-        },
-        Box::new(display.clone()),
-    );
-    // The second round also asks for fullscreen, which the display refuses.
-    for (fps, fullscreen, changes) in [(1, 0, 0), (0, 1, 2)] {
-        display.refuse.set(fullscreen == 1);
-        let configuration = fixture.configuration(&mut settings, &mut bindings);
-        let mut session = SetupSession::new(configuration, fixture.resources());
-        assert_eq!(session.menu.choices.fps, 1 - fps);
-        session.menu.choices.fps = fps;
-        session.menu.choices.fullscreen = fullscreen;
-        session.finish();
-        drop(session);
-        assert_eq!(display.changes.get(), changes);
-        assert_eq!(renderer.video_mode().flags, 256 | (fps as i32 * 2));
-        assert_eq!(settings.boolean("config.showfps"), Some(fps == 1));
+    // The default mode, then a custom size without a scaler.
+    for (flags, width, height) in [(256, 1280, 960), (0, 640, 360)] {
+        let mut settings = Settings::default();
+        let display = ModeDisplay::default();
+        renderer.uninit_graphics();
+        renderer.init_test_display(
+            uqm_engine::graphics::state::VideoMode {
+                driver: 1,
+                flags,
+                width,
+                height,
+            },
+            Box::new(display.clone()),
+        );
+        // The last round also asks for fullscreen, which the display refuses.
+        for (fps, fullscreen, changes) in [(1, 0, 0), (0, 0, 0), (1, 0, 0), (0, 1, 2)] {
+            display.refuse.set(fullscreen == 1);
+            let configuration = fixture.configuration(&mut settings, &mut bindings);
+            let mut session = SetupSession::new(configuration, fixture.resources());
+            assert_eq!(session.menu.choices.fps, 1 - fps);
+            session.menu.choices.fps = fps;
+            session.menu.choices.fullscreen = fullscreen;
+            session.finish();
+            drop(session);
+            assert_eq!(display.changes.get(), changes);
+            let mode = renderer.video_mode();
+            assert_eq!(
+                (mode.flags, mode.width, mode.height),
+                (flags | (fps as i32 * 2), width, height)
+            );
+            assert_eq!(settings.boolean("config.showfps"), Some(fps == 1));
+        }
     }
 }

@@ -175,7 +175,6 @@ impl Renderer {
 
     /// Report frame rates in the log. This needs no mode switch.
     pub fn set_show_fps(&self, on: bool) {
-        let now = now();
         self.with(|g| {
             if !on {
                 g.video.flags &= !GFXFLAGS_SHOWFPS;
@@ -183,7 +182,7 @@ impl Renderer {
             }
             if g.video.flags & GFXFLAGS_SHOWFPS == 0 {
                 // The first reading must not cover the time reporting was off.
-                g.flush.last_time = now;
+                g.flush.last_time = now();
                 g.flush.fps_counter = 0;
                 g.flush.rendered_frames = 0;
             }
@@ -693,9 +692,11 @@ mod tests {
             g.flush.fps_counter = 5;
             g.flush.rendered_frames = 1000;
         });
+        let before = now();
         renderer.set_show_fps(true);
+        let elapsed = now().wrapping_sub(before);
         let (started, counted, frames) = counters(&renderer);
-        assert!(now().wrapping_sub(started) < 840 * 30, "measured from now");
+        assert!(started.wrapping_sub(before) <= elapsed, "measured from now");
         assert_eq!((counted, frames), (0, 0));
         // Leaving Setup with reporting still on keeps the current reading.
         renderer.with(|g| g.flush.rendered_frames = 3);
