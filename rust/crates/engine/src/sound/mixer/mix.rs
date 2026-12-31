@@ -1068,6 +1068,36 @@ mod pipeline_tests {
     }
 
     #[test]
+    fn uploaded_pcm_uses_mixer_quality_for_rate_conversion() {
+        let _lease = ENGINE_TEST_LOCK.lock();
+        for (quality, expected) in [
+            (MixerQuality::Low, [800, 800, 1600, 1600, 2400, 2400]),
+            (MixerQuality::Medium, [800, 1200, 1600, 2000, 2400, 2400]),
+            (MixerQuality::High, [800, 1150, 1600, 2050, 2400, 2450]),
+        ] {
+            let _ = mixer_uninit();
+            mixer_init(44100, MixerFormat::Stereo16, quality, MixerFlags::None).unwrap();
+            let handle = mixer_gen_buffers(1).unwrap()[0];
+            mixer_buffer_data(
+                handle,
+                MONO16,
+                &le16(&[800, 1600, 2400]),
+                22050,
+                44100,
+                MixerFormat::Mono16,
+            )
+            .unwrap();
+            let rounded: Vec<i32> = heard(handle, 6)
+                .iter()
+                .map(|sample| sample.round() as i32)
+                .collect();
+            assert_eq!(rounded, expected, "{quality:?}");
+            mixer_delete_buffers(&[handle]).unwrap();
+        }
+        mixer_uninit().unwrap();
+    }
+
+    #[test]
     fn interpolation_is_continuous_across_queued_buffers() {
         for resample in [Resample::Linear, Resample::Cubic] {
             let whole = half_rate_buffer(&[800, 1600, 400, 3200, 2400, 900], resample);

@@ -51,17 +51,47 @@ fn a_device_that_fails_during_play_still_has_its_mixer_pulled() {
         output.fill(0.0);
         let _ = pulled.send(());
     });
-    // The device opens, never asks for samples and reports an error.
-    let output = start_selected(AudioMode::Device, 44100, fill, |fill, failures, _| {
-        failures.device.store(true, Ordering::Release);
-        Ok(fill)
-    })
-    .expect("device output");
-    pulls
-        .recv_timeout(Duration::from_secs(2))
-        .expect("mixer was pulled");
+    // The device opens but never asks for samples and reports no error.
+    let output = start_selected(AudioMode::Device, 44100, fill, |fill, _, _| Ok(fill))
+        .expect("device output");
+    pulls.recv_timeout(PATIENCE).expect("mixer was pulled");
     output.stop().unwrap();
 }
+
+#[test]
+fn stalled_callbacks_pull_the_mixer_until_callback_progress_resumes() {
+    let pulls = Arc::new(AtomicU64::new(0));
+    let counter = pulls.clone();
+    let fill: FillAudio = Box::new(move |output| {
+        counter.fetch_add(1, Ordering::Relaxed);
+        output.fill(0.0);
+    });
+    let (stats_tx, stats_rx) = mpsc::channel();
+    let output = start_selected(AudioMode::Device, 44100, fill, move |mut fill, _, stats| {
+        fill(&mut [0.0; 2]);
+        stats.record(2, 44100, Duration::ZERO);
+        stats_tx.send(stats).unwrap();
+        Ok(())
+    })
+    .unwrap();
+    let stats = stats_rx.recv().unwrap();
+    let begin = Instant::now();
+    while pulls.load(Ordering::Relaxed) == 1 {
+        assert!(begin.elapsed() < PATIENCE, "the stalled mixer was pulled");
+        std::thread::sleep(DEVICE_CHECK_PERIOD);
+    }
+    // The first wait lets a pull that had already begun finish.
+    let after_callback = || {
+        stats.record(2, 44100, Duration::ZERO);
+        std::thread::sleep(DEVICE_CHECK_PERIOD * 3);
+        pulls.load(Ordering::Relaxed)
+    };
+    assert_eq!(after_callback(), after_callback(), "the device plays again");
+    output.stop().unwrap();
+}
+
+/// Far above any expected wait, for loaded machines.
+const PATIENCE: Duration = Duration::from_secs(20);
 
 /// A lost device whose thread never ends, so closing it never returns.
 struct StuckClose;
@@ -84,21 +114,28 @@ fn stop_returns_and_releases_the_mixer_when_a_lost_device_cannot_close() {
         output.fill(0.0);
         let _ = pulled.send(());
     });
-    let output = start_selected(AudioMode::Device, 44100, fill, |fill, failures, _| {
-        failures.device.store(true, Ordering::Release);
+    let output = start_selected(AudioMode::Device, 44100, fill, |fill, _, _| {
         Ok((fill, StuckClose))
     })
     .expect("device output");
-    pulls
-        .recv_timeout(Duration::from_secs(2))
-        .expect("mixer was pulled");
+    pulls.recv_timeout(PATIENCE).expect("mixer was pulled");
     let (done, completed) = mpsc::channel();
     std::thread::spawn(move || done.send(output.stop()));
     completed
-        .recv_timeout(Duration::from_secs(2))
+        .recv_timeout(PATIENCE)
         .expect("stop returned")
         .unwrap();
     assert!(retained.upgrade().is_none(), "the mixer was released");
+}
+
+#[test]
+fn rate_probe_returns_when_stream_close_never_finishes() {
+    let (done, completed) = mpsc::channel();
+    std::thread::spawn(move || done.send(probe_rate(|| Ok(StuckClose))));
+    completed
+        .recv_timeout(PATIENCE)
+        .expect("probe returned")
+        .unwrap();
 }
 
 #[test]
@@ -115,14 +152,26 @@ fn the_stereo_mix_fits_the_channels_of_the_device() {
             }
         });
         let mut output = vec![9.0; expected.len()];
-        assert!(fill_channels(
-            &mut fill,
-            &mut Vec::new(),
-            &mut output,
-            channels
-        ));
+        assert!(fill_channels(&mut fill, &mut output, channels));
         assert_eq!(output, expected, "{channels} channels");
     }
+}
+
+#[test]
+fn channel_conversion_handles_buffers_larger_than_the_stack_block() {
+    let frames = DISCARD_BLOCK;
+    let mut next = 0usize;
+    let mut fill: FillAudio = Box::new(move |output| {
+        for pair in output.chunks_exact_mut(2) {
+            pair[0] = next as f32;
+            pair[1] = next as f32 + 2.0;
+            next += 1;
+        }
+    });
+    let mut output = vec![0.0; frames * 4];
+    assert!(fill_channels(&mut fill, &mut output, 4));
+    assert_eq!(&output[..4], &[0.0, 2.0, 0.0, 0.0]);
+    assert_eq!(&output[output.len() - 4..], &[1023.0, 1025.0, 0.0, 0.0]);
 }
 
 #[test]
@@ -214,15 +263,21 @@ fn no_device_and_failed_open_release_the_callback_before_return_and_allow_retry(
 fn worker_and_callback_panics_are_reported_after_join() {
     for worker_panics in [false, true] {
         let (shutdown, stop) = mpsc::channel();
+        let (released_tx, released) = mpsc::channel();
+        let (completed_tx, completed) = mpsc::channel();
         let output = Box::new(CpalOutput {
             shutdown,
+            released,
+            completed,
             thread: std::thread::spawn(move || {
+                let _ = released_tx.send(());
+                let _ = completed_tx.send(());
                 let _ = stop.recv();
                 assert!(!worker_panics, "worker failure");
             }),
             failures: Arc::new(Failures {
                 mixer: AtomicBool::new(!worker_panics),
-                device: AtomicBool::default(),
+                device_error: AtomicBool::default(),
             }),
             stats: Arc::default(),
         });
@@ -235,57 +290,44 @@ fn worker_and_callback_panics_are_reported_after_join() {
     }
 }
 
-struct PendingCallback {
-    worker: Option<std::thread::JoinHandle<()>>,
-    joining: mpsc::Sender<()>,
-}
+struct PendingCallback(Option<std::thread::JoinHandle<()>>);
 
 impl Drop for PendingCallback {
     fn drop(&mut self) {
-        let notified = self.joining.send(());
-        assert!(notified.is_ok(), "join notification failed: {notified:?}");
-        let Some(worker) = self.worker.take() else {
-            panic!("pending callback has no worker");
-        };
+        let worker = self.0.take().expect("pending callback worker");
         assert!(worker.join().is_ok(), "pending callback worker panicked");
     }
 }
 
 #[test]
-fn stop_joins_a_pending_callback_before_releasing_its_owner() {
+fn stop_waits_for_a_pending_callback_before_releasing_its_owner() {
     let owner = Arc::new(());
     let retained = Arc::downgrade(&owner);
     let (entered, entry) = mpsc::channel();
     let (release, released) = mpsc::channel();
-    let (joining, join_started) = mpsc::channel();
     let fill: FillAudio = Box::new(move |_| {
         let _ = &owner;
         entered.send(()).unwrap();
         released.recv().unwrap();
     });
     let output = start_with(44100, &Arc::new(Mutex::new(fill)), move |mut fill, _, _| {
-        Ok(PendingCallback {
-            worker: Some(std::thread::spawn(move || fill(&mut [0.0; 2]))),
-            joining,
-        })
+        Ok(PendingCallback(Some(std::thread::spawn(move || {
+            fill(&mut [0.0; 2]);
+        }))))
     })
     .unwrap();
-    entry.recv_timeout(Duration::from_secs(2)).unwrap();
+    entry.recv_timeout(PATIENCE).unwrap();
     let (done, completed) = mpsc::channel();
     let stopping = std::thread::spawn(move || {
         done.send(output.stop()).unwrap();
     });
-    join_started.recv_timeout(Duration::from_secs(2)).unwrap();
     assert!(matches!(
-        completed.try_recv(),
-        Err(mpsc::TryRecvError::Empty)
+        completed.recv_timeout(DEVICE_CHECK_PERIOD * 4),
+        Err(mpsc::RecvTimeoutError::Timeout)
     ));
     assert!(retained.upgrade().is_some());
     release.send(()).unwrap();
-    completed
-        .recv_timeout(Duration::from_secs(2))
-        .unwrap()
-        .unwrap();
+    completed.recv_timeout(PATIENCE).unwrap().unwrap();
     stopping.join().unwrap();
     assert!(retained.upgrade().is_none());
 }
