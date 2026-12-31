@@ -12,7 +12,7 @@ fn pcm() -> Arc<MixerBuffer> {
 
 #[test]
 fn command_admission_does_not_consume_pcm_and_retirement_waits_for_both_channels() {
-    let (mut control, mut voice) = voice();
+    let (mut control, mut voice) = voice(44100);
     let buffer = pcm();
     control.send(Operation::Queue(1, buffer.clone()));
     control.send(Operation::Play);
@@ -31,7 +31,7 @@ fn command_admission_does_not_consume_pcm_and_retirement_waits_for_both_channels
 
 #[test]
 fn clearing_pending_commands_returns_pcm_without_completing_it_or_releasing_it_on_the_device() {
-    let (mut control, mut voice) = voice();
+    let (mut control, mut voice) = voice(44100);
     let buffer = pcm();
     let retained = Arc::downgrade(&buffer);
     control.send(Operation::Queue(1, buffer));
@@ -50,7 +50,7 @@ fn clearing_pending_commands_returns_pcm_without_completing_it_or_releasing_it_o
 
 #[test]
 fn pause_resume_and_queue_reuse_keep_cursor_and_steady_state_storage() {
-    let (mut control, mut voice) = voice();
+    let (mut control, mut voice) = voice(44100);
     let capacity = voice.queue.capacity();
     let buffer = pcm();
     for _ in 0..20 {
@@ -88,7 +88,7 @@ fn device_interpolation_is_continuous_across_queued_buffers() {
         Arc::new(buffer)
     };
     let heard = |buffers: Vec<Arc<MixerBuffer>>| {
-        let (mut control, mut voice) = voice();
+        let (mut control, mut voice) = voice(44100);
         for (handle, buffer) in buffers.into_iter().enumerate() {
             control.send(Operation::Queue(handle, buffer));
         }

@@ -92,8 +92,8 @@ impl Platform for OsPlatform {
             crate::rd2d::host::set_text_input(on);
         }
     }
-    fn audio_output(&self, fill: FillAudio) -> Option<Box<dyn AudioOutput>> {
-        super::audio_output::start(self.clips.mode(), fill)
+    fn audio_output(&self, rate: u32, fill: FillAudio) -> Option<Box<dyn AudioOutput>> {
+        super::audio_output::start(self.clips.mode(), rate, fill)
     }
     fn joysticks(&self) -> Result<Box<dyn uqm_engine::host::Joysticks>, String> {
         match self.display {
@@ -148,7 +148,7 @@ impl Platform for ReplayPlatform {
     }
     fn set_text_input(&self, _on: bool) {}
     /// The replay mixes for its trace; nothing plays.
-    fn audio_output(&self, _fill: FillAudio) -> Option<Box<dyn AudioOutput>> {
+    fn audio_output(&self, _rate: u32, _fill: FillAudio) -> Option<Box<dyn AudioOutput>> {
         None
     }
     fn system(&self) -> &dyn System {

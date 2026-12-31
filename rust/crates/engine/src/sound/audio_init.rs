@@ -5,8 +5,6 @@ use std::sync::Arc;
 
 use crate::sound::mixer::{mixer_init, mixer_uninit, MixerFlags, MixerFormat, MixerQuality};
 
-const MIXER_FREQUENCY: u32 = 44100;
-
 /// The player's quality in C's `audio_QUALITY_*` flags; medium unless high or low is set.
 fn admitted_quality() -> MixerQuality {
     let flags = super::volume_globals::sound_options().flags;
@@ -19,25 +17,29 @@ fn admitted_quality() -> MixerQuality {
     }
 }
 
-/// Start the mixer at 44.1 kHz, 16-bit stereo, in the admitted quality.
+/// The output rate C `mixSDL_Init` asks for at each quality.
+fn output_rate(quality: MixerQuality) -> u32 {
+    match quality {
+        MixerQuality::Low => 22050,
+        MixerQuality::Medium | MixerQuality::High => 44100,
+    }
+}
+
+/// Start the mixer in 16-bit stereo, in the admitted quality and at its rate.
 fn start_mixer() -> bool {
     let quality = admitted_quality();
+    let frequency = output_rate(quality);
     let log = crate::logging::diagnostic;
     // The log keeps the C encoding: MIX_FORMAT_MAKE(2, 2) and the quality number.
     log(&format!(
-        "RUST_MIXER_INIT: freq={MIXER_FREQUENCY} format=0x202 quality={} flags=0",
+        "RUST_MIXER_INIT: freq={frequency} format=0x202 quality={} flags=0",
         quality as u32
     ));
     log(&format!(
         "RUST_MIXER_INIT: decoded format={:?}",
         MixerFormat::Stereo16
     ));
-    match mixer_init(
-        MIXER_FREQUENCY,
-        MixerFormat::Stereo16,
-        quality,
-        MixerFlags::None,
-    ) {
+    match mixer_init(frequency, MixerFormat::Stereo16, quality, MixerFlags::None) {
         Ok(()) => {
             log("RUST_MIXER_INIT: success");
             true

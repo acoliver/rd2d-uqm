@@ -18,7 +18,7 @@ pub trait AudioOutput: Send {
 }
 
 /// What an output device calls to fill its next buffer of interleaved
-/// 44.1 kHz stereo samples.
+/// stereo samples.
 pub type FillAudio = Box<dyn FnMut(&mut [f32]) + Send>;
 
 /// A running audio device, or its replay stand-in.
@@ -62,9 +62,9 @@ pub trait Platform: Send + Sync {
     fn net(&self) -> Box<dyn Net>;
     /// Host paths, which the virtual file system mounts.
     fn disk(&self) -> Arc<dyn Files + Send + Sync>;
-    /// Start the default output device pulling samples from `fill`; `None`
-    /// when no device can play.
-    fn audio_output(&self, fill: FillAudio) -> Option<Box<dyn AudioOutput>>;
+    /// Start the default output device pulling `rate` stereo frames a second
+    /// from `fill`; `None` when no device can play.
+    fn audio_output(&self, rate: u32, fill: FillAudio) -> Option<Box<dyn AudioOutput>>;
     /// Open the game window at `width` x `height`; `position` places a
     /// borderless window on the desktop.
     fn open_display(

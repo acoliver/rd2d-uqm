@@ -144,14 +144,15 @@ fn the_admitted_quality_reaches_the_mixer() {
         "sound::settings_gain_tests::the_admitted_quality_reaches_the_mixer",
         || {
             crate::host::install_test(true);
-            for (flags, quality) in [
-                (1, mixer::MixerQuality::High),
-                (2, mixer::MixerQuality::Medium),
-                (4, mixer::MixerQuality::Low),
+            for (flags, quality, rate) in [
+                (1, mixer::MixerQuality::High, 44100),
+                (2, mixer::MixerQuality::Medium, 44100),
+                (4, mixer::MixerQuality::Low, 22050),
             ] {
                 update_sound_options(|options| options.flags = flags);
                 let mut audio = init_audio(crate::host::platform())?;
                 assert_eq!(mixer::mix::mixer_get_quality(), quality);
+                assert_eq!(mixer::mixer_get_frequency(), rate);
                 audio.finish()?;
             }
             Ok(())

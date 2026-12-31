@@ -1,4 +1,4 @@
-//! The default output device pulls 44.1 kHz stereo from device-owned cursors.
+//! The default output device pulls stereo at the mixer rate from device-owned cursors.
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{mpsc, Arc};
 use std::time::{Duration, Instant};
@@ -13,11 +13,11 @@ struct CallbackStats {
 }
 
 impl CallbackStats {
-    fn record(&self, samples: usize, elapsed: Duration) {
+    fn record(&self, samples: usize, rate: u32, elapsed: Duration) {
         self.calls.fetch_add(1, Ordering::Relaxed);
         let nanos = elapsed.as_nanos().min(u128::from(u64::MAX)) as u64;
         self.longest_ns.fetch_max(nanos, Ordering::Relaxed);
-        if elapsed.as_secs_f64() > samples as f64 / 88200.0 {
+        if elapsed.as_secs_f64() > samples as f64 / samples_per_second(rate) {
             self.overruns.fetch_add(1, Ordering::Relaxed);
         }
     }
@@ -70,11 +70,14 @@ impl AudioOutput for DiscardOutput {
 }
 
 /// Interleaved stereo samples per second at the mixer rate.
-const SAMPLES_PER_SECOND: f64 = 88200.0;
+fn samples_per_second(rate: u32) -> f64 {
+    f64::from(rate) * 2.0
+}
+
 const DISCARD_BLOCK: usize = 1024;
 const DISCARD_PERIOD: Duration = Duration::from_millis(5);
 
-fn start_discard(mut fill: FillAudio) -> Option<Box<dyn AudioOutput>> {
+fn start_discard(rate: u32, mut fill: FillAudio) -> Option<Box<dyn AudioOutput>> {
     let (shutdown, stop) = mpsc::channel();
     let thread = std::thread::Builder::new()
         .name("mixer pump".into())
@@ -84,7 +87,7 @@ fn start_discard(mut fill: FillAudio) -> Option<Box<dyn AudioOutput>> {
             let mut block = [0.0f32; DISCARD_BLOCK];
             loop {
                 // Whole stereo frames only: the mixer alternates channels per sample.
-                let due = (begin.elapsed().as_secs_f64() * SAMPLES_PER_SECOND) as u64 & !1;
+                let due = (begin.elapsed().as_secs_f64() * samples_per_second(rate)) as u64 & !1;
                 while pulled < due {
                     let count = (due - pulled).min(DISCARD_BLOCK as u64) as usize;
                     if !fill_output(&mut fill, &mut block[..count]) {
@@ -105,12 +108,15 @@ fn start_discard(mut fill: FillAudio) -> Option<Box<dyn AudioOutput>> {
 /// The selected mixer output. Silent opens no device but still pulls the
 /// mixer on the clock and discards the samples. Failed acquisition returns no output owner. It cannot leave an idle worker
 /// pretending to own a working device.
-pub fn start(mode: AudioMode, fill: FillAudio) -> Option<Box<dyn AudioOutput>> {
-    start_selected(mode, fill, open)
+pub fn start(mode: AudioMode, rate: u32, fill: FillAudio) -> Option<Box<dyn AudioOutput>> {
+    start_selected(mode, rate, fill, move |fill, failed, stats| {
+        open(rate, fill, failed, stats)
+    })
 }
 
 fn start_selected<R: 'static>(
     mode: AudioMode,
+    rate: u32,
     fill: FillAudio,
     open: impl FnOnce(FillAudio, Arc<AtomicBool>, Arc<CallbackStats>) -> Result<R, String>
         + Send
@@ -118,7 +124,7 @@ fn start_selected<R: 'static>(
 ) -> Option<Box<dyn AudioOutput>> {
     match mode {
         AudioMode::Device => start_with(fill, open),
-        AudioMode::Silent => start_discard(fill),
+        AudioMode::Silent => start_discard(rate, fill),
     }
 }
 
@@ -164,13 +170,8 @@ fn start_with<R: 'static>(
     }))
 }
 
-const MIXER_FORMAT: cpal::StreamConfig = cpal::StreamConfig {
-    channels: 2,
-    sample_rate: cpal::SampleRate(44100),
-    buffer_size: cpal::BufferSize::Default,
-};
-
 fn open(
+    rate: u32,
     mut fill: FillAudio,
     failed: Arc<AtomicBool>,
     stats: Arc<CallbackStats>,
@@ -179,10 +180,15 @@ fn open(
     let device = cpal::default_host()
         .default_output_device()
         .ok_or("no output audio device found")?;
+    let format = cpal::StreamConfig {
+        channels: 2,
+        sample_rate: cpal::SampleRate(rate),
+        buffer_size: cpal::BufferSize::Default,
+    };
     let device_failed = failed.clone();
     let stream = device
         .build_output_stream(
-            &MIXER_FORMAT,
+            &format,
             move |output: &mut [f32], _: &cpal::OutputCallbackInfo| {
                 let start = Instant::now();
                 if failed.load(Ordering::Acquire) {
@@ -190,7 +196,7 @@ fn open(
                 } else if !fill_output(&mut fill, output) {
                     failed.store(true, Ordering::Release);
                 }
-                stats.record(output.len(), start.elapsed());
+                stats.record(output.len(), rate, start.elapsed());
             },
             move |error| {
                 eprintln!("[mixer_pump] audio stream error: {error}");

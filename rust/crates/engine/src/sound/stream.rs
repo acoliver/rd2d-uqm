@@ -385,10 +385,11 @@ pub fn init_stream_decoder(platform: &dyn crate::host::Platform) -> AudioResult<
 
     // Only an admitted device acquires native cursors; replay keeps its own clock.
     let handles = session().stream.source_handles.lock_arc().clone();
-    let (controls, mut pump) = MixerPump::prepare(&handles);
+    let rate = mixer_mix::mixer_get_frequency();
+    let (controls, mut pump) = MixerPump::prepare(&handles, rate);
     // A silent platform's output discards the samples but keeps pulling the
     // mixer, so stream completion follows the same clock as with a device.
-    let output = platform.audio_output(Box::new(move |output| pump.fill(output)));
+    let output = platform.audio_output(rate, Box::new(move |output| pump.fill(output)));
     if output.is_some() {
         MixerPump::attach(&handles, controls);
     }

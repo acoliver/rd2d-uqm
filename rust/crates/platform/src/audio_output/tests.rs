@@ -14,7 +14,7 @@ fn a_panicking_mixer_leaves_silence_and_a_working_one_fills_the_buffer() {
 #[test]
 fn the_pump_starts_and_stops_with_or_without_a_device() {
     let fill: FillAudio = Box::new(|output: &mut [f32]| output.fill(0.0));
-    if let Some(output) = start(AudioMode::Device, fill) {
+    if let Some(output) = start(AudioMode::Device, 44100, fill) {
         output.stop().unwrap();
     }
 }
@@ -24,14 +24,14 @@ fn the_silent_selection_never_asks_the_system_for_a_device() {
     let asked = Arc::new(AtomicBool::new(false));
     let probe = asked.clone();
     let fill: FillAudio = Box::new(|output| output.fill(0.0));
-    let output = start_selected::<()>(AudioMode::Silent, fill, move |_, _, _| {
+    let output = start_selected::<()>(AudioMode::Silent, 44100, fill, move |_, _, _| {
         probe.store(true, Ordering::Release);
         Ok(())
     });
     output.unwrap().stop().unwrap();
     assert!(!asked.load(Ordering::Acquire), "no device was opened");
     // The same selection function still opens a device when one is asked for.
-    let opened = start_selected(AudioMode::Device, Box::new(|_| {}), |_, _, _| Ok(()));
+    let opened = start_selected(AudioMode::Device, 44100, Box::new(|_| {}), |_, _, _| Ok(()));
     opened.unwrap().stop().unwrap();
 }
 
@@ -43,7 +43,7 @@ fn the_silent_selection_pulls_samples_on_the_clock_and_discards_them() {
         counter.fetch_add(output.len() as u64, Ordering::Relaxed);
         output.fill(0.0);
     });
-    let output = start(AudioMode::Silent, fill).expect("silent output");
+    let output = start(AudioMode::Silent, 44100, fill).expect("silent output");
     let begin = std::time::Instant::now();
     std::thread::sleep(Duration::from_millis(500));
     output.stop().unwrap();
@@ -53,8 +53,8 @@ fn the_silent_selection_pulls_samples_on_the_clock_and_discards_them() {
     // the count is expected for the time the output was actually running. The
     // sleep can overshoot on a loaded machine, so the bound follows the
     // measured elapsed time rather than the nominal half second.
-    let expected = (elapsed * SAMPLES_PER_SECOND) as u64;
-    let tolerance = ((elapsed * SAMPLES_PER_SECOND * 0.3).round() as u64).max(2_000);
+    let expected = (elapsed * samples_per_second(44100)) as u64;
+    let tolerance = ((elapsed * samples_per_second(44100) * 0.3).round() as u64).max(2_000);
     assert!(
         samples.abs_diff(expected) <= tolerance,
         "silent output pulled {samples} samples in {elapsed:.3} s (expected {expected})"
@@ -68,7 +68,7 @@ fn a_panicking_mixer_in_silent_mode_is_reported_when_the_output_stops() {
         let _ = called.send(());
         panic!("mixer")
     });
-    let output = start(AudioMode::Silent, fill).expect("silent output");
+    let output = start(AudioMode::Silent, 44100, fill).expect("silent output");
     received
         .recv_timeout(Duration::from_secs(2))
         .expect("mixer was pulled");
@@ -179,9 +179,9 @@ fn stop_joins_a_pending_callback_before_releasing_its_owner() {
 #[test]
 fn callback_overruns_are_measured_against_the_requested_pcm_duration() {
     let stats = CallbackStats::default();
-    stats.record(882, Duration::from_millis(9));
-    stats.record(882, Duration::from_millis(10));
-    stats.record(882, Duration::from_millis(11));
+    stats.record(882, 44100, Duration::from_millis(9));
+    stats.record(882, 44100, Duration::from_millis(10));
+    stats.record(882, 44100, Duration::from_millis(11));
     assert_eq!(stats.calls.load(Ordering::Relaxed), 3);
     assert_eq!(stats.overruns.load(Ordering::Relaxed), 1);
     assert_eq!(stats.longest_ns.load(Ordering::Relaxed), 11_000_000);

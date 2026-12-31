@@ -50,7 +50,7 @@ fn native_pcm_matches_replay_resampling_gain_and_completion_with_partitioned_cal
                 .map(|b| f32::from(i16::from_le_bytes(*b)) / 32768.0)
                 .collect();
             source::mixer_source_rewind(handle).unwrap();
-            let (controls, mut pump) = MixerPump::prepare(&[handle]);
+            let (controls, mut pump) = MixerPump::prepare(&[handle], 44100);
             MixerPump::attach(&[handle], controls);
             source::mixer_source_rewind(handle).unwrap();
             source::mixer_source_f(handle, mixer::SourceProp::Gain, 0.5).unwrap();
@@ -74,7 +74,7 @@ fn native_output_does_not_acquire_engine_source_buffer_or_track_locks() {
     use std::time::Duration;
     let _guard = ENGINE_TEST_LOCK.lock();
     let (handle, buffer_handle) = setup(0x170102, 44100).unwrap();
-    let (controls, mut pump) = MixerPump::prepare(&[handle]);
+    let (controls, mut pump) = MixerPump::prepare(&[handle], 44100);
     MixerPump::attach(&[handle], controls);
     source::mixer_source_rewind(handle).unwrap();
     source::mixer_source_play(handle).unwrap();
@@ -113,7 +113,7 @@ fn canceled_native_pcm_cannot_complete_a_replacement_queue() {
     let _guard = ENGINE_TEST_LOCK.lock();
     for consume_old in [false, true] {
         let (handle, buffer) = setup(0x170102, 44100).unwrap();
-        let (controls, mut pump) = MixerPump::prepare(&[handle]);
+        let (controls, mut pump) = MixerPump::prepare(&[handle], 44100);
         MixerPump::attach(&[handle], controls);
         source::mixer_source_rewind(handle).unwrap();
         source::mixer_source_play(handle).unwrap();
@@ -151,7 +151,7 @@ fn measure_active_mixer_callback_overruns_without_wall_clock_completion() {
     )
     .unwrap();
     source::mixer_set_buffer(handle, Some(buffer)).unwrap();
-    let (controls, mut pump) = MixerPump::prepare(&[handle]);
+    let (controls, mut pump) = MixerPump::prepare(&[handle], 44100);
     MixerPump::attach(&[handle], controls);
     source::mixer_source_rewind(handle).unwrap();
     source::mixer_source_play(handle).unwrap();

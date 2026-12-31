@@ -77,11 +77,13 @@ pub(crate) struct Voice {
     mailbox: Arc<Mailbox>,
     queue: VecDeque<(usize, Arc<MixerBuffer>)>,
     cursor: MixerSource,
+    rate: u32,
     epoch: u32,
     serial: u32,
 }
 
-pub(crate) fn voice() -> (NativeSource, Voice) {
+/// `rate` is the mixer rate the output device pulls at.
+pub(crate) fn voice(rate: u32) -> (NativeSource, Voice) {
     let mailbox = Arc::new(Mailbox {
         commands: ArrayQueue::new(COMMANDS),
         returned: ArrayQueue::new(COMMANDS + QUEUED),
@@ -97,6 +99,7 @@ pub(crate) fn voice() -> (NativeSource, Voice) {
             mailbox,
             queue: VecDeque::with_capacity(QUEUED),
             cursor: MixerSource::new(),
+            rate,
             epoch: 1,
             serial: 0,
         },
@@ -237,7 +240,7 @@ impl Voice {
         };
         let next = self.queue.get(1).map(|(_, next)| &**next);
         let sample =
-            super::mix::next_source_sample(&mut self.cursor, buffer, next, left, 2, 2, 44100);
+            super::mix::next_source_sample(&mut self.cursor, buffer, next, left, 2, 2, self.rate);
         if left || buffer.org_channels != 1 {
             self.cursor.sample_cache = sample;
         }
