@@ -477,6 +477,10 @@ pub fn rebind_input_state(
             return false;
         }
     };
+    let serialized = gesture.to_string();
+    if Gesture::parse(&serialized) != Some(gesture) {
+        return false;
+    }
     let (template, control, alternate) = (template as usize, control as usize, alternate as usize);
     let previous = input.driver.borrow().configured[index];
     if previous != Some(gesture) {
@@ -491,7 +495,7 @@ pub fn rebind_input_state(
     }
     input.driver.borrow_mut().configured[index] = Some(gesture);
     let key = flight_key(template, FLIGHT_NAMES[control], alternate);
-    bindings.put_string(&key.to_string_lossy(), &gesture.to_string());
+    bindings.put_string(&key.to_string_lossy(), &serialized);
     true
 }
 

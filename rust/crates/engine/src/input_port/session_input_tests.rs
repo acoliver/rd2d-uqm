@@ -1,5 +1,32 @@
 use super::tests::{key_event, text, Driver, TestPad};
 use super::*;
+
+#[test]
+fn rebinding_unnamed_key_preserves_live_and_saved_binding() {
+    let input = InputSession::default();
+    let mut bindings = Bindings::default();
+    bindings.put_string("keys.1.up.1", "key Up");
+    install_controls(&input, &mut bindings, None, None);
+
+    assert!(!rebind_input_state(&input, &mut bindings, 0, 0, 0, || {
+        process_input_event(
+            &input,
+            crate::host::platform(),
+            &key_event(true, 99_999, false, false),
+        );
+        true
+    }));
+
+    assert_eq!(control_name(&input, 0, 0, 0), "Up");
+    assert_eq!(bindings.string("keys.1.up.1").as_deref(), Some("key Up"));
+    process_input_event(
+        &input,
+        crate::host::platform(),
+        &key_event(true, sdl2_keys::SDLK_UP, false, false),
+    );
+    assert_eq!(input.immediate().key[0][0] & 0xff, 1);
+}
+
 #[test]
 fn cancelled_or_invalid_rebinding_leaves_live_and_saved_alternates_unchanged() {
     let input = InputSession::default();
