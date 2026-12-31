@@ -862,6 +862,7 @@ mod tests {
 mod pipeline_tests {
     use super::*;
     use crate::sound::mixer::buffer::{mixer_buffer_data, mixer_delete_buffers, mixer_gen_buffers};
+    use crate::sound::test_support::ENGINE_TEST_LOCK;
 
     const MONO16: u32 = 0x0017_0102;
     const STEREO16: u32 = 0x0017_0202;

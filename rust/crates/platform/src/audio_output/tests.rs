@@ -162,7 +162,7 @@ fn channel_conversion_handles_buffers_larger_than_the_stack_block() {
     let frames = DISCARD_BLOCK;
     let mut next = 0usize;
     let mut fill: FillAudio = Box::new(move |output| {
-        for pair in output.chunks_exact_mut(2) {
+        for pair in output.as_chunks_mut::<2>().0 {
             pair[0] = next as f32;
             pair[1] = next as f32 + 2.0;
             next += 1;
