@@ -116,12 +116,18 @@ impl InputControls {
 
     /// One player's held flight keys as battle input flags.
     pub fn current_battle_input(&self, player: u16) -> u8 {
-        battle_input(&self.current().key[self.player_controls()[usize::from(player)] as usize])
+        assert!(player < 2, "invalid local player");
+        let state = self.state();
+        let template = state.player_controls[usize::from(player)] as usize;
+        battle_input(&state.frames.current.key[template])
     }
 
     /// One player's newly pressed flight keys as battle input flags.
     pub fn pulsed_battle_input(&self, player: u16) -> u8 {
-        battle_input(&self.pulsed().key[self.player_controls()[usize::from(player)] as usize])
+        assert!(player < 2, "invalid local player");
+        let state = self.state();
+        let template = state.player_controls[usize::from(player)] as usize;
+        battle_input(&state.frames.pulsed.key[template])
     }
 
     pub fn repeat_config(&self) -> (u32, u32, u32, bool) {
@@ -212,6 +218,21 @@ mod tests {
             controls.pulsed_battle_input(1),
             (1 << 2) | (1 << 3) | (1 << 6)
         );
+    }
+
+    #[test]
+    fn battle_samples_distinguish_held_and_new_keys_in_the_same_frame() {
+        let controls = InputControls::default();
+        controls.set_default_menu_repeat(0);
+        controls.set_player_control(0, 2);
+        let mut state = InputState::default();
+        state.key[2][KEY_UP as usize] = 1;
+        controls.advance(state, state, 1);
+        state.key[2][KEY_WEAPON as usize] = 1;
+        controls.advance(state, state, 2);
+
+        assert_eq!(controls.current_battle_input(0), (1 << 2) | (1 << 3));
+        assert_eq!(controls.pulsed_battle_input(0), 1 << 3);
     }
 
     #[test]
