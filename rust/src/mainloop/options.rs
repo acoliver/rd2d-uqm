@@ -92,6 +92,8 @@ pub struct ParsedOptions {
     // Resolution
     pub resolution_width: c_int,
     pub resolution_height: c_int,
+    /// Width and height read from the config file, which apply only together.
+    pub saved_resolution: [Option<c_int>; 2],
 
     /// Player control templates from config file (None = use C defaults).
     pub player1_control: Option<c_int>,
@@ -161,6 +163,7 @@ impl Default for ParsedOptions {
             speech_volume_scale: 1.0,
             resolution_width: DEFAULT_RESOLUTION_WIDTH,
             resolution_height: DEFAULT_RESOLUTION_HEIGHT,
+            saved_resolution: [None; 2],
             player1_control: None,
             player2_control: None,
             parse_error: false,
@@ -309,8 +312,8 @@ fn apply_int32_config(opts: &mut ParsedOptions, key: &str, vstr: &str) {
         return;
     };
     match key {
-        "reswidth" => opts.resolution_width = value,
-        "resheight" => opts.resolution_height = value,
+        "reswidth" => opts.saved_resolution[0] = Some(value),
+        "resheight" => opts.saved_resolution[1] = Some(value),
         "gamma" if (30..=9900).contains(&value) => opts.gamma = value as f32 / 1000.0,
         "musicvol" => opts.music_volume_scale = value.clamp(0, 100) as f32 / 100.0,
         "sfxvol" => opts.sfx_volume_scale = value.clamp(0, 100) as f32 / 100.0,
@@ -318,6 +321,10 @@ fn apply_int32_config(opts: &mut ParsedOptions, key: &str, vstr: &str) {
         "player1control" => opts.player1_control = Some(value),
         "player2control" => opts.player2_control = Some(value),
         _ => {} // unknown key, skip
+    }
+    if let [Some(width), Some(height)] = opts.saved_resolution {
+        opts.resolution_width = width;
+        opts.resolution_height = height;
     }
 }
 
