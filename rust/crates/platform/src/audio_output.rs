@@ -1,6 +1,6 @@
 //! The default output device pulls stereo at the mixer rate from device-owned cursors.
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{mpsc, Arc};
+use std::sync::{mpsc, Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use uqm_engine::host::{AudioMode, AudioOutput, FillAudio};
@@ -106,8 +106,8 @@ fn start_discard(rate: u32, mut fill: FillAudio) -> Option<Box<dyn AudioOutput>>
 }
 
 /// The selected mixer output. Silent opens no device but still pulls the
-/// mixer on the clock and discards the samples. Failed acquisition returns no output owner. It cannot leave an idle worker
-/// pretending to own a working device.
+/// mixer on the clock and discards the samples. A device that cannot be opened
+/// is replaced the same way, so music and speech still reach their end.
 pub fn start(mode: AudioMode, rate: u32, fill: FillAudio) -> Option<Box<dyn AudioOutput>> {
     start_selected(mode, rate, fill, move |fill, failed, stats| {
         open(rate, fill, failed, stats)
@@ -123,9 +123,24 @@ fn start_selected<R: 'static>(
         + 'static,
 ) -> Option<Box<dyn AudioOutput>> {
     match mode {
-        AudioMode::Device => start_with(fill, open),
+        AudioMode::Device => {
+            let shared = Arc::new(Mutex::new(fill));
+            start_with(share(&shared), open).or_else(|| {
+                eprintln!("[mixer_pump] continuing without sound");
+                start_discard(rate, share(&shared))
+            })
+        }
         AudioMode::Silent => start_discard(rate, fill),
     }
+}
+
+/// Only one output pulls at a time, so the callback never waits for the lock.
+fn share(fill: &Arc<Mutex<FillAudio>>) -> FillAudio {
+    let fill = fill.clone();
+    Box::new(move |output| {
+        let mut fill = fill.lock().unwrap_or_else(PoisonError::into_inner);
+        (*fill)(output);
+    })
 }
 
 fn start_with<R: 'static>(

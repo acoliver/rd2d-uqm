@@ -28,6 +28,23 @@ fn a_refused_rate_falls_back_to_the_rate_of_the_device() {
 }
 
 #[test]
+fn a_device_that_cannot_open_still_has_its_mixer_pulled() {
+    let (pulled, pulls) = mpsc::channel();
+    let fill: FillAudio = Box::new(move |output| {
+        output.fill(0.0);
+        let _ = pulled.send(());
+    });
+    let output = start_selected::<()>(AudioMode::Device, 44100, fill, |_, _, _| {
+        Err("no output audio device found".to_owned())
+    })
+    .expect("replacement output");
+    pulls
+        .recv_timeout(Duration::from_secs(2))
+        .expect("mixer was pulled");
+    output.stop().unwrap();
+}
+
+#[test]
 fn the_silent_selection_never_asks_the_system_for_a_device() {
     let asked = Arc::new(AtomicBool::new(false));
     let probe = asked.clone();

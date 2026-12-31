@@ -68,7 +68,7 @@ pub trait Platform: Send + Sync {
         wanted
     }
     /// Start the default output device pulling `rate` stereo frames a second
-    /// from `fill`; `None` when no device can play.
+    /// from `fill`; `None` when nothing will pull them.
     fn audio_output(&self, rate: u32, fill: FillAudio) -> Option<Box<dyn AudioOutput>>;
     /// Open the game window at `width` x `height`; `position` places a
     /// borderless window on the desktop.

@@ -291,7 +291,7 @@ pub fn mixer_buffer_data(
         buf.low = 0;
     } else {
         buf.high = (freq / mixer_freq) * buf.sampsize;
-        buf.low = ((freq % mixer_freq) << 16) / mixer_freq;
+        buf.low = ((u64::from(freq % mixer_freq) << 16) / u64::from(mixer_freq)) as u32;
     }
     // Only upsampling interpolates, as in C.
     buf.resample = match quality {
@@ -770,6 +770,8 @@ mod tests {
             (48000, 44100, 2, ((48000 % 44100) << 16) / 44100),
             // Double rate: two whole frames, no fraction.
             (88200, 44100, 4, 0),
+            // A remainder above 65535 needs more than 32 bits once shifted.
+            (88200, 96000, 0, 60211),
         ] {
             let buffer = load(MONO16, &data, freq, mixer_freq, MixerFormat::Mono16).unwrap();
             assert_eq!(

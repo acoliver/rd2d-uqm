@@ -3,8 +3,12 @@ use crate::sound::mixer::{self, buffer, source};
 use crate::sound::test_support::ENGINE_TEST_LOCK;
 
 pub(super) fn setup(format: u32, rate: u32) -> Result<(usize, usize), mixer::MixerError> {
+    setup_at(44100, format, rate)
+}
+
+fn setup_at(mixer_rate: u32, format: u32, rate: u32) -> Result<(usize, usize), mixer::MixerError> {
     mixer::mixer_init(
-        44100,
+        mixer_rate,
         mixer::MixerFormat::Stereo16,
         mixer::MixerQuality::Medium,
         mixer::MixerFlags::None,
@@ -19,7 +23,7 @@ pub(super) fn setup(format: u32, rate: u32) -> Result<(usize, usize), mixer::Mix
         format,
         &pcm,
         rate,
-        44100,
+        mixer_rate,
         mixer::MixerFormat::Stereo16,
     )?;
     source::mixer_set_buffer(handle, Some(buffer))?;
@@ -39,8 +43,11 @@ pub(super) fn cleanup(handle: usize, buffer: usize) -> Result<(), mixer::MixerEr
 fn native_pcm_matches_replay_resampling_gain_and_completion_with_partitioned_callbacks() {
     let _guard = ENGINE_TEST_LOCK.lock();
     for format in [0x170101, 0x170102, 0x170202] {
-        for rate in [11025, 22050, 44100, 48000] {
-            let (handle, buffer) = setup(format, rate).unwrap();
+        for (mixer_rate, rate) in [22050, 44100, 48000]
+            .into_iter()
+            .flat_map(|mixer| [11025, 22050, 44100, 48000].map(|rate| (mixer, rate)))
+        {
+            let (handle, buffer) = setup_at(mixer_rate, format, rate).unwrap();
             let mut raw = [0; 4096];
             mixer::mixer_mix_channels(&mut raw).unwrap();
             let expected: Vec<f32> = raw
@@ -50,7 +57,7 @@ fn native_pcm_matches_replay_resampling_gain_and_completion_with_partitioned_cal
                 .map(|b| f32::from(i16::from_le_bytes(*b)) / 32768.0)
                 .collect();
             source::mixer_source_rewind(handle).unwrap();
-            let (controls, mut pump) = MixerPump::prepare(&[handle], 44100);
+            let (controls, mut pump) = MixerPump::prepare(&[handle], mixer_rate);
             MixerPump::attach(&[handle], controls);
             source::mixer_source_rewind(handle).unwrap();
             source::mixer_source_f(handle, mixer::SourceProp::Gain, 0.5).unwrap();
@@ -59,7 +66,11 @@ fn native_pcm_matches_replay_resampling_gain_and_completion_with_partitioned_cal
             pump.fill(&mut output[..3]);
             pump.fill(&mut output[3..57]);
             pump.fill(&mut output[57..]);
-            assert_eq!(output.as_slice(), expected, "format={format:x} rate={rate}");
+            assert_eq!(
+                output.as_slice(),
+                expected,
+                "format={format:x} rate={rate} mixer={mixer_rate}"
+            );
             let status = source::mixer_source_status(handle).unwrap();
             assert_eq!(status.processed, 1);
             assert_eq!(status.state, mixer::SourceState::Stopped);
