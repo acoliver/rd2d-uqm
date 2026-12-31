@@ -90,6 +90,11 @@ impl NetplaySession {
     pub fn with_net(net: impl uqm_engine::host::Net + 'static) -> Self {
         Self(std::rc::Rc::new(SessionCore::new(Box::new(net))))
     }
+    pub fn with_options(options: Options) -> Self {
+        let mut session = Self::default();
+        *session.options_mut() = options;
+        session
+    }
     pub(crate) fn configure_peer(&mut self, side: usize, server: bool, port: u16) {
         let core = std::rc::Rc::get_mut(&mut self.0)
             .unwrap_or_else(|| panic!("menu exclusively owns the session"));

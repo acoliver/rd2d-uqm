@@ -148,7 +148,13 @@ impl crate::mainloop::restart_menu::restart_ops::RestartHost for RestartServices
     fn melee(&mut self, cx: &mut Cx<'_>, io: &mut Io<'_>) {
         let config = self.prepared.config.clone();
         let teams = self.prepared.teams.clone();
-        uqm_modes::supermelee::native::menu::live::melee(cx, io, config, teams);
+        uqm_modes::supermelee::native::menu::live::melee(
+            cx,
+            io,
+            config,
+            teams,
+            &mut self.prepared.netplay,
+        );
     }
     fn setup(
         &mut self,

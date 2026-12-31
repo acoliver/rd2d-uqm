@@ -150,6 +150,28 @@ fn delay_keys_saturate_and_ignore_keys_on_other_widgets() {
 }
 
 #[test]
+fn a_dialog_starts_with_the_options_given_at_startup() {
+    use crate::supermelee::netplay::netconnection::{Options, PeerOptions};
+    let mut options = Options {
+        input_delay: 35,
+        ..Default::default()
+    };
+    options.peer[1] = PeerOptions {
+        server: false,
+        host: "remote.example".into(),
+        port: "4001".into(),
+    };
+    let session = NetplaySession::with_options(options);
+    let values = DialogValues::new(&session, 1);
+    assert_eq!(values.text[0].text(), b"remote.example");
+    assert_eq!(values.text[1].text(), b"4001");
+    assert_eq!(values.delay, 35);
+    let other = DialogValues::new(&session, 0);
+    assert_eq!(other.text[0].text(), b"localhost");
+    assert_eq!(other.text[1].text(), b"21837");
+}
+
+#[test]
 fn sequential_dialogs_start_with_their_own_values_and_focus() {
     let mut first = NetplaySession::default();
     first.options_mut().peer[0].host = "first".into();

@@ -37,6 +37,7 @@ pub struct Prepared {
     pub saves: Dir,
     pub teams: Dir,
     pub addons: Vec<CString>,
+    pub netplay: uqm_modes::supermelee::netplay::netconnection::Options,
 }
 
 /// Bring every subsystem up on the SDL owner thread, once, after command-line
@@ -88,6 +89,7 @@ pub(crate) fn initialize(
         saves,
         teams,
         addons,
+        netplay: parsed.netplay.clone(),
     });
     #[cfg(test)]
     {

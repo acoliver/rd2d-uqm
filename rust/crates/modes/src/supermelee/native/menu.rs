@@ -285,11 +285,13 @@ pub mod live {
         offscreen
     }
     /// Run on the initialized game thread with exclusive access to native menu resources.
+    /// `netplay` seeds the connection dialog and keeps its changes for the next visit.
     pub fn melee(
         cx: &mut uqm_engine::battle::Cx<'_>,
         io: &mut uqm_engine::observe::Io<'_>,
         config: uqm_engine::io::Dir,
         teams: uqm_engine::io::Dir,
+        netplay: &mut crate::supermelee::netplay::netconnection::Options,
     ) {
         let runtime = cx.kernel.input_runtime();
         let input = runtime.input();
@@ -299,6 +301,7 @@ pub mod live {
             uqm_content::ships::catalog::choices(&cx.kernel.renderer, &cx.kernel.master_queue),
         );
         state.files = Some(crate::supermelee::session::MeleeFiles { config, teams });
+        state.netplay = crate::supermelee::netplay::NetplaySession::with_options(netplay.clone());
         let offscreen = admit_menu_rendering(&mut state, cx.kernel);
         state.phase = crate::supermelee::session::MenuPhase::Menu;
         let fallback = input.now().0;
@@ -355,6 +358,7 @@ pub mod live {
         session.close_all_connections(&mut |event| {
             changes::apply_protocol_event(&mut state, cx, io, event)
         });
+        netplay.clone_from(&session.options);
         drop(state.h_music.take());
         cx.kernel.uninit_space();
         cx.kernel.game_sounds = None;

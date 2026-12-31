@@ -99,6 +99,9 @@ pub struct ParsedOptions {
     pub player1_control: Option<c_int>,
     pub player2_control: Option<c_int>,
 
+    /// Hosts, ports and input delay that network play starts with.
+    pub netplay: uqm_modes::supermelee::netplay::netconnection::Options,
+
     /// Non-zero if parsing failed.
     pub parse_error: bool,
 
@@ -166,6 +169,7 @@ impl Default for ParsedOptions {
             saved_resolution: [None; 2],
             player1_control: None,
             player2_control: None,
+            netplay: Default::default(),
             parse_error: false,
             automation_script: None,
             automation_output: None,
@@ -398,6 +402,7 @@ fn parse_args_into(args: &[String], opts: &mut ParsedOptions) {
     }
     apply_choice_arguments(&matches, opts);
     apply_scalar_arguments(&matches, opts);
+    apply_network_arguments(&matches, opts);
 }
 
 fn apply_display_arguments(matches: &clap::ArgMatches, opts: &mut ParsedOptions) {
@@ -593,6 +598,26 @@ fn apply_scalar_arguments(matches: &clap::ArgMatches, opts: &mut ParsedOptions) 
             opts.parse_error = true;
             1.0
         });
+    }
+}
+
+fn apply_network_arguments(matches: &clap::ArgMatches, opts: &mut ParsedOptions) {
+    use uqm_modes::supermelee::netplay::MAX_INPUT_DELAY;
+    let names = [("nethost1", "netport1"), ("nethost2", "netport2")];
+    for (peer, (host, port)) in opts.netplay.peer.iter_mut().zip(names) {
+        if let Some(host) = matches.get_one::<String>(host) {
+            peer.server = false;
+            peer.host.clone_from(host);
+        }
+        if let Some(port) = matches.get_one::<String>(port) {
+            peer.port.clone_from(port);
+        }
+    }
+    if let Some(v) = matches.get_one::<String>("netdelay") {
+        match v.parse() {
+            Ok(delay) if delay <= MAX_INPUT_DELAY => opts.netplay.input_delay = delay,
+            _ => opts.parse_error = true,
+        }
     }
 }
 
@@ -905,6 +930,48 @@ mod tests {
         ] {
             assert!(!parse(&["uqm", option, value]).parse_error, "{option}");
             assert!(help.contains(option), "{option}");
+        }
+    }
+
+    #[test]
+    fn network_play_options_set_their_own_peer_and_leave_the_other_defaults() {
+        let peers = |args: &[&str]| {
+            parse(args)
+                .netplay
+                .peer
+                .map(|peer| (peer.server, peer.host, peer.port))
+        };
+        let peer = |server, host: &str, port: &str| (server, host.to_string(), port.to_string());
+        let default = peer(true, "localhost", "21837");
+        assert_eq!(peers(&["uqm"]), [default.clone(), default.clone()]);
+        assert_eq!(
+            peers(&["uqm", "--nethost1=a.example", "--netport2=4001"]),
+            [
+                peer(false, "a.example", "21837"),
+                peer(true, "localhost", "4001")
+            ]
+        );
+        assert_eq!(
+            peers(&["uqm", "--netport1=4000", "--nethost2=b.example"]),
+            [
+                peer(true, "localhost", "4000"),
+                peer(false, "b.example", "21837")
+            ]
+        );
+    }
+
+    #[test]
+    fn a_network_delay_outside_its_range_is_an_error() {
+        assert_eq!(parse(&["uqm"]).netplay.input_delay, 2);
+        for (value, delay) in [("0", 0), ("35", 35)] {
+            let opts = parse(&["uqm", &format!("--netdelay={value}")]);
+            assert!(!opts.parse_error, "{value}");
+            assert_eq!(opts.netplay.input_delay, delay);
+        }
+        for value in ["36", "-1", "", "2x"] {
+            let opts = parse(&["uqm", &format!("--netdelay={value}")]);
+            assert!(opts.parse_error, "{value:?}");
+            assert_eq!(opts.netplay.input_delay, 2, "{value:?}");
         }
     }
 
