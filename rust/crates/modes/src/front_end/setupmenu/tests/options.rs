@@ -233,6 +233,7 @@ fn display_mapping_preserves_custom_dimensions_and_unrelated_flags() {
                 driver: 1,
                 fullscreen: 1,
                 scanlines: 1,
+                fps: 1,
                 ..Default::default()
             };
             let result = super::super::options::prepare_display(&options, original, &mut settings);
@@ -251,6 +252,19 @@ fn display_mapping_preserves_custom_dimensions_and_unrelated_flags() {
             assert_eq!(settings.boolean("config.usegl"), Some(driver == 0));
             assert_eq!(settings.string("config.scaler").as_deref(), Some(name));
         }
+    }
+    for (fps, before, after) in [(1, 0, 2), (0, 2, 0)] {
+        let options = GlobalOptions {
+            res: 6,
+            fps,
+            ..Default::default()
+        };
+        let display = DisplaySettings {
+            flags: before,
+            ..original
+        };
+        let result = super::super::options::prepare_display(&options, display, &mut settings);
+        assert_eq!(result.flags, after);
     }
 }
 
