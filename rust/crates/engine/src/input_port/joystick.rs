@@ -2,6 +2,7 @@
 
 use super::frames::{InputState, Target};
 use super::gesture::hat;
+use super::keyboard::START_BIT;
 
 // A direct write can supersede one target while the physical input stays held.
 #[derive(Debug, Clone)]
@@ -36,7 +37,12 @@ fn remove(bindings: &mut Bindings, target: Target, state: &mut InputState) -> bo
 fn set_active(bindings: &mut [Binding], state: &mut InputState, active: bool) {
     for binding in bindings {
         if binding.contributing != active {
-            *state.slot(binding.target) += if active { 1 } else { -1 };
+            let slot = state.slot(binding.target);
+            *slot = if active {
+                (*slot + 1) | START_BIT
+            } else {
+                *slot - 1
+            };
             binding.contributing = active;
         }
     }
@@ -75,10 +81,6 @@ impl JoystickAxis {
             _ => (),
         }
         self.polarity = next;
-    }
-
-    fn reset(&mut self, state: &mut InputState) {
-        self.handle_value(0, 10000, state);
     }
 }
 
@@ -122,10 +124,6 @@ impl JoystickHat {
             }
         }
         self.last = value;
-    }
-
-    fn reset(&mut self, state: &mut InputState) {
-        self.handle_value(0, state);
     }
 }
 
@@ -278,8 +276,7 @@ impl Joystick {
         }
     }
 
-    /// Forget only the overwritten contribution, keeping physical edges intact.
-    pub fn reconcile_target(&mut self, target: Target) {
+    fn bindings_mut(&mut self) -> impl Iterator<Item = &mut Binding> {
         let axes = self
             .axes
             .iter_mut()
@@ -288,26 +285,31 @@ impl Joystick {
             .hats
             .iter_mut()
             .flat_map(|hat| hat.directions().map(|(_, bindings)| bindings));
-        for binding in self.buttons.iter_mut().chain(axes).chain(hats).flatten() {
+        self.buttons.iter_mut().chain(axes).chain(hats).flatten()
+    }
+
+    /// Forget only the overwritten contribution, keeping physical edges intact.
+    pub fn reconcile_target(&mut self, target: Target) {
+        for binding in self.bindings_mut() {
             if binding.target == target {
                 binding.contributing = false;
             }
         }
     }
 
-    /// Release every bound control and centre every axis and hat.
+    /// Take back what this pad holds down, leaving other devices' presses.
+    pub fn release_all(&mut self, state: &mut InputState) {
+        for binding in self.bindings_mut() {
+            set_active(std::slice::from_mut(binding), state, false);
+        }
+    }
+
+    /// Zero every bound control word. Inputs still held keep their physical
+    /// state, so they act again only after a release.
     pub fn reset_all(&mut self, state: &mut InputState) {
-        for (index, down) in self.buttons_down.iter_mut().enumerate() {
-            if *down {
-                set_active(&mut self.buttons[index], state, false);
-                *down = false;
-            }
-        }
-        for axis in &mut self.axes {
-            axis.reset(state);
-        }
-        for hat in &mut self.hats {
-            hat.reset(state);
+        for binding in self.bindings_mut() {
+            binding.contributing = false;
+            *state.slot(binding.target) = 0;
         }
     }
 

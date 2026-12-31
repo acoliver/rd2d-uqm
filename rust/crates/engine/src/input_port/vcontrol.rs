@@ -93,7 +93,7 @@ impl VControl {
         *self.state.slot(target) = i32::from(pressed);
     }
 
-    /// Zero every bound control word and centre every joystick.
+    /// Zero every bound control word.
     pub fn reset_states(&mut self) {
         for joystick in self.joysticks.iter_mut().flatten() {
             joystick.reset_all(&mut self.state);
@@ -165,7 +165,7 @@ impl VControl {
             .get_mut(index as usize)
             .ok_or(VControlError::JoystickNotFound(index))?;
         if let Some(joystick) = slot {
-            joystick.reset_all(&mut self.state);
+            joystick.release_all(&mut self.state);
         }
         *slot = None;
         if matches!(
@@ -207,7 +207,7 @@ impl VControl {
             .get_mut(joy as usize)
             .and_then(Option::as_mut)
             .ok_or(VControlError::JoystickNotFound(joy))?;
-        joystick.reset_all(&mut self.state);
+        joystick.release_all(&mut self.state);
         joystick.clear_bindings();
         Ok(())
     }
