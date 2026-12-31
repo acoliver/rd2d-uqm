@@ -6,10 +6,11 @@
 //! through the `InputAdapter`. The wgpu surface is created from the winit
 //! window directly. Each present composes the ordered layers into one logical
 //! `{SCREEN_WIDTH}x{SCREEN_HEIGHT}` RGBA buffer on the CPU (the same order as
-//! the stock display, but no filters and no scanlines), uploads it as a
+//! the stock display, before any filter or scanlines), uploads it as a
 //! persistent bottom-first RGBA8 texture and uses the engine's checked
 //! nearest-copy draw (`CopyOutput`/`CopySource`) to scale it into a centered
-//! aspect-preserving viewport of each acquired drawable.
+//! aspect-preserving viewport of each acquired drawable. The graphics flags
+//! can select an xBR upscale before that draw and scanlines over it.
 //!
 //! RD is the only desktop presenter; a failed RD startup is a hard error and
 //! a failed present exits visibly, never a silent fallback.
