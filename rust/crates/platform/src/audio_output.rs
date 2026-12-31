@@ -231,7 +231,10 @@ fn start_with<R: 'static>(
                     if stall.elapsed() >= DEVICE_STALL_PERIOD {
                         let due =
                             (stall.elapsed().as_secs_f64() * samples_per_second(rate)) as u64 & !1;
-                        while pulled < due {
+                        // The device takes over again as soon as it asks.
+                        while pulled < due
+                            && worker_stats.calls.load(Ordering::Relaxed) == previous_calls
+                        {
                             let count = (due - pulled).min(DISCARD_BLOCK as u64) as usize;
                             if !fill_output(&mut spare_fill, &mut block[..count]) {
                                 worker_failures.mixer.store(true, Ordering::Release);
@@ -377,11 +380,11 @@ fn open(
                 stats.record(samples, rate, start.elapsed());
             },
             move |error| {
-                if device_failures.device_error.swap(true, Ordering::AcqRel) {
-                    // Linux retries a failed write at once, so slow it down.
-                    std::thread::sleep(DEVICE_CHECK_PERIOD);
-                } else {
+                if !device_failures.device_error.swap(true, Ordering::AcqRel) {
                     eprintln!("[mixer_pump] audio stream error: {error}");
+                } else if cfg!(target_os = "linux") {
+                    // cpal retries a failed ALSA write at once, so slow it down.
+                    std::thread::sleep(DEVICE_CHECK_PERIOD);
                 }
             },
             None,
@@ -400,10 +403,12 @@ fn fill_channels(fill: &mut FillAudio, output: &mut [f32], channels: usize) -> b
         return fill_output(fill, output);
     }
     let mut stereo = [0.0f32; DISCARD_BLOCK];
-    let mut filled = true;
     for frames in output.chunks_mut(channels * (DISCARD_BLOCK / 2)) {
         let mix = &mut stereo[..frames.len() / channels * 2];
-        filled &= fill_output(fill, mix);
+        if !fill_output(fill, mix) {
+            output.fill(0.0);
+            return false;
+        }
         for (frame, mix) in frames
             .chunks_exact_mut(channels)
             .zip(mix.as_chunks::<2>().0)
@@ -416,7 +421,7 @@ fn fill_channels(fill: &mut FillAudio, output: &mut [f32], channels: usize) -> b
             }
         }
     }
-    filled
+    true
 }
 
 fn fill_output(fill: &mut FillAudio, output: &mut [f32]) -> bool {

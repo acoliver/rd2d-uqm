@@ -90,6 +90,32 @@ fn stalled_callbacks_pull_the_mixer_until_callback_progress_resumes() {
     output.stop().unwrap();
 }
 
+#[test]
+fn a_device_that_resumes_ends_the_catch_up_at_once() {
+    let pulls = Arc::new(AtomicU64::new(0));
+    let counter = pulls.clone();
+    let (pulled, first_pull) = mpsc::channel();
+    let (stats_tx, stats_rx) = mpsc::channel::<Arc<CallbackStats>>();
+    let mut device = None;
+    // The device asks again during the first of about 87 catch-up pulls.
+    let fill: FillAudio = Box::new(move |output| {
+        output.fill(0.0);
+        counter.fetch_add(1, Ordering::Relaxed);
+        device
+            .get_or_insert_with(|| stats_rx.recv().unwrap())
+            .record(2, 44100, Duration::ZERO);
+        let _ = pulled.send(());
+    });
+    let output = start_selected(AudioMode::Device, 44100, fill, move |fill, _, stats| {
+        stats_tx.send(stats).unwrap();
+        Ok(fill)
+    })
+    .unwrap();
+    first_pull.recv_timeout(PATIENCE).expect("mixer was pulled");
+    output.stop().unwrap();
+    assert_eq!(pulls.load(Ordering::Relaxed), 1);
+}
+
 /// Far above any expected wait, for loaded machines.
 const PATIENCE: Duration = Duration::from_secs(20);
 
@@ -172,6 +198,21 @@ fn channel_conversion_handles_buffers_larger_than_the_stack_block() {
     assert!(fill_channels(&mut fill, &mut output, 4));
     assert_eq!(&output[..4], &[0.0, 2.0, 0.0, 0.0]);
     assert_eq!(&output[output.len() - 4..], &[1023.0, 1025.0, 0.0, 0.0]);
+}
+
+#[test]
+fn a_mixer_that_panics_is_not_called_again_for_the_same_buffer() {
+    let calls = Arc::new(AtomicU64::new(0));
+    let counter = calls.clone();
+    let mut fill: FillAudio = Box::new(move |output| {
+        output.fill(0.5);
+        assert!(counter.fetch_add(1, Ordering::Relaxed) == 0, "mixer");
+    });
+    // Three blocks: the first is filled and the second panics.
+    let mut output = vec![9.0; DISCARD_BLOCK / 2 * 3 * 4];
+    assert!(!fill_channels(&mut fill, &mut output, 4));
+    assert_eq!(calls.load(Ordering::Relaxed), 2);
+    assert!(output.iter().all(|sample| *sample == 0.0));
 }
 
 #[test]
