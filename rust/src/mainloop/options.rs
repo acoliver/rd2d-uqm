@@ -311,10 +311,10 @@ fn apply_int32_config(opts: &mut ParsedOptions, key: &str, vstr: &str) {
     match key {
         "reswidth" => opts.resolution_width = value,
         "resheight" => opts.resolution_height = value,
-        "gamma" => opts.gamma = value as f32 / 1000.0,
-        "musicvol" => opts.music_volume_scale = value as f32 / 100.0,
-        "sfxvol" => opts.sfx_volume_scale = value as f32 / 100.0,
-        "speechvol" => opts.speech_volume_scale = value as f32 / 100.0,
+        "gamma" if (30..=9900).contains(&value) => opts.gamma = value as f32 / 1000.0,
+        "musicvol" => opts.music_volume_scale = value.clamp(0, 100) as f32 / 100.0,
+        "sfxvol" => opts.sfx_volume_scale = value.clamp(0, 100) as f32 / 100.0,
+        "speechvol" => opts.speech_volume_scale = value.clamp(0, 100) as f32 / 100.0,
         "player1control" => opts.player1_control = Some(value),
         "player2control" => opts.player2_control = Some(value),
         _ => {} // unknown key, skip

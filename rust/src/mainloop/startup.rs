@@ -22,6 +22,7 @@ fn graphics_config(parsed: &super::options::ParsedOptions) -> (i32, i32) {
 use crate::automation::input_ffi::graphics_options;
 use crate::mainloop::{dir_prep, options, options_abi as globals};
 use std::ffi::CString;
+use uqm_engine::input_port::frames::TEMPLATES;
 use uqm_engine::sound::volume_globals::update_sound_options;
 use uqm_engine::{
     io::Dir,
@@ -167,8 +168,20 @@ fn prepare_directories(
 }
 
 fn apply_player_controls(input: &uqm_engine::input::InputSession, parsed: &options::ParsedOptions) {
-    input.set_player_control(0, parsed.player1_control.unwrap_or(0) as u32);
-    input.set_player_control(1, parsed.player2_control.unwrap_or(3) as u32);
+    let saved = [(parsed.player1_control, 0), (parsed.player2_control, 3)];
+    for (player, (template, default)) in saved.into_iter().enumerate() {
+        let template = template.map_or(default, |saved| match u32::try_from(saved) {
+            Ok(template) if (template as usize) < TEMPLATES => template,
+            _ => {
+                log::error!(
+                    "Illegal control template '{saved}' for player {}.",
+                    player + 1
+                );
+                default
+            }
+        });
+        input.set_player_control(player, template);
+    }
 }
 
 /// Copy the parsed options into the sound options, the player controls and the
