@@ -18,17 +18,18 @@ fn admitted_quality() -> MixerQuality {
 }
 
 /// The output rate C `mixSDL_Init` asks for at each quality.
-fn output_rate(quality: MixerQuality) -> u32 {
+fn wanted_rate(quality: MixerQuality) -> u32 {
     match quality {
         MixerQuality::Low => 22050,
         MixerQuality::Medium | MixerQuality::High => 44100,
     }
 }
 
-/// Start the mixer in 16-bit stereo, in the admitted quality and at its rate.
-fn start_mixer() -> bool {
+/// Start the mixer in 16-bit stereo, in the admitted quality. Like C, it runs at
+/// the rate the device gives, which can differ from the one asked for.
+fn start_mixer(platform: &dyn crate::host::Platform) -> bool {
     let quality = admitted_quality();
-    let frequency = output_rate(quality);
+    let frequency = platform.output_rate(wanted_rate(quality));
     let log = crate::logging::diagnostic;
     // The log keeps the C encoding: MIX_FORMAT_MAKE(2, 2) and the quality number.
     log(&format!(
@@ -71,7 +72,7 @@ pub fn init_audio(
     if platform.audio_mode() == crate::host::AudioMode::Silent {
         log::info!("initAudio: silent selection, no output device is opened");
     }
-    if !start_mixer() {
+    if !start_mixer(platform) {
         return Err(super::types::AudioError::NotInitialized);
     }
     super::stream::init_stream_decoder(platform)?;

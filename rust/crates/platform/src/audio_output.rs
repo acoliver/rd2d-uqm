@@ -170,6 +170,52 @@ fn start_with<R: 'static>(
     }))
 }
 
+/// The rate to run the mixer at: `wanted`, or the device's own rate when it
+/// refuses that. Windows shared mode takes only the rates it is set up for.
+pub fn output_rate(mode: AudioMode, wanted: u32) -> u32 {
+    if mode == AudioMode::Silent {
+        return wanted;
+    }
+    // Asked on a worker thread because a cpal stream is not Send.
+    std::thread::spawn(move || accepted_rate(wanted, try_rate, device_rate))
+        .join()
+        .unwrap_or(wanted)
+}
+
+fn accepted_rate(
+    wanted: u32,
+    accepts: impl FnOnce(u32) -> Result<(), String>,
+    device: impl FnOnce() -> Option<u32>,
+) -> u32 {
+    let Err(error) = accepts(wanted) else {
+        return wanted;
+    };
+    let rate = device().unwrap_or(wanted);
+    eprintln!("[mixer_pump] {wanted} Hz: {error}; using {rate} Hz");
+    rate
+}
+
+/// Opens and closes a silent stream. The device's listed rates cannot answer
+/// this: macOS lists hardware rates only but converts from any other.
+fn try_rate(rate: u32) -> Result<(), String> {
+    open(
+        rate,
+        Box::new(|output| output.fill(0.0)),
+        Arc::default(),
+        Arc::default(),
+    )
+    .map(drop)
+}
+
+fn device_rate() -> Option<u32> {
+    use cpal::traits::{DeviceTrait, HostTrait};
+    let config = cpal::default_host()
+        .default_output_device()?
+        .default_output_config()
+        .ok()?;
+    Some(config.sample_rate().0)
+}
+
 fn open(
     rate: u32,
     mut fill: FillAudio,

@@ -92,6 +92,9 @@ impl Platform for OsPlatform {
             crate::rd2d::host::set_text_input(on);
         }
     }
+    fn output_rate(&self, wanted: u32) -> u32 {
+        super::audio_output::output_rate(self.clips.mode(), wanted)
+    }
     fn audio_output(&self, rate: u32, fill: FillAudio) -> Option<Box<dyn AudioOutput>> {
         super::audio_output::start(self.clips.mode(), rate, fill)
     }

@@ -20,6 +20,14 @@ fn the_pump_starts_and_stops_with_or_without_a_device() {
 }
 
 #[test]
+fn a_refused_rate_falls_back_to_the_rate_of_the_device() {
+    let refuse = |_| Err("not supported".to_owned());
+    assert_eq!(accepted_rate(22050, |_| Ok(()), || Some(48000)), 22050);
+    assert_eq!(accepted_rate(22050, refuse, || Some(48000)), 48000);
+    assert_eq!(accepted_rate(22050, refuse, || None), 22050);
+}
+
+#[test]
 fn the_silent_selection_never_asks_the_system_for_a_device() {
     let asked = Arc::new(AtomicBool::new(false));
     let probe = asked.clone();
