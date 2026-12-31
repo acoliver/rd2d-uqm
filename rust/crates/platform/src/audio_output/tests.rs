@@ -45,6 +45,49 @@ fn a_device_that_cannot_open_still_has_its_mixer_pulled() {
 }
 
 #[test]
+fn a_device_that_fails_during_play_still_has_its_mixer_pulled() {
+    let (pulled, pulls) = mpsc::channel();
+    let fill: FillAudio = Box::new(move |output| {
+        output.fill(0.0);
+        let _ = pulled.send(());
+    });
+    // The device opens, never asks for samples and reports an error.
+    let output = start_selected(AudioMode::Device, 44100, fill, |fill, failures, _| {
+        failures.device.store(true, Ordering::Release);
+        Ok(fill)
+    })
+    .expect("device output");
+    pulls
+        .recv_timeout(Duration::from_secs(2))
+        .expect("mixer was pulled");
+    output.stop().unwrap();
+}
+
+#[test]
+fn the_stereo_mix_fits_the_channels_of_the_device() {
+    for (channels, expected) in [
+        (1, vec![0.5, -0.25]),
+        (2, vec![0.75, 0.25, -0.5, 0.0]),
+        (4, vec![0.75, 0.25, 0.0, 0.0, -0.5, 0.0, 0.0, 0.0]),
+    ] {
+        let mut mix = [0.75, 0.25, -0.5, 0.0].into_iter();
+        let mut fill: FillAudio = Box::new(move |output| {
+            for sample in output {
+                *sample = mix.next().expect("two frames of the mix");
+            }
+        });
+        let mut output = vec![9.0; expected.len()];
+        assert!(fill_channels(
+            &mut fill,
+            &mut Vec::new(),
+            &mut output,
+            channels
+        ));
+        assert_eq!(output, expected, "{channels} channels");
+    }
+}
+
+#[test]
 fn the_silent_selection_never_asks_the_system_for_a_device() {
     let asked = Arc::new(AtomicBool::new(false));
     let probe = asked.clone();
@@ -113,13 +156,18 @@ fn no_device_and_failed_open_release_the_callback_before_return_and_allow_retry(
             let _ = &owner;
             output.fill(0.0);
         });
-        let output = start_with::<()>(fill, move |_, _, _| Err(error.to_owned()));
+        let output = start_with::<()>(44100, &Arc::new(Mutex::new(fill)), move |_, _, _| {
+            Err(error.to_owned())
+        });
         assert!(output.is_none());
         assert!(
             retained.upgrade().is_none(),
             "failed device cannot retain pending callback"
         );
-        let output = start_with(Box::new(|_| {}), |_, _, _| Ok(())).unwrap();
+        let output = start_with(44100, &Arc::new(Mutex::new(Box::new(|_| {}))), |_, _, _| {
+            Ok(())
+        })
+        .unwrap();
         output.stop().unwrap();
     }
 }
@@ -134,7 +182,10 @@ fn worker_and_callback_panics_are_reported_after_join() {
                 let _ = stop.recv();
                 assert!(!worker_panics, "worker failure");
             }),
-            failed: Arc::new(AtomicBool::new(!worker_panics)),
+            failures: Arc::new(Failures {
+                mixer: AtomicBool::new(!worker_panics),
+                device: AtomicBool::default(),
+            }),
             stats: Arc::default(),
         });
         let error = output.stop().unwrap_err();
@@ -174,7 +225,7 @@ fn stop_joins_a_pending_callback_before_releasing_its_owner() {
         entered.send(()).unwrap();
         released.recv().unwrap();
     });
-    let output = start_with(fill, move |mut fill, _, _| {
+    let output = start_with(44100, &Arc::new(Mutex::new(fill)), move |mut fill, _, _| {
         Ok(PendingCallback {
             worker: Some(std::thread::spawn(move || fill(&mut [0.0; 2]))),
             joining,

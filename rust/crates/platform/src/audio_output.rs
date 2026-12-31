@@ -23,11 +23,20 @@ impl CallbackStats {
     }
 }
 
+/// What went wrong while the output was playing.
+#[derive(Default)]
+struct Failures {
+    /// The mixer panicked; it is not called again.
+    mixer: AtomicBool,
+    /// The device reported an error; the worker takes over from it.
+    device: AtomicBool,
+}
+
 /// The cpal stream stays on its acquiring thread because it is not Send.
 struct CpalOutput {
     shutdown: mpsc::Sender<()>,
     thread: std::thread::JoinHandle<()>,
-    failed: Arc<AtomicBool>,
+    failures: Arc<Failures>,
     stats: Arc<CallbackStats>,
 }
 
@@ -43,7 +52,7 @@ impl AudioOutput for CpalOutput {
             self.stats.overruns.load(Ordering::Relaxed),
             self.stats.longest_ns.load(Ordering::Relaxed)
         );
-        if self.failed.load(Ordering::Acquire) {
+        if self.failures.mixer.load(Ordering::Acquire) {
             return Err("mixer output callback failed".into());
         }
         Ok(())
@@ -76,41 +85,48 @@ fn samples_per_second(rate: u32) -> f64 {
 
 const DISCARD_BLOCK: usize = 1024;
 const DISCARD_PERIOD: Duration = Duration::from_millis(5);
+/// How often the output worker looks for a device error.
+const DEVICE_CHECK_PERIOD: Duration = Duration::from_millis(50);
 
 fn start_discard(rate: u32, mut fill: FillAudio) -> Option<Box<dyn AudioOutput>> {
     let (shutdown, stop) = mpsc::channel();
     let thread = std::thread::Builder::new()
         .name("mixer pump".into())
-        .spawn(move || {
-            let begin = Instant::now();
-            let mut pulled: u64 = 0;
-            let mut block = [0.0f32; DISCARD_BLOCK];
-            loop {
-                // Whole stereo frames only: the mixer alternates channels per sample.
-                let due = (begin.elapsed().as_secs_f64() * samples_per_second(rate)) as u64 & !1;
-                while pulled < due {
-                    let count = (due - pulled).min(DISCARD_BLOCK as u64) as usize;
-                    if !fill_output(&mut fill, &mut block[..count]) {
-                        return false;
-                    }
-                    pulled += count as u64;
-                }
-                match stop.recv_timeout(DISCARD_PERIOD) {
-                    Err(mpsc::RecvTimeoutError::Timeout) => {}
-                    _ => return true,
-                }
-            }
-        })
+        .spawn(move || discard(rate, &mut fill, &stop))
         .ok()?;
     Some(Box::new(DiscardOutput { shutdown, thread }))
 }
 
+/// Pull the mixer on the clock and drop the samples until told to stop; false
+/// when the mixer panicked.
+fn discard(rate: u32, fill: &mut FillAudio, stop: &mpsc::Receiver<()>) -> bool {
+    let begin = Instant::now();
+    let mut pulled: u64 = 0;
+    let mut block = [0.0f32; DISCARD_BLOCK];
+    loop {
+        // Whole stereo frames only: the mixer alternates channels per sample.
+        let due = (begin.elapsed().as_secs_f64() * samples_per_second(rate)) as u64 & !1;
+        while pulled < due {
+            let count = (due - pulled).min(DISCARD_BLOCK as u64) as usize;
+            if !fill_output(fill, &mut block[..count]) {
+                return false;
+            }
+            pulled += count as u64;
+        }
+        match stop.recv_timeout(DISCARD_PERIOD) {
+            Err(mpsc::RecvTimeoutError::Timeout) => {}
+            _ => return true,
+        }
+    }
+}
+
 /// The selected mixer output. Silent opens no device but still pulls the
 /// mixer on the clock and discards the samples. A device that cannot be opened
-/// is replaced the same way, so music and speech still reach their end.
+/// or fails during play is replaced the same way, so music and speech still
+/// reach their end.
 pub fn start(mode: AudioMode, rate: u32, fill: FillAudio) -> Option<Box<dyn AudioOutput>> {
-    start_selected(mode, rate, fill, move |fill, failed, stats| {
-        open(rate, fill, failed, stats)
+    start_selected(mode, rate, fill, move |fill, failures, stats| {
+        open(rate, fill, failures, stats)
     })
 }
 
@@ -118,14 +134,14 @@ fn start_selected<R: 'static>(
     mode: AudioMode,
     rate: u32,
     fill: FillAudio,
-    open: impl FnOnce(FillAudio, Arc<AtomicBool>, Arc<CallbackStats>) -> Result<R, String>
+    open: impl FnOnce(FillAudio, Arc<Failures>, Arc<CallbackStats>) -> Result<R, String>
         + Send
         + 'static,
 ) -> Option<Box<dyn AudioOutput>> {
     match mode {
         AudioMode::Device => {
             let shared = Arc::new(Mutex::new(fill));
-            start_with(share(&shared), open).or_else(|| {
+            start_with(rate, &shared, open).or_else(|| {
                 eprintln!("[mixer_pump] continuing without sound");
                 start_discard(rate, share(&shared))
             })
@@ -144,30 +160,47 @@ fn share(fill: &Arc<Mutex<FillAudio>>) -> FillAudio {
 }
 
 fn start_with<R: 'static>(
-    fill: FillAudio,
-    open: impl FnOnce(FillAudio, Arc<AtomicBool>, Arc<CallbackStats>) -> Result<R, String>
+    rate: u32,
+    fill: &Arc<Mutex<FillAudio>>,
+    open: impl FnOnce(FillAudio, Arc<Failures>, Arc<CallbackStats>) -> Result<R, String>
         + Send
         + 'static,
 ) -> Option<Box<dyn AudioOutput>> {
     let (shutdown, stop) = mpsc::channel();
     let (admitted, admission) = mpsc::channel();
-    let failed = Arc::new(AtomicBool::new(false));
-    let callback_failed = failed.clone();
+    let failures = Arc::new(Failures::default());
+    let callback_failures = failures.clone();
+    let worker_failures = failures.clone();
+    let (device_fill, mut spare_fill) = (share(fill), share(fill));
     let stats = Arc::new(CallbackStats::default());
     let callback_stats = stats.clone();
     let thread = std::thread::Builder::new()
         .name("mixer pump".into())
         .spawn(move || {
-            let stream = match open(fill, callback_failed, callback_stats) {
+            let stream = match open(device_fill, callback_failures, callback_stats) {
                 Ok(stream) => stream,
                 Err(error) => {
                     eprintln!("[mixer_pump] {error}");
                     return;
                 }
             };
-            if admitted.send(()).is_ok() {
-                let _ = stop.recv();
+            if admitted.send(()).is_err() {
+                return;
             }
+            while !worker_failures.device.load(Ordering::Acquire) {
+                match stop.recv_timeout(DEVICE_CHECK_PERIOD) {
+                    Err(mpsc::RecvTimeoutError::Timeout) => {}
+                    _ => return,
+                }
+            }
+            eprintln!("[mixer_pump] output device lost; continuing without sound");
+            if !worker_failures.mixer.load(Ordering::Acquire)
+                && !discard(rate, &mut spare_fill, &stop)
+            {
+                worker_failures.mixer.store(true, Ordering::Release);
+            }
+            // Last, because closing waits for the device thread, which on Linux
+            // can keep retrying a lost device.
             drop(stream);
         })
         .ok()?;
@@ -180,7 +213,7 @@ fn start_with<R: 'static>(
     Some(Box::new(CpalOutput {
         shutdown,
         thread,
-        failed,
+        failures,
         stats,
     }))
 }
@@ -234,34 +267,41 @@ fn device_rate() -> Option<u32> {
 fn open(
     rate: u32,
     mut fill: FillAudio,
-    failed: Arc<AtomicBool>,
+    failures: Arc<Failures>,
     stats: Arc<CallbackStats>,
 ) -> Result<cpal::Stream, String> {
     use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
     let device = cpal::default_host()
         .default_output_device()
         .ok_or("no output audio device found")?;
+    // Windows shared mode takes only the channel count it is set up for.
+    let channels = device
+        .default_output_config()
+        .map_or(2, |config| config.channels());
+    let mut stereo = Vec::new();
     let format = cpal::StreamConfig {
-        channels: 2,
+        channels,
         sample_rate: cpal::SampleRate(rate),
         buffer_size: cpal::BufferSize::Default,
     };
-    let device_failed = failed.clone();
+    let device_failures = failures.clone();
     let stream = device
         .build_output_stream(
             &format,
             move |output: &mut [f32], _: &cpal::OutputCallbackInfo| {
                 let start = Instant::now();
-                if failed.load(Ordering::Acquire) {
+                if failures.mixer.load(Ordering::Acquire) || failures.device.load(Ordering::Acquire)
+                {
                     output.fill(0.0);
-                } else if !fill_output(&mut fill, output) {
-                    failed.store(true, Ordering::Release);
+                } else if !fill_channels(&mut fill, &mut stereo, output, channels.into()) {
+                    failures.mixer.store(true, Ordering::Release);
                 }
-                stats.record(output.len(), rate, start.elapsed());
+                let samples = output.len() / usize::from(channels) * 2;
+                stats.record(samples, rate, start.elapsed());
             },
             move |error| {
                 eprintln!("[mixer_pump] audio stream error: {error}");
-                device_failed.store(true, Ordering::Release);
+                device_failures.device.store(true, Ordering::Release);
             },
             None,
         )
@@ -270,6 +310,33 @@ fn open(
         .play()
         .map_err(|error| format!("failed to start playback: {error}"))?;
     Ok(stream)
+}
+
+/// Fill a device buffer of `channels` interleaved channels from the stereo mix:
+/// one channel gets the average, more than two get it in the front pair.
+fn fill_channels(
+    fill: &mut FillAudio,
+    stereo: &mut Vec<f32>,
+    output: &mut [f32],
+    channels: usize,
+) -> bool {
+    if channels == 2 {
+        return fill_output(fill, output);
+    }
+    stereo.resize(output.len() / channels * 2, 0.0);
+    let filled = fill_output(fill, stereo);
+    for (frame, mix) in output
+        .chunks_exact_mut(channels)
+        .zip(stereo.as_chunks::<2>().0)
+    {
+        if let [mono] = frame {
+            *mono = (mix[0] + mix[1]) / 2.0;
+        } else {
+            frame.fill(0.0);
+            frame[..2].copy_from_slice(mix);
+        }
+    }
+    filled
 }
 
 fn fill_output(fill: &mut FillAudio, output: &mut [f32]) -> bool {
