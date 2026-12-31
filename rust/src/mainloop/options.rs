@@ -335,7 +335,7 @@ fn apply_string_config(opts: &mut ParsedOptions, key: &str, vstr: &str) {
         "audiodriver" => {
             opts.sound_driver = match vstr {
                 "mixsdl" => AUDIO_DRIVER_MIXSDL,
-                "none" => AUDIO_DRIVER_NOSOUND,
+                "none" | "nosound" => AUDIO_DRIVER_NOSOUND,
                 _ => opts.sound_driver,
             };
         }
@@ -1101,6 +1101,7 @@ mod config_file_tests {
         // Menu positions: driver none, mixsdl; quality low, medium, high.
         for (driver, quality, expected) in [
             ("none", "low", (0, 0)),
+            ("nosound", "low", (0, 0)),
             ("mixsdl", "medium", (1, 1)),
             ("mixsdl", "high", (1, 2)),
         ] {
