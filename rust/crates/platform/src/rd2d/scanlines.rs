@@ -3,6 +3,8 @@
 //!
 //! The game image is divided into twice its logical height in lines, and
 //! every even line, counted from the top, is darkened by 64/255.
+//! Gamma applies after that. Raising a product to a power raises each factor,
+//! so darkening the adjusted image by the adjusted shade gives the same result.
 
 const SHADER: &str = r"
 override LINES: f32;
@@ -20,9 +22,16 @@ struct Vertex {
     // exactly on a line from rounding to the line above.
     let top = in.down - 0.5 * fwidth(in.down);
     let line = u32(max(top * LINES + 0.01, 0.0));
-    return vec4<f32>(0.0, 0.0, 0.0, select(0.0, 64.0 / 255.0, (line & 1u) == 0u));
+    if (line & 1u) == 1u {
+        discard;
+    }
+    // The blend multiplies the image by the shade and ignores this color.
+    return vec4<f32>(0.0);
 }
 ";
+
+/// What is left of the image on a darkened line.
+const SHADE: f32 = 191.0 / 255.0;
 
 /// The scanline draw for one output format.
 pub(super) struct Scanlines {
@@ -50,7 +59,14 @@ impl Scanlines {
                 entry_point: Some("fragment"),
                 targets: &[Some(wgpu::ColorTargetState {
                     format,
-                    blend: Some(wgpu::BlendState::ALPHA_BLENDING),
+                    blend: Some(wgpu::BlendState {
+                        color: wgpu::BlendComponent {
+                            src_factor: wgpu::BlendFactor::Zero,
+                            dst_factor: wgpu::BlendFactor::Constant,
+                            operation: wgpu::BlendOperation::Add,
+                        },
+                        alpha: wgpu::BlendComponent::REPLACE,
+                    }),
                     write_mask: wgpu::ColorWrites::COLOR,
                 })],
                 compilation_options: wgpu::PipelineCompilationOptions {
@@ -67,9 +83,17 @@ impl Scanlines {
         Self { pipeline }
     }
 
-    /// Draw over the pass's current viewport, which must be the game image.
-    pub(super) fn record(&self, pass: &mut wgpu::RenderPass<'_>) {
+    /// Draw over the pass's current viewport, which must be the game image
+    /// already raised to `power`.
+    pub(super) fn record(&self, pass: &mut wgpu::RenderPass<'_>, power: f32) {
+        let shade = f64::from(SHADE.powf(power));
         pass.set_pipeline(&self.pipeline);
+        pass.set_blend_constant(wgpu::Color {
+            r: shade,
+            g: shade,
+            b: shade,
+            a: 1.0,
+        });
         pass.draw(0..3, 0..1);
     }
 }
@@ -78,7 +102,7 @@ impl Scanlines {
 mod tests {
     use super::*;
     use crate::compose::LOGICAL;
-    use crate::rd2d::{capture::read_final_pass, gpu::FinalImage};
+    use crate::rd2d::{capture::read_final_pass, gamma::Gamma, gpu::FinalImage};
     use worldrunner_render_gpu::submission::SubmissionAuthority;
     use worldrunner_render_post::{AttachmentView, CopyOutput, ResourceRef};
 
@@ -117,6 +141,7 @@ mod tests {
             .unwrap();
         let authority = SubmissionAuthority::new(queue.clone());
         let scanlines = Scanlines::new(&device, format);
+        let mut gamma = Gamma::new(&device, format, &frame);
         // Drawable size, first image row, image rows, and rows per line.
         // 640x502 starts the image on an odd row; at 320x240 each row starts
         // on an even line, so all of them darken.
@@ -126,14 +151,23 @@ mod tests {
             ([640, 502], 11, 480, Some(1)),
             ([320, 240], 0, 240, None),
         ] {
-            for overlay in [None, Some(&scanlines)] {
+            // Gamma applies to the darkened lines too: 255 * (191 / 255)^(1 / gamma).
+            for (overlay, value, dark) in [
+                (None, None, 255),
+                (Some(&scanlines), None, 191),
+                (Some(&scanlines), Some(2.0), 221),
+                (Some(&scanlines), Some(0.5), 143),
+            ] {
+                if let Some(value) = value {
+                    gamma.set(&queue, value);
+                }
                 let shown = read_final_pass(
                     &device,
                     &queue,
                     &authority,
                     FinalImage {
                         source: &source,
-                        gamma: None,
+                        gamma: value.map(|_| &gamma),
                         scanlines: overlay,
                         keep_aspect: true,
                     },
@@ -144,14 +178,13 @@ mod tests {
                 for (y, row) in shown.chunks_exact(size[0] as usize * 4).enumerate() {
                     let expected = match (y as u32).checked_sub(top).filter(|y| *y < rows) {
                         None => 0,
-                        Some(_) if overlay.is_none() => 255,
-                        Some(y) if line.is_none_or(|line| (y / line) % 2 == 0) => 191,
+                        Some(y) if line.is_none_or(|line| (y / line) % 2 == 0) => dark,
                         Some(_) => 255,
                     };
                     let pixel = [expected, expected, expected, 255];
                     assert!(
                         row.as_chunks::<4>().0.iter().all(|shown| *shown == pixel),
-                        "{size:?} row {y}: {:?}, expected {pixel:?}",
+                        "{size:?} gamma {value:?} row {y}: {:?}, expected {pixel:?}",
                         &row[..4]
                     );
                 }
