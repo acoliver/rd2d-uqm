@@ -592,6 +592,7 @@ pub fn mixer_source_unqueue_buffers(handle: usize, n: u32) -> Result<Vec<usize>,
 mod tests {
     use super::*;
     use crate::sound::mixer::buffer::{mixer_buffer_data, mixer_gen_buffers};
+    use crate::sound::test_support::{Probe, ENGINE_TEST_LOCK};
 
     #[test]
     fn test_gen_sources() {
@@ -615,6 +616,8 @@ mod tests {
 
     #[test]
     fn deleting_a_playing_source_releases_its_buffers_for_sample_retirement() {
+        // Until it is deleted, any test that renders the shared pool hears this source.
+        let _lease = ENGINE_TEST_LOCK.lock();
         let handle = mixer_gen_sources(1).unwrap()[0];
         let buffers = mixer_gen_buffers(2).unwrap();
         for &buffer in &buffers {
@@ -640,6 +643,17 @@ mod tests {
             assert!(buffer.lock().next.is_none());
         }
         crate::sound::mixer::mixer_delete_buffers(&buffers).unwrap();
+    }
+
+    #[test]
+    fn the_test_that_plays_audible_samples_waits_for_the_engine_lock() {
+        let engine = ENGINE_TEST_LOCK.lock();
+        let probe =
+            Probe::spawn(deleting_a_playing_source_releases_its_buffers_for_sample_retirement);
+        let finished_early = probe.finishes_within_grace();
+        drop(engine);
+        assert!(probe.join().is_ok());
+        assert!(!finished_early, "it played without the engine lock");
     }
 
     #[test]
