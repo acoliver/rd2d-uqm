@@ -54,7 +54,9 @@ pub(super) struct Song {
     samples: Vec<Sample>,
     patterns: Vec<Vec<Note>>,
     orders: Vec<usize>,
-    pub(super) channels: usize,
+    channels: usize,
+    /// Whether any note uses the 8xx pan command.
+    pans: bool,
 }
 
 fn invalid(message: &str) -> DecodeError {
@@ -155,6 +157,7 @@ impl Song {
                     .collect::<DecodeResult<Vec<_>>>()
             })
             .collect::<DecodeResult<Vec<_>>>()?;
+        let pans = patterns.iter().flatten().any(|note| note.effect == 8);
         let mut offset = header_size + pattern_bytes;
         let mut samples = Vec::with_capacity(sample_count);
         for index in 0..sample_count {
@@ -168,11 +171,12 @@ impl Song {
             patterns,
             orders,
             channels,
+            pans,
         })
     }
 
     pub(super) fn length_frames(&self, frequency: u32) -> u64 {
-        let mut player = Player::new(self.channels, frequency);
+        let mut player = Player::new(self, frequency, false);
         let mut frames = 0;
         while !player.ended {
             player.begin_tick(self);
@@ -318,10 +322,12 @@ impl Channel {
         period / 2.0_f64.powf(f64::from(self.fine_tune) / 96.0)
     }
 
-    fn mix(&mut self, song: &Song, tick: u8, frequency: u32) -> (f32, f32) {
-        let voice = self.voice_value(song, tick, frequency);
+    fn mix(&mut self, song: &Song, tick: u8, frequency: u32, interpolate: bool) -> (f32, f32) {
+        let voice = self.voice_value(song, tick, frequency, interpolate);
         if let Some(value) = voice {
-            self.last_voice = (value * (1.0 - self.pan), value * self.pan);
+            // C plays every module at half its stereo width (md_pansep = 64).
+            let pan = 0.25 + self.pan / 2.0;
+            self.last_voice = (value * (1.0 - pan), value * pan);
         } else {
             self.end_tail.0 += self.last_voice.0;
             self.end_tail.1 += self.last_voice.1;
@@ -337,7 +343,13 @@ impl Channel {
         )
     }
 
-    fn voice_value(&mut self, song: &Song, tick: u8, frequency: u32) -> Option<f64> {
+    fn voice_value(
+        &mut self,
+        song: &Song,
+        tick: u8,
+        frequency: u32,
+        interpolate: bool,
+    ) -> Option<f64> {
         if self.sample == 0 || self.period <= 0.0 {
             return None;
         }
@@ -364,15 +376,22 @@ impl Channel {
             self.volume
         };
         // Half gain leaves room for the two full-volume Amiga voices on each side.
-        let mut sample_index = self.position.round() as usize;
-        if sample_index >= limit {
-            sample_index = if sample.loop_length > 2 {
-                sample.loop_start
+        let at = |index: usize| {
+            f64::from(if index < limit {
+                sample.data[index]
+            } else if sample.loop_length > 2 {
+                sample.data[sample.loop_start]
             } else {
-                limit - 1
-            };
-        }
-        let value = f64::from(sample.data[sample_index]) * volume / (256.0 * 64.0);
+                sample.data[limit - 1]
+            })
+        };
+        let amplitude = if interpolate {
+            let index = self.position as usize;
+            at(index) + (at(index + 1) - at(index)) * self.position.fract()
+        } else {
+            at(self.position.round() as usize)
+        };
+        let value = amplitude * volume / (256.0 * 64.0);
         self.position += 3_546_895.0 / self.rendered_period(tick).max(1.0) / f64::from(frequency);
         Some(value)
     }
@@ -412,6 +431,7 @@ pub(super) struct Player {
     bpm: u8,
     remaining_samples: u32,
     frequency: u32,
+    interpolate: bool,
     next_order: Option<usize>,
     next_row: Option<usize>,
     loop_row: Option<usize>,
@@ -422,11 +442,17 @@ pub(super) struct Player {
 }
 
 impl Player {
-    pub(super) fn new(channels: usize, frequency: u32) -> Self {
+    pub(super) fn new(song: &Song, frequency: u32, interpolate: bool) -> Self {
+        // Like C, a module without pan commands starts with its channels half separated.
+        let (left, right) = if song.pans { (0.0, 1.0) } else { (0.25, 0.75) };
         Self {
-            channels: (0..channels)
+            channels: (0..song.channels)
                 .map(|index| Channel {
-                    pan: if matches!(index % 4, 0 | 3) { 0.0 } else { 1.0 },
+                    pan: if matches!(index % 4, 0 | 3) {
+                        left
+                    } else {
+                        right
+                    },
                     ..Channel::default()
                 })
                 .collect(),
@@ -437,6 +463,7 @@ impl Player {
             bpm: 125,
             remaining_samples: 0,
             frequency,
+            interpolate,
             next_order: None,
             next_row: None,
             loop_row: None,
@@ -624,7 +651,7 @@ impl Player {
         }
         let mut output = (0.0, 0.0);
         for channel in &mut self.channels {
-            let (left, right) = channel.mix(song, self.tick, self.frequency);
+            let (left, right) = channel.mix(song, self.tick, self.frequency, self.interpolate);
             output.0 += left;
             output.1 += right;
         }
@@ -713,9 +740,22 @@ mod tests {
     }
 
     #[test]
+    fn stereo_width_matches_c_with_and_without_pan_commands() {
+        // The left channel's share of the first voice: C's quarter and half width.
+        for (effect, share) in [(0, 0.625), (8, 0.75)] {
+            let mut bytes = module();
+            // An unrelated row decides the width of the whole module.
+            bytes[1084 + 63 * 16 + 2] = effect;
+            let song = Song::parse(&bytes).unwrap();
+            let (left, right) = Player::new(&song, 44100, true).next_sample(&song);
+            assert!((left / (left + right) - share).abs() < 1e-6, "{effect}");
+        }
+    }
+
+    #[test]
     fn flow_effects_and_tempo_advance_orders_and_end_without_panics() {
         let song = Song::parse(&module()).unwrap();
-        let mut player = Player::new(4, 44100);
+        let mut player = Player::new(&song, 44100, true);
         player.row_effect(
             0,
             Note {
@@ -746,7 +786,7 @@ mod tests {
         assert_eq!((player.order, player.row), (1, 12));
         assert!(player.ended);
         assert_eq!(player.next_sample(&song), (0.0, 0.0));
-        let mut player = Player::new(4, 44100);
+        let mut player = Player::new(&song, 44100, true);
         player.row_effect(
             0,
             Note {
@@ -777,7 +817,7 @@ mod tests {
             let mut bytes = Vec::new();
             resource.read_to_end(&mut bytes).unwrap();
             let song = Song::parse(&bytes).unwrap_or_else(|error| panic!("{name}: {error:?}"));
-            let mut player = Player::new(song.channels, 8000);
+            let mut player = Player::new(&song, 8000, true);
             let mut audible = false;
             for _ in 0..8000 * 3 {
                 let (left, right) = player.next_sample(&song);

@@ -40,7 +40,9 @@ impl Kind {
         match self {
             Self::Ogg => open!(super::ogg::OggDecoder::new()),
             Self::Wav => open!(super::wav::WavDecoder::new()),
-            Self::Mod => open!(super::mod_decoder::ModDecoder::new()),
+            Self::Mod => open!(super::mod_decoder::ModDecoder::new(
+                super::volume_globals::sound_options().quality()
+            )),
             Self::Aiff => open!(super::aiff::AiffDecoder::new()),
         }
     }

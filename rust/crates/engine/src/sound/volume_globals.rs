@@ -7,7 +7,7 @@
 
 use parking_lot::Mutex;
 
-use super::types::MAX_VOLUME;
+use super::{mixer::MixerQuality, types::MAX_VOLUME};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct SoundOptions {
@@ -17,6 +17,19 @@ pub struct SoundOptions {
     /// Sound driver and quality selected on the command line.
     pub driver: i32,
     pub flags: i32,
+}
+
+impl SoundOptions {
+    /// The quality in C's `audio_QUALITY_*` flags; medium unless high or low is set.
+    pub(super) fn quality(&self) -> MixerQuality {
+        if self.flags & 1 != 0 {
+            MixerQuality::High
+        } else if self.flags & 4 != 0 {
+            MixerQuality::Low
+        } else {
+            MixerQuality::Medium
+        }
+    }
 }
 
 /// Unit scales until startup admits the parsed options.
