@@ -116,12 +116,18 @@ impl InputControls {
 
     /// One player's held flight keys as battle input flags.
     pub fn current_battle_input(&self, player: u16) -> u8 {
-        battle_input(&self.current().key[self.player_controls()[usize::from(player)] as usize])
+        assert!(player < 2, "invalid local player");
+        let state = self.state();
+        let template = state.player_controls[usize::from(player)] as usize;
+        battle_input(&state.frames.current.key[template])
     }
 
     /// One player's newly pressed flight keys as battle input flags.
     pub fn pulsed_battle_input(&self, player: u16) -> u8 {
-        battle_input(&self.pulsed().key[self.player_controls()[usize::from(player)] as usize])
+        assert!(player < 2, "invalid local player");
+        let state = self.state();
+        let template = state.player_controls[usize::from(player)] as usize;
+        battle_input(&state.frames.pulsed.key[template])
     }
 
     pub fn repeat_config(&self) -> (u32, u32, u32, bool) {
@@ -129,7 +135,9 @@ impl InputControls {
     }
 
     pub fn set_menu_key(&self, index: usize, pressed: bool) {
-        self.state().vcontrol.state_mut().menu[index] = i32::from(pressed);
+        self.state()
+            .vcontrol
+            .set_target(super::frames::Target::Menu(index), pressed);
     }
 
     pub fn clear_menu_pulse(&self, index: usize) {
@@ -139,7 +147,9 @@ impl InputControls {
     pub fn set_player_key(&self, player: usize, key: usize, pressed: bool) {
         let mut state = self.state();
         let template = state.player_controls[player] as usize;
-        state.vcontrol.state_mut().key[template][key] = i32::from(pressed);
+        state
+            .vcontrol
+            .set_target(super::frames::Target::Flight { template, key }, pressed);
     }
 
     pub fn player_controls(&self) -> [u32; 2] {
@@ -211,9 +221,79 @@ mod tests {
     }
 
     #[test]
+    fn battle_samples_distinguish_held_and_new_keys_in_the_same_frame() {
+        let controls = InputControls::default();
+        controls.set_default_menu_repeat(0);
+        controls.set_player_control(0, 2);
+        let mut state = InputState::default();
+        state.key[2][KEY_UP as usize] = 1;
+        controls.advance(state, state, 1);
+        state.key[2][KEY_WEAPON as usize] = 1;
+        controls.advance(state, state, 2);
+
+        assert_eq!(controls.current_battle_input(0), (1 << 2) | (1 << 3));
+        assert_eq!(controls.pulsed_battle_input(0), 1 << 3);
+    }
+
+    #[test]
     fn default_menu_repeat_is_a_half_second_delay_then_a_twelfth() {
         let controls = InputControls::default();
         controls.set_default_menu_repeat(0);
         assert_eq!(controls.repeat_config(), (70, 420, 70, false));
+    }
+
+    #[test]
+    fn direct_input_releases_reconcile_held_keyboard_ownership() {
+        let controls = InputControls::default();
+        controls.vcontrol(|vcontrol| {
+            vcontrol.add_key_binding(32, super::super::frames::Target::Menu(0));
+            vcontrol.add_key_binding(32, super::super::frames::Target::Menu(1));
+            vcontrol.add_key_binding(65, super::super::frames::Target::Menu(0));
+            vcontrol.handle_key_down(32);
+        });
+
+        controls.set_menu_key(0, false);
+        controls.vcontrol(|vcontrol| {
+            vcontrol.begin_frame();
+            vcontrol.handle_key_up(32);
+            assert_eq!(vcontrol.state().menu[0], 0);
+            assert_eq!(vcontrol.state().menu[1], 0);
+            vcontrol.handle_key_down(65);
+            assert_eq!(vcontrol.state().menu[0], 0x101);
+            vcontrol.handle_key_up(65);
+            assert_eq!(vcontrol.state().menu[0], 0x100);
+        });
+    }
+
+    #[test]
+    fn direct_flight_write_detaches_only_the_overwritten_pad_target() {
+        use super::super::{frames::Target, gesture::Gesture};
+        let controls = InputControls::default();
+        controls.set_player_control(1, 2);
+        let flight = Target::Flight {
+            template: 2,
+            key: 0,
+        };
+        let button = Gesture::JoyButton { port: 0, button: 0 };
+        controls.vcontrol(|vc| {
+            vc.init_joystick(0, "Pad".into(), 0, 1, 0).unwrap();
+            assert!(vc.bind(button, flight));
+            assert!(vc.bind(button, Target::Menu(0)));
+            vc.add_key_binding(32, flight);
+            vc.handle_joy_button(0, 0, true);
+            assert_eq!(vc.state().key[2][0], 0x101);
+        });
+        controls.set_player_key(1, 0, false);
+        controls.vcontrol(|vc| {
+            assert_eq!(vc.state().key[2][0], 0);
+            assert_eq!(vc.state().menu[0], 0x101);
+            vc.handle_key_down(32);
+            vc.handle_joy_button(0, 0, false);
+            vc.begin_frame();
+            assert_eq!(vc.state().menu[0], 0);
+            assert_eq!(vc.state().key[2][0], 1);
+            vc.handle_key_up(32);
+            assert_eq!(vc.state().key[2][0], 0);
+        });
     }
 }
