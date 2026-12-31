@@ -453,3 +453,78 @@ fn scripted_audio_changes_apply_on_return_and_abort_clears_the_activity_bit() {
         assert!(driver.keys.borrow().is_empty());
     }
 }
+
+/// Counts mode changes and refuses the next one when told to.
+#[derive(Clone, Default)]
+struct ModeDisplay {
+    changes: Rc<Cell<usize>>,
+    refuse: Rc<Cell<bool>>,
+}
+impl uqm_engine::host::Display for ModeDisplay {
+    fn present(
+        &mut self,
+        _: &uqm_engine::host::PresentFrame<'_>,
+        _: &mut dyn FnMut(
+            u64,
+            &[uqm_engine::graphics::presentation_diagnostics::PresentationSample],
+        ) -> Option<u64>,
+    ) -> Option<uqm_engine::graphics::presented_frame::PresentedFrame> {
+        None
+    }
+    fn record(&mut self, _: uqm_engine::graphics::presentation_diagnostics::PresentationSample) {}
+    #[cfg(feature = "debug-process")]
+    fn native_window(
+        &mut self,
+        _: bool,
+    ) -> (uqm_engine::host::WindowToken, u32, (i32, i32, u32, u32)) {
+        unreachable!()
+    }
+    fn reconfigure(&mut self, _: i32, _: i32, _: i32) -> Result<(), String> {
+        self.changes.set(self.changes.get() + 1);
+        if self.refuse.take() {
+            return Err("refused".into());
+        }
+        Ok(())
+    }
+}
+
+#[test]
+#[serial_test::serial]
+fn fps_applies_without_a_mode_change_and_survives_a_refused_one() {
+    let fixture = Fixture::new();
+    let mut bindings = std::mem::take(&mut *fixture._mount.bindings.borrow_mut());
+    let renderer = fixture.screen.as_ref().unwrap().renderer().clone();
+    // The default mode, then a custom size without a scaler.
+    for (flags, width, height) in [(256, 1280, 960), (0, 640, 360)] {
+        let mut settings = Settings::default();
+        let display = ModeDisplay::default();
+        renderer.uninit_graphics();
+        renderer.init_test_display(
+            uqm_engine::graphics::state::VideoMode {
+                driver: 1,
+                flags,
+                width,
+                height,
+            },
+            Box::new(display.clone()),
+        );
+        // The last round also asks for fullscreen, which the display refuses.
+        for (fps, fullscreen, changes) in [(1, 0, 0), (0, 0, 0), (1, 0, 0), (0, 1, 2)] {
+            display.refuse.set(fullscreen == 1);
+            let configuration = fixture.configuration(&mut settings, &mut bindings);
+            let mut session = SetupSession::new(configuration, fixture.resources());
+            assert_eq!(session.menu.choices.fps, 1 - fps);
+            session.menu.choices.fps = fps;
+            session.menu.choices.fullscreen = fullscreen;
+            session.finish();
+            drop(session);
+            assert_eq!(display.changes.get(), changes);
+            let mode = renderer.video_mode();
+            assert_eq!(
+                (mode.flags, mode.width, mode.height),
+                (flags | (fps as i32 * 2), width, height)
+            );
+            assert_eq!(settings.boolean("config.showfps"), Some(fps == 1));
+        }
+    }
+}

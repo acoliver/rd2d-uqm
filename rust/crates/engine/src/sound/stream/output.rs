@@ -8,8 +8,8 @@ pub(super) struct MixerPump {
 }
 
 impl MixerPump {
-    pub(super) fn prepare(handles: &[usize]) -> (Vec<native::NativeSource>, Self) {
-        let (controls, voices) = handles.iter().map(|_| native::voice()).unzip();
+    pub(super) fn prepare(handles: &[usize], rate: u32) -> (Vec<native::NativeSource>, Self) {
+        let (controls, voices) = handles.iter().map(|_| native::voice(rate)).unzip();
         (controls, Self { voices, left: true })
     }
 

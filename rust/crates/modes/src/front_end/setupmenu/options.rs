@@ -128,7 +128,7 @@ pub fn get_global_options(
         } else if display.flags & 128 != 0 {
             1
         } else {
-            2
+            0
         },
         fullscreen: u32::from(display.flags & 1 != 0),
         scanlines: u32::from(display.flags & 4 != 0),
@@ -193,12 +193,10 @@ fn resolution_choice(display: DisplaySettings) -> (u32, u32) {
             } else {
                 (480, 1)
             };
-            if display.driver == 1 {
-                (res, 0)
-            } else if display.height != height {
+            if display.height != height {
                 (6, 0)
             } else {
-                (res, 1)
+                (res, u32::from(display.driver != 1))
             }
         }
         800 if display.height == 600 => (2, 0),

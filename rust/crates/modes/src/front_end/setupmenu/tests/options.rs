@@ -68,7 +68,8 @@ fn resolutions_scaler_precedence_audio_defaults_and_explicit_driver_round_trip()
         (1234, 987, 0, 6, 0),
         (320, 200, 0, 6, 0),
         (640, 480, 0, 1, 1),
-        (320, 200, 1, 0, 0),
+        (320, 200, 1, 6, 0),
+        (640, 360, 1, 6, 0),
     ] {
         let display = DisplaySettings {
             driver,
@@ -77,7 +78,7 @@ fn resolutions_scaler_precedence_audio_defaults_and_explicit_driver_round_trip()
             height,
         };
         let opts = get_global_options(&input, display, AudioSettings::default(), None, &mut range);
-        assert_eq!((opts.res, opts.driver, opts.scaler), (res, choice, 2));
+        assert_eq!((opts.res, opts.driver, opts.scaler), (res, choice, 0));
         for always in [false, true] {
             let opts = get_global_options(
                 &input,
@@ -89,7 +90,7 @@ fn resolutions_scaler_precedence_audio_defaults_and_explicit_driver_round_trip()
             assert_eq!(opts.driver, u32::from(always));
         }
     }
-    for (flags, scaler) in [(128, 1), (512, 3), (256 | 512 | 128, 2)] {
+    for (flags, scaler) in [(0, 0), (128, 1), (512, 3), (256 | 512 | 128, 2)] {
         let opts = get_global_options(
             &input,
             DisplaySettings {

@@ -326,7 +326,7 @@ mod tests {
             resolution_width: 320,
             resolution_height: 240,
             scaler: 0,
-            sound_driver: 2,
+            sound_driver: 1,
             ..Default::default()
         };
         let mut application = Application::new(Game::new(), None);

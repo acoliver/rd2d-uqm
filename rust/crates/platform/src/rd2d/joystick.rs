@@ -1077,8 +1077,8 @@ mod tests {
         fn disk(&self) -> Arc<dyn Files + Send + Sync> {
             self.inner.disk()
         }
-        fn audio_output(&self, fill: FillAudio) -> Option<Box<dyn AudioOutput>> {
-            self.inner.audio_output(fill)
+        fn audio_output(&self, rate: u32, fill: FillAudio) -> Option<Box<dyn AudioOutput>> {
+            self.inner.audio_output(rate, fill)
         }
         fn open_display(
             &self,
