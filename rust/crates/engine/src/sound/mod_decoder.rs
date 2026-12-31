@@ -163,8 +163,8 @@ impl Decoder for ModDecoder {
             let (left, right) = player_state.next_sample(song);
 
             // Convert f32 [-1.0, 1.0] to i16
-            let left_i16 = (left.clamp(-1.0, 1.0) * 32767.0) as i16;
-            let right_i16 = (right.clamp(-1.0, 1.0) * 32767.0) as i16;
+            let left_i16 = (left.clamp(-1.0, 1.0) * 32767.0).round() as i16;
+            let right_i16 = (right.clamp(-1.0, 1.0) * 32767.0).round() as i16;
 
             // Write as little-endian bytes
             let left_bytes = left_i16.to_le_bytes();
