@@ -138,6 +138,11 @@ pub trait Display {
         None
     }
 
+    /// Show later frames with `gamma`; `false` when it cannot be applied.
+    fn set_gamma(&mut self, _gamma: f32) -> bool {
+        false
+    }
+
     /// Apply a new video mode (fullscreen flag and window size).
     fn reconfigure(&mut self, flags: i32, width: i32, height: i32) -> Result<(), String>;
 }

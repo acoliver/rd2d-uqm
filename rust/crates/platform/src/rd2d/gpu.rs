@@ -7,6 +7,7 @@ use worldrunner_render_gpu::submission::SubmissionAuthority;
 use worldrunner_render_gpu::surface::Presenter;
 use worldrunner_render_post::{CopyOutput, CopySource, Readback};
 
+use super::gamma::Gamma;
 use super::gpu_compose::GpuCompose;
 use super::gpu_sprites::GpuSprites;
 use super::scanlines::Scanlines;
@@ -41,6 +42,8 @@ pub(super) struct Gpu<'window> {
     /// The xBR upscale the graphics flags select; the final pass samples
     /// its output instead of the logical frame.
     pub(super) upscale: Option<Upscaler>,
+    /// Draws the game image instead of the plain copy when gamma is not 1.
+    gamma: Option<Gamma>,
     /// Drawn over the game image when the graphics flags select scanlines.
     pub(super) scanlines: Option<Scanlines>,
     pub(super) gpu_compose: Option<GpuCompose>,
@@ -112,6 +115,7 @@ impl Gpu<'static> {
             source: Some(source),
             source_texture: Some(texture),
             upscale: None,
+            gamma: None,
             scanlines: None,
             gpu_compose,
             capture_readback,
@@ -153,7 +157,44 @@ impl Gpu<'static> {
             }
             None => None,
         };
+        let image = self.image_texture()?.clone();
+        if let Some(gamma) = &mut self.gamma {
+            gamma.set_image(&self.device, &image);
+        }
         Ok(())
+    }
+
+    /// The texture the final pass shows: the upscaled frame when an upscale
+    /// is selected, the logical frame otherwise.
+    fn image_texture(&self) -> Result<&wgpu::Texture, String> {
+        if let Some(upscale) = &self.upscale {
+            return Ok(upscale.texture());
+        }
+        self.source_texture
+            .as_ref()
+            .ok_or_else(|| "the frame texture outlives every present".to_string())
+    }
+
+    /// Apply `gamma`, a positive finite value, from the next present on.
+    pub(super) fn set_gamma(&mut self, gamma: f32) -> Result<(), String> {
+        if gamma == 1.0 {
+            self.gamma = None;
+            return Ok(());
+        }
+        let image = self.image_texture()?.clone();
+        self.gamma
+            .get_or_insert_with(|| Gamma::new(&self.device, self.output_format, &image))
+            .set(&self.queue, gamma);
+        Ok(())
+    }
+
+    /// Everything the final pass draws, as currently selected.
+    pub(super) fn final_image(&self) -> Result<FinalImage<'_>, String> {
+        Ok(FinalImage {
+            source: self.source()?,
+            gamma: self.gamma.as_ref(),
+            scanlines: self.scanlines.as_ref(),
+        })
     }
 
     /// Turn the scanlines on or off, building their pipeline when needed.
@@ -266,12 +307,7 @@ impl Gpu<'static> {
         if let Some(upscale) = &self.upscale {
             upscale.record(&mut encoder)?;
         }
-        record_final_pass(
-            &mut encoder,
-            self.source()?,
-            self.scanlines.as_ref(),
-            &drawable.texture,
-        );
+        record_final_pass(&mut encoder, self.final_image()?, &drawable.texture);
         #[cfg(feature = "debug-process")]
         {
             let size = drawable.texture.size();
@@ -313,14 +349,22 @@ pub(crate) fn aspect_viewport(drawable: (u32, u32), game_aspect: f64) -> (u32, u
     (vx, vy, vw.round() as u32, vh.round() as u32)
 }
 
+/// What the final pass draws into the game's viewport.
+#[derive(Clone, Copy)]
+pub(super) struct FinalImage<'a> {
+    pub(super) source: &'a CopySource,
+    /// Replaces the plain copy of `source` when set.
+    pub(super) gamma: Option<&'a Gamma>,
+    pub(super) scanlines: Option<&'a Scanlines>,
+}
+
 /// Record the final pass into `target`: clear to black, then the
-/// aspect-preserving nearest copy of the frame texture and the scanlines, if
-/// any. The drawable and the proof readback both go through here, so the
+/// aspect-preserving nearest copy of the frame texture, with gamma and
+/// scanlines if selected. The drawable and the proof readback both go through here, so the
 /// readback is the same pass.
 pub(super) fn record_final_pass(
     encoder: &mut wgpu::CommandEncoder,
-    source: &CopySource,
-    scanlines: Option<&Scanlines>,
+    image: FinalImage<'_>,
     target: &wgpu::Texture,
 ) {
     let size = target.size();
@@ -346,8 +390,11 @@ pub(super) fn record_final_pass(
     // The scissor must name the viewport itself, not the origin
     // corner: a rect at (0, 0) clips away the whole offset viewport.
     pass.set_scissor_rect(vx, vy, vw, vh);
-    source.record(&mut pass);
-    if let Some(scanlines) = scanlines {
+    match image.gamma {
+        Some(gamma) => gamma.record(&mut pass),
+        None => image.source.record(&mut pass),
+    }
+    if let Some(scanlines) = image.scanlines {
         scanlines.record(&mut pass);
     }
 }

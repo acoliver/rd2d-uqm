@@ -540,6 +540,15 @@ impl Renderer {
         self.swap_buffers(Redraw::Yes);
     }
 
+    /// C: `TFB_SetGamma`. Returns whether the display accepted `gamma`.
+    pub fn set_gamma(&self, gamma: f32) -> bool {
+        self.with(|g| {
+            g.display
+                .as_mut()
+                .is_some_and(|presentation| presentation.display.set_gamma(gamma))
+        })
+    }
+
     /// Queue a switch between fullscreen and windowed.
     pub fn toggle_fullscreen(&self) {
         self.with(|g| {
@@ -560,11 +569,6 @@ pub struct GraphicsOptions {
     pub observer: Option<Box<dyn PresentObserver>>,
     /// Draw the presentation-attempt marker for external window sampling.
     pub window_frame_marker: bool,
-}
-
-/// C: `TFB_SetGamma`: the renderer has no gamma control.
-pub fn set_gamma(_gamma: f32) -> bool {
-    false
 }
 
 /// C: `TFB_SupportsHardwareScaling`.

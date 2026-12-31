@@ -10,7 +10,8 @@
 //! persistent bottom-first RGBA8 texture and uses the engine's checked
 //! nearest-copy draw (`CopyOutput`/`CopySource`) to scale it into a centered
 //! aspect-preserving viewport of each acquired drawable. The graphics flags
-//! can select an xBR upscale before that draw and scanlines over it.
+//! can select an xBR upscale before that draw and scanlines over it, and the
+//! draw applies the player's gamma.
 //!
 //! RD is the only desktop presenter; a failed RD startup is a hard error and
 //! a failed present exits visibly, never a silent fallback.
@@ -27,6 +28,7 @@ use uqm_engine::host::{
 use uqm_engine::logging::diagnostic;
 use worldrunner_render_gpu::surface::AcquiredFrame;
 mod capture;
+mod gamma;
 mod gpu;
 mod gpu_compose;
 mod gpu_sprites;
@@ -444,6 +446,19 @@ impl RdDisplay {
 }
 
 impl Display for RdDisplay {
+    /// The bounds keep the setup slider, which extends its range for every
+    /// accepted step past an end, within visibly different images.
+    fn set_gamma(&mut self, gamma: f32) -> bool {
+        if !(0.1..=10.0).contains(&gamma) {
+            return false;
+        }
+        if let Err(error) = self.gpu.set_gamma(gamma) {
+            uqm_engine::logging::diagnostic(&format!("RD2D_GAMMA: {error}"));
+            return false;
+        }
+        true
+    }
+
     fn window_surface_changed(&mut self, change: WindowSurfaceChange) {
         invalidate_restore_for_window_change(&mut self.restore_delivery, self.token, change);
         // macOS finishes a fullscreen or resize transition asynchronously, so

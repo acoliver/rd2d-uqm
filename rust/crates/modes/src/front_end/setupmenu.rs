@@ -147,7 +147,7 @@ impl<'a> SetupSession<'a> {
             Action::GammaStep(direction) => {
                 self.gamma
                     .step(&mut self.menu.sliders.gamma, direction, |gamma| {
-                        uqm_engine::graphics::present::set_gamma(gamma)
+                        self.resources.context.renderer().set_gamma(gamma)
                     })
             }
             Action::EditText => self.edit(cx, io),
@@ -227,7 +227,7 @@ impl<'a> SetupSession<'a> {
         }
         let gamma = self.gamma.slider_to_gamma(options.gamma);
         if input.preferences().gamma != 1.0 || gamma != 1.0 {
-            if uqm_engine::graphics::present::set_gamma(gamma) {
+            if self.resources.context.renderer().set_gamma(gamma) {
                 log::info!("Gamma correction set to {gamma:.4}.");
             } else {
                 log::warn!("Unable to set gamma correction.");

@@ -39,7 +39,7 @@ pub(super) struct Upscaler {
     bind_group: wgpu::BindGroup,
     source: CopySource,
     _uniform: wgpu::Buffer,
-    _target: wgpu::Texture,
+    target: wgpu::Texture,
 }
 
 impl Upscaler {
@@ -99,7 +99,7 @@ impl Upscaler {
             bind_group,
             source,
             _uniform: uniform,
-            _target: target,
+            target,
         })
     }
 
@@ -112,6 +112,11 @@ impl Upscaler {
         self.service
             .record(encoder, &self.bind_group, &self.frame)
             .map_err(|error| format!("xBR dispatch failed: {error}"))
+    }
+
+    /// The upscaled frame, stored bottom-first.
+    pub(super) fn texture(&self) -> &wgpu::Texture {
+        &self.target
     }
 
     /// The copy binding of the upscaled frame.
@@ -218,8 +223,11 @@ mod tests {
                 &device,
                 &queue,
                 &authority,
-                upscaler.source(),
-                None,
+                super::super::gpu::FinalImage {
+                    source: upscaler.source(),
+                    gamma: None,
+                    scanlines: None,
+                },
                 size,
                 format,
             )

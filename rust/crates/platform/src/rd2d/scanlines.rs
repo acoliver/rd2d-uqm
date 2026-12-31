@@ -78,7 +78,7 @@ impl Scanlines {
 mod tests {
     use super::*;
     use crate::compose::LOGICAL;
-    use crate::rd2d::capture::read_final_pass;
+    use crate::rd2d::{capture::read_final_pass, gpu::FinalImage};
     use worldrunner_render_gpu::submission::SubmissionAuthority;
     use worldrunner_render_post::{AttachmentView, CopyOutput, ResourceRef};
 
@@ -127,9 +127,19 @@ mod tests {
             ([320, 240], 0, 240, None),
         ] {
             for overlay in [None, Some(&scanlines)] {
-                let shown =
-                    read_final_pass(&device, &queue, &authority, &source, overlay, size, format)
-                        .unwrap();
+                let shown = read_final_pass(
+                    &device,
+                    &queue,
+                    &authority,
+                    FinalImage {
+                        source: &source,
+                        gamma: None,
+                        scanlines: overlay,
+                    },
+                    size,
+                    format,
+                )
+                .unwrap();
                 for (y, row) in shown.chunks_exact(size[0] as usize * 4).enumerate() {
                     let expected = match (y as u32).checked_sub(top).filter(|y| *y < rows) {
                         None => 0,
