@@ -358,7 +358,7 @@ pub mod live {
         session.close_all_connections(&mut |event| {
             changes::apply_protocol_event(&mut state, cx, io, event)
         });
-        netplay.clone_from(&session.options);
+        session.keep_options(netplay);
         drop(state.h_music.take());
         cx.kernel.uninit_space();
         cx.kernel.game_sounds = None;
