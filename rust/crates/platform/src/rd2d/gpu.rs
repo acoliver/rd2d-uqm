@@ -9,6 +9,7 @@ use worldrunner_render_post::{CopyOutput, CopySource, Readback};
 
 use super::gpu_compose::GpuCompose;
 use super::gpu_sprites::GpuSprites;
+use super::scanlines::Scanlines;
 use super::upscale::Upscaler;
 use super::{open, WinitWindow};
 use crate::compose::LOGICAL;
@@ -40,11 +41,12 @@ pub(super) struct Gpu<'window> {
     /// The xBR upscale the graphics flags select; the final pass samples
     /// its output instead of the logical frame.
     pub(super) upscale: Option<Upscaler>,
+    /// Drawn over the game image when the graphics flags select scanlines.
+    pub(super) scanlines: Option<Scanlines>,
     pub(super) gpu_compose: Option<GpuCompose>,
     pub(super) capture_readback: Option<Readback>,
     pub(super) capture_authority: Option<SubmissionAuthority>,
     /// The surface format every final pass writes.
-    #[cfg(feature = "debug-process")]
     pub(super) output_format: wgpu::TextureFormat,
     /// The physical size of the drawable the last final pass wrote.
     #[cfg(feature = "debug-process")]
@@ -110,10 +112,10 @@ impl Gpu<'static> {
             source: Some(source),
             source_texture: Some(texture),
             upscale: None,
+            scanlines: None,
             gpu_compose,
             capture_readback,
             capture_authority,
-            #[cfg(feature = "debug-process")]
             output_format: format,
             #[cfg(feature = "debug-process")]
             last_drawable_size: [0, 0],
@@ -152,6 +154,15 @@ impl Gpu<'static> {
             None => None,
         };
         Ok(())
+    }
+
+    /// Turn the scanlines on or off, building their pipeline when needed.
+    pub(super) fn set_scanlines(&mut self, on: bool) {
+        if !on {
+            self.scanlines = None;
+        } else if self.scanlines.is_none() {
+            self.scanlines = Some(Scanlines::new(&self.device, self.output_format));
+        }
     }
 
     /// Upload one composed logical frame, flipping it bottom-first for the
@@ -255,7 +266,12 @@ impl Gpu<'static> {
         if let Some(upscale) = &self.upscale {
             upscale.record(&mut encoder)?;
         }
-        record_final_pass(&mut encoder, self.source()?, &drawable.texture);
+        record_final_pass(
+            &mut encoder,
+            self.source()?,
+            self.scanlines.as_ref(),
+            &drawable.texture,
+        );
         #[cfg(feature = "debug-process")]
         {
             let size = drawable.texture.size();
@@ -298,11 +314,13 @@ pub(crate) fn aspect_viewport(drawable: (u32, u32), game_aspect: f64) -> (u32, u
 }
 
 /// Record the final pass into `target`: clear to black, then the
-/// aspect-preserving nearest copy of the frame texture. The drawable and the
-/// proof readback both go through here, so the readback is the same pass.
+/// aspect-preserving nearest copy of the frame texture and the scanlines, if
+/// any. The drawable and the proof readback both go through here, so the
+/// readback is the same pass.
 pub(super) fn record_final_pass(
     encoder: &mut wgpu::CommandEncoder,
     source: &CopySource,
+    scanlines: Option<&Scanlines>,
     target: &wgpu::Texture,
 ) {
     let size = target.size();
@@ -329,4 +347,7 @@ pub(super) fn record_final_pass(
     // corner: a rect at (0, 0) clips away the whole offset viewport.
     pass.set_scissor_rect(vx, vy, vw, vh);
     source.record(&mut pass);
+    if let Some(scanlines) = scanlines {
+        scanlines.record(&mut pass);
+    }
 }

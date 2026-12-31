@@ -8,6 +8,8 @@ use worldrunner_render_post::{CopySource, FrameConfig, Readback};
 #[cfg(any(feature = "debug-process", test))]
 use super::gpu::record_final_pass;
 use super::gpu::Gpu;
+#[cfg(any(feature = "debug-process", test))]
+use super::scanlines::Scanlines;
 use super::PresentOutcome;
 
 impl Gpu<'static> {
@@ -34,6 +36,7 @@ impl Gpu<'static> {
             &self.queue,
             authority,
             self.source()?,
+            self.scanlines.as_ref(),
             [width, height],
             self.output_format,
         )?;
@@ -98,6 +101,7 @@ pub(super) fn read_final_pass(
     queue: &wgpu::Queue,
     authority: &SubmissionAuthority,
     source: &CopySource,
+    scanlines: Option<&Scanlines>,
     size: [u32; 2],
     format: wgpu::TextureFormat,
 ) -> Result<Vec<u8>, String> {
@@ -118,7 +122,7 @@ pub(super) fn read_final_pass(
     let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
         label: Some("uqm rd2d output readback"),
     });
-    record_final_pass(&mut encoder, source, &target);
+    record_final_pass(&mut encoder, source, scanlines, &target);
     queue.submit(std::iter::once(encoder.finish()));
     // The staging buffer holds rows padded to the copy alignment.
     let staged_bytes = (u64::from(size[0]) * 4)
@@ -360,7 +364,7 @@ mod tests {
             .expect("copy binding");
         let authority = SubmissionAuthority::new(queue.clone());
         let size = [3600, 2156];
-        let rgba = read_final_pass(&device, &queue, &authority, &source, size, format)
+        let rgba = read_final_pass(&device, &queue, &authority, &source, None, size, format)
             .expect("output readback");
         assert_eq!(rgba.len(), 3600 * 2156 * 4);
         let (vx, vy, vw, vh) = aspect_viewport((size[0], size[1]), GAME_ASPECT);

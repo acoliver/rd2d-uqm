@@ -18,7 +18,7 @@ use std::time::{Duration, Instant};
 use uqm_engine::graphics::canvas::{Canvas, PixelFormat};
 use uqm_engine::graphics::presentation_diagnostics::PresentationSample;
 use uqm_engine::graphics::presented_frame::PresentedFrame;
-use uqm_engine::graphics::state::{SCREEN_HEIGHT, SCREEN_WIDTH};
+use uqm_engine::graphics::state::{GFXFLAGS_SCANLINES, SCREEN_HEIGHT, SCREEN_WIDTH};
 use uqm_engine::host::{
     Display, Layer, PresentFrame, RestoreArmed, RestoreDelivery, RestoreDeliveryStatus,
     TailSpriteBatch, WindowSurfaceChange, WindowToken,
@@ -35,6 +35,7 @@ pub(crate) mod joystick;
 mod open;
 mod present;
 mod restore_surface;
+mod scanlines;
 #[cfg(test)]
 mod test_gpu;
 mod upscale;
@@ -617,6 +618,7 @@ impl Display for RdDisplay {
             },
         )?;
         self.gpu.set_upscale(upscale::xbr_factor(flags))?;
+        self.gpu.set_scanlines(flags & GFXFLAGS_SCANLINES != 0);
         self.flags = flags;
         self.size = (width as u32, height as u32);
         Ok(())

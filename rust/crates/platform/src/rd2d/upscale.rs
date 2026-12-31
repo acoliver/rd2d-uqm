@@ -219,6 +219,7 @@ mod tests {
                 &queue,
                 &authority,
                 upscaler.source(),
+                None,
                 size,
                 format,
             )
