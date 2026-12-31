@@ -328,7 +328,7 @@ fn apply_string_config(opts: &mut ParsedOptions, key: &str, vstr: &str) {
                 "hq" => TFB_GFXFLAGS_SCALE_HQXX,
                 "xbrz3" => TFB_GFXFLAGS_SCALE_XBRZ3,
                 "xbrz4" => TFB_GFXFLAGS_SCALE_XBRZ4,
-                "none" => 0,
+                "none" | "no" => 0,
                 _ => opts.scaler,
             };
         }
@@ -1062,6 +1062,8 @@ mod config_file_tests {
             ("hq", TFB_GFXFLAGS_SCALE_HQXX),
             ("xbrz3", TFB_GFXFLAGS_SCALE_XBRZ3),
             ("none", 0),
+            // The name the setup menu saves.
+            ("no", 0),
         ] {
             let opts = applied(&[("scaler", &format!("STRING:{value}"))]);
             assert_eq!(opts.scaler, expected, "scaler {value}");

@@ -128,7 +128,7 @@ pub fn get_global_options(
         } else if display.flags & 128 != 0 {
             1
         } else {
-            2
+            0
         },
         fullscreen: u32::from(display.flags & 1 != 0),
         scanlines: u32::from(display.flags & 4 != 0),
