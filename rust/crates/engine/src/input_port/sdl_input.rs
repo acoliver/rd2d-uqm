@@ -134,6 +134,15 @@ impl DriverState {
         )
     }
 
+    // Saved alternates can share one deduplicated live binding.
+    fn exclusive_gesture(&self, index: usize) -> Option<Gesture> {
+        let gesture = self.configured[index]?;
+        let first = index - index % ALTERNATES;
+        let shared = (first..first + ALTERNATES)
+            .any(|other| other != index && self.configured[other] == Some(gesture));
+        (!shared).then_some(gesture)
+    }
+
     fn register_flight_controls(&mut self, bindings: &Bindings, controls: &InputControls) {
         for template in 0..TEMPLATES {
             let key = resource_key(format!("keys.{}.name", template + 1));
@@ -461,7 +470,7 @@ pub fn remove_input_state(
         return;
     };
     let (template, control, alternate) = (template as usize, control as usize, alternate as usize);
-    if let Some(gesture) = state.configured[index] {
+    if let Some(gesture) = state.exclusive_gesture(index) {
         let controls = input.controls();
         controls.vcontrol(|vc| vc.unbind(gesture, flight_target(template, control)));
     }
@@ -501,6 +510,7 @@ pub fn rebind_input_state(
     let previous = input.driver.borrow().configured[index];
     if previous != Some(gesture) {
         let target = flight_target(template, control);
+        let old_binding = input.driver.borrow().exclusive_gesture(index);
         if !controls.vcontrol(|vc| {
             // Release only targets that saw the press. Stage the change so a
             // duplicate or unavailable binding leaves the live inputs intact.
@@ -509,7 +519,7 @@ pub fn rebind_input_state(
             if !next.bind(gesture, target) {
                 return false;
             }
-            if let Some(previous) = previous {
+            if let Some(previous) = old_binding {
                 next.unbind(previous, target);
             }
             *vc = next;

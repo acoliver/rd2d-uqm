@@ -32,7 +32,10 @@ fn held_hat_rebind_stays_neutral_through_setup_flush_and_release() {
     use super::super::gesture::hat::UP;
     let mut bindings = Bindings::default();
     let input = setup_hat(&mut bindings);
+    let mut polled = false;
     assert!(rebind_input_state(&input, &mut bindings, 0, 0, 0, || {
+        assert!(!polled, "held hat should be captured in one poll");
+        polled = true;
         deliver_hat(&input, UP);
         true
     }));
@@ -62,7 +65,10 @@ fn same_poll_hat_cancel_preserves_the_original_flight_binding() {
             Target::Menu(KEY_MENU_CANCEL as usize)
         ))
     });
+    let mut polled = false;
     assert!(!rebind_input_state(&input, &mut bindings, 0, 0, 0, || {
+        assert!(!polled, "Cancel tap should end the first poll");
+        polled = true;
         deliver_hat(&input, UP);
         deliver_hat(&input, 0);
         assert_eq!(input.immediate().menu[KEY_MENU_CANCEL as usize], 0);
@@ -85,7 +91,10 @@ fn rebinding_unnamed_key_preserves_live_and_saved_binding() {
     bindings.put_string("keys.1.up.1", "key Up");
     install_controls(&input, &mut bindings, None, None);
 
+    let mut polled = false;
     assert!(!rebind_input_state(&input, &mut bindings, 0, 0, 0, || {
+        assert!(!polled, "unnamed key should be rejected in one poll");
+        polled = true;
         process_input_event(
             &input,
             crate::host::platform(),
@@ -249,6 +258,89 @@ fn instance_reuse_starts_neutral_and_detach_preserves_other_sources() {
         },
     );
     assert_eq!(input.immediate().key[0][0], 1);
+}
+
+#[test]
+fn clearing_an_active_axis_or_hat_keeps_the_held_keyboard_alternate() {
+    use super::super::gesture::hat::UP;
+    let axis = |value| HostEvent::JoyAxis {
+        port: 45,
+        axis: 0,
+        value,
+    };
+    let hat = |state| HostEvent::JoyHat {
+        port: 45,
+        hat: 0,
+        state,
+    };
+    for (gesture, press, release) in [
+        ("joystick 0 axis 0 positive", axis(i16::MAX), axis(0)),
+        ("joystick 0 hat 0 up", hat(UP), hat(0)),
+    ] {
+        let input = InputSession::default();
+        let mut bindings = Bindings::default();
+        bindings.put_string("keys.1.up.1", gesture);
+        bindings.put_string("keys.1.up.2", "key Space");
+        install_controls(&input, &mut bindings, None, None);
+        input.register_device(Box::new(TestPad(crate::host::JoystickInfo {
+            instance: 45,
+            name: "Pad".into(),
+            axes: 1,
+            buttons: 0,
+            hats: 1,
+            sdl_order: true,
+        })));
+        let deliver = |event| process_input_event(&input, crate::host::platform(), &event);
+        deliver(key_event(true, 32, false, false));
+        deliver(press);
+        input.begin_input_frame();
+        assert_eq!(input.immediate().key[0][0], 2, "{gesture}");
+        remove_input_state(&input, &mut bindings, 0, 0, 0);
+        assert_eq!(input.immediate().key[0][0], 1, "{gesture}");
+        deliver(release);
+        assert_eq!(input.immediate().key[0][0], 1, "{gesture}");
+        deliver(key_event(false, 32, false, false));
+        assert_eq!(input.immediate().key[0][0], 0, "{gesture}");
+    }
+}
+
+#[test]
+fn duplicate_saved_alternates_keep_the_live_binding_until_the_last_slot_changes() {
+    for replace in [false, true] {
+        let input = InputSession::default();
+        let mut bindings = Bindings::default();
+        bindings.put_string("keys.1.up.1", "key Up");
+        bindings.put_string("keys.1.up.2", "key Up");
+        install_controls(&input, &mut bindings, None, None);
+        let deliver = |key, down| {
+            process_input_event(
+                &input,
+                crate::host::platform(),
+                &key_event(down, key, false, false),
+            )
+        };
+        if replace {
+            let mut prompt = Some(32);
+            assert!(rebind_input_state(&input, &mut bindings, 0, 0, 0, || {
+                deliver(prompt.take().expect("Space was not accepted"), true);
+                true
+            }));
+            deliver(32, false);
+            assert_eq!(bindings.string("keys.1.up.1").as_deref(), Some("key Space"));
+        } else {
+            remove_input_state(&input, &mut bindings, 0, 0, 0);
+            assert_eq!(bindings.string("keys.1.up.1"), None);
+        }
+        assert_eq!(bindings.string("keys.1.up.2").as_deref(), Some("key Up"));
+        deliver(sdl2_keys::SDLK_UP, true);
+        assert_eq!(input.immediate().key[0][0] & 0xff, 1);
+        remove_input_state(&input, &mut bindings, 0, 0, 1);
+        input.begin_input_frame();
+        assert_eq!(input.immediate().key[0][0], 0);
+        deliver(sdl2_keys::SDLK_UP, false);
+        deliver(sdl2_keys::SDLK_UP, true);
+        assert_eq!(input.immediate().key[0][0], 0);
+    }
 }
 
 #[test]
