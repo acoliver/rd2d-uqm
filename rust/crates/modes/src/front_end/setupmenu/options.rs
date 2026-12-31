@@ -171,7 +171,8 @@ pub fn get_global_options(
     }
     let upper = p.gamma < range.max;
     if p.gamma <= range.min {
-        range.min = p.gamma - 0.03;
+        // C subtracts 0.03, which has no logarithm left at the lowest gamma.
+        range.min = (p.gamma - 0.03).max(p.gamma / 2.0);
     } else if p.gamma >= range.max {
         range.max = p.gamma + 0.3;
     }

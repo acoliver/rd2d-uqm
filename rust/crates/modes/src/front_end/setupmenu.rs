@@ -147,11 +147,11 @@ impl<'a> SetupSession<'a> {
             Action::ChoiceChanged(Choice::EditTemplate) => self.populate_keys(),
             Action::ChoiceChanged(_) => (),
             Action::GammaStep(direction) => {
-                self.gamma_moved = true;
-                self.gamma
-                    .step(&mut self.menu.sliders.gamma, direction, |gamma| {
-                        self.resources.context.renderer().set_gamma(gamma)
-                    })
+                self.gamma_moved |=
+                    self.gamma
+                        .step(&mut self.menu.sliders.gamma, direction, |gamma| {
+                            self.resources.context.renderer().set_gamma(gamma)
+                        })
             }
             Action::EditText => self.edit(cx, io),
             Action::Rebind(control) => {
