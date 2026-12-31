@@ -201,16 +201,16 @@ pub fn build_command() -> Command {
 /// If no content directory is specified, searches common locations.
 ///
 /// Priority: CLI args > config file (`uqm.cfg`) > compiled defaults.
+/// `--safe` skips the config file.
 pub fn parse(args: &[String]) -> ParsedOptions {
-    // Start with config file values (lowest explicit priority)
+    // The arguments decide whether and where to read the config file, and
+    // apply again on top of it.
     let mut opts = ParsedOptions::default();
     parse_args_into(args, &mut opts);
-    if !opts.parse_error && opts.run_mode == RunMode::Normal {
+    if !opts.parse_error && opts.run_mode == RunMode::Normal && !opts.safe_mode {
         opts = load_config_defaults(opts.config_dir.as_deref());
+        parse_args_into(args, &mut opts);
     }
-
-    // Override with CLI args (highest priority)
-    parse_args_into(args, &mut opts);
 
     if !opts.parse_error && opts.run_mode == RunMode::Normal && opts.content_dir.is_none() {
         opts.content_dir = super::content::locate(None)
@@ -1174,6 +1174,27 @@ mod config_file_tests {
 
     #[test]
     #[serial]
+    fn safe_mode_ignores_the_config_file_but_keeps_other_arguments() {
+        let _config = ConfigDir::with_file(Some(
+            "fullscreen = BOOLEAN:true\nreswidth = INT32:1024\nresheight = INT32:768\n",
+        ));
+        let parse = |args: &[&str]| {
+            let args: Vec<String> = args.iter().map(|arg| arg.to_string()).collect();
+            super::parse(&args)
+        };
+
+        let saved = parse(&["uqm", "--scanlines"]);
+        assert!(saved.fullscreen && saved.scanlines);
+        assert_eq!(saved.resolution_width, 1024);
+
+        let safe = parse(&["uqm", "--safe", "--scanlines"]);
+        assert!(!safe.fullscreen);
+        assert_eq!(safe.resolution_width, DEFAULT_RESOLUTION_WIDTH);
+        assert!(safe.safe_mode && safe.scanlines);
+    }
+
+    #[test]
+    #[serial]
     fn a_missing_config_file_leaves_the_defaults() {
         let _config = ConfigDir::with_file(None);
 
@@ -1202,7 +1223,6 @@ mod config_file_tests {
             "--scanlines",
             "--fps",
             "--nosubtitles",
-            "--safe",
             "--addon",
             "first",
             "--addon",
@@ -1236,7 +1256,7 @@ mod config_file_tests {
         assert_eq!(i32::from(opts.scanlines), 1);
         assert_eq!(i32::from(opts.show_fps), 1);
         assert_eq!(i32::from(opts.subtitles), 0);
-        assert_eq!(i32::from(opts.safe_mode), 1);
+        assert_eq!(i32::from(opts.safe_mode), 0);
         assert_eq!(i32::from(opts.opengl), 0);
         assert_eq!(i32::from(opts.keep_aspect_ratio), 1);
         assert_eq!(i32::from(opts.use_3do_music), 1);
