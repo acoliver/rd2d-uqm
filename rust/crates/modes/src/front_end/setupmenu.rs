@@ -220,8 +220,16 @@ impl<'a> SetupSession<'a> {
         let input = &self.configuration.input;
         let settings = &mut *self.configuration.settings;
         let options = GlobalOptions::from_widgets(&self.menu.choices, self.menu.sliders);
+        // Before the mode is read, so a refused mode change cannot undo it.
+        self.resources
+            .context
+            .renderer()
+            .set_show_fps(options.fps != 0);
         let current = RuntimeSettings::capture(&self.resources.context);
-        let display = options::prepare_display(&options, current.display, settings);
+        let mut display = options::prepare_display(&options, current.display, settings);
+        // The menu derives a driver from the resolution, but there is only one
+        // presenter, so a different driver alone is not a mode change.
+        display.driver = current.display.driver;
         if display != current.display {
             RuntimeSettings::apply(&self.resources.context, Some(display), None);
         }

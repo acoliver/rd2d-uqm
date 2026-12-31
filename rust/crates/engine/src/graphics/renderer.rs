@@ -173,6 +173,23 @@ impl Renderer {
         self.with(|g| g.video)
     }
 
+    /// Report frame rates in the log. This needs no mode switch.
+    pub fn set_show_fps(&self, on: bool) {
+        self.with(|g| {
+            if !on {
+                g.video.flags &= !GFXFLAGS_SHOWFPS;
+                return;
+            }
+            if g.video.flags & GFXFLAGS_SHOWFPS == 0 {
+                // The first reading must not cover the time reporting was off.
+                g.flush.last_time = now();
+                g.flush.fps_counter = 0;
+                g.flush.rendered_frames = 0;
+            }
+            g.video.flags |= GFXFLAGS_SHOWFPS;
+        });
+    }
+
     pub fn quit_posted(&self) -> bool {
         self.with(|g| g.quit_posted)
     }
@@ -658,6 +675,33 @@ mod tests {
         first.flush_ex(true);
         assert_eq!((images(&first), images(&second)), ((0, 0), (1, 0)));
         assert_eq!(b.lease().frame_count(), 1);
+    }
+
+    #[test]
+    fn frame_rate_readings_start_when_reporting_is_switched_on() {
+        let renderer = Renderer::new();
+        let counters = |renderer: &Renderer| {
+            renderer.with(|g| {
+                let f = &g.flush;
+                (f.last_time, f.fps_counter, f.rendered_frames)
+            })
+        };
+        let long_ago = now().wrapping_sub(840 * 60);
+        renderer.with(|g| {
+            g.flush.last_time = long_ago;
+            g.flush.fps_counter = 5;
+            g.flush.rendered_frames = 1000;
+        });
+        let before = now();
+        renderer.set_show_fps(true);
+        let elapsed = now().wrapping_sub(before);
+        let (started, counted, frames) = counters(&renderer);
+        assert!(started.wrapping_sub(before) <= elapsed, "measured from now");
+        assert_eq!((counted, frames), (0, 0));
+        // Leaving Setup with reporting still on keeps the current reading.
+        renderer.with(|g| g.flush.rendered_frames = 3);
+        renderer.set_show_fps(true);
+        assert_eq!(counters(&renderer), (started, 0, 3));
     }
 
     #[test]
