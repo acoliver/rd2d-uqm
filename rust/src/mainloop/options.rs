@@ -15,13 +15,13 @@ use std::os::raw::c_int;
 const TFB_GFXFLAGS_SCALE_XBRZ3: c_int = 1 << 8;
 const TFB_GFXFLAGS_SCALE_XBRZ4: c_int = 1 << 9;
 const TFB_GFXFLAGS_SCALE_HQXX: c_int = 1 << 7;
-// audio_DRIVER_* (sound.h)
-const AUDIO_DRIVER_MIXSDL: c_int = 1;
-const AUDIO_DRIVER_NOSOUND: c_int = 2;
-// audio_QUALITY_* (sound.h)
-const AUDIO_QUALITY_LOW: c_int = 0;
-const AUDIO_QUALITY_MEDIUM: c_int = 1;
-const AUDIO_QUALITY_HIGH: c_int = 2;
+// audio_DRIVER_* (audiocore.h); the setup menu reads these values back.
+const AUDIO_DRIVER_MIXSDL: c_int = 0;
+const AUDIO_DRIVER_NOSOUND: c_int = 1;
+// audio_QUALITY_* (audiocore.h)
+const AUDIO_QUALITY_HIGH: c_int = 1 << 0;
+const AUDIO_QUALITY_MEDIUM: c_int = 1 << 1;
+const AUDIO_QUALITY_LOW: c_int = 1 << 2;
 // TFB_SCALE_* (gfx_common.h)
 use uqm_engine::graphics::{
     canvas::scale::TFB_SCALE_BILINEAR, canvas::scale::TFB_SCALE_STEP,
@@ -1091,6 +1091,40 @@ mod config_file_tests {
         assert_eq!(opts.scaler, defaults.scaler);
         assert_eq!(opts.sound_driver, defaults.sound_driver);
         assert_eq!(opts.sound_quality, defaults.sound_quality);
+    }
+
+    #[test]
+    fn the_setup_menu_shows_the_sound_settings_startup_loaded() {
+        use uqm_engine::configuration::runtime::{AudioSettings, DisplaySettings};
+        use uqm_modes::front_end::setupmenu::{get_global_options, GammaRange};
+
+        // Menu positions: driver none, mixsdl; quality low, medium, high.
+        for (driver, quality, expected) in [
+            ("none", "low", (0, 0)),
+            ("mixsdl", "medium", (1, 1)),
+            ("mixsdl", "high", (1, 2)),
+        ] {
+            let parsed = applied(&[
+                ("audiodriver", &format!("STRING:{driver}")),
+                ("audioquality", &format!("STRING:{quality}")),
+            ]);
+            let shown = get_global_options(
+                &uqm_engine::input::InputSession::default(),
+                DisplaySettings::default(),
+                AudioSettings {
+                    driver: parsed.sound_driver,
+                    flags: parsed.sound_quality,
+                    ..Default::default()
+                },
+                None,
+                &mut GammaRange::new(0.4, 2.5),
+            );
+            assert_eq!(
+                (shown.adriver, shown.aquality),
+                expected,
+                "{driver} {quality}"
+            );
+        }
     }
 
     #[test]
