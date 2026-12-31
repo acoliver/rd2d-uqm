@@ -234,7 +234,7 @@ pub(super) fn prepare_display(
         _ => (0, "no"),
     };
     display.flags |= scale_flag;
-    for (value, flag) in [(opts.scanlines, 4), (opts.fps, 2), (opts.fullscreen, 1)] {
+    for (value, flag) in [(opts.scanlines, 4), (opts.fullscreen, 1)] {
         if value != 0 {
             display.flags |= flag;
         } else {

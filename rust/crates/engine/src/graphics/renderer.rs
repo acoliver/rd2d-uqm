@@ -173,6 +173,17 @@ impl Renderer {
         self.with(|g| g.video)
     }
 
+    /// Report frame rates in the log. This needs no mode switch.
+    pub fn set_show_fps(&self, on: bool) {
+        self.with(|g| {
+            if on {
+                g.video.flags |= GFXFLAGS_SHOWFPS;
+            } else {
+                g.video.flags &= !GFXFLAGS_SHOWFPS;
+            }
+        });
+    }
+
     pub fn quit_posted(&self) -> bool {
         self.with(|g| g.quit_posted)
     }
