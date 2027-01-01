@@ -100,10 +100,11 @@ fn dispatch_allowed(
         | Packet::HandshakeCancelAck => {}
         Packet::SeedRandom(seed) => effects.push(Effect::Seed(*seed)),
         Packet::InputDelay(delay) => {
-            if *delay > 35 {
+            let delay = *delay as usize;
+            if delay > super::MAX_INPUT_DELAY {
                 return Err(Rejected);
             }
-            conn.flags.input_delay = *delay as usize;
+            conn.flags.input_delay = delay;
         }
         Packet::SelectShip(_)
         | Packet::BattleInput(_)

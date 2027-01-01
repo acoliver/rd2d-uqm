@@ -74,6 +74,7 @@ pub(super) struct DriverState {
     pub(super) menu: super::menu_binding::MenuBindings,
     names: [String; TEMPLATES],
     mouse_button_down: bool,
+    cancel_seen: bool,
     character_mode: bool,
     applied_character_mode: bool,
     characters: CharacterBuffer,
@@ -116,6 +117,7 @@ impl DriverState {
             devices: Default::default(),
             names: [const { String::new() }; TEMPLATES],
             mouse_button_down: false,
+            cancel_seen: false,
             character_mode: false,
             applied_character_mode: false,
             characters: CharacterBuffer::new(),
@@ -130,6 +132,15 @@ impl DriverState {
                 * ALTERNATES
                 + in_range(alternate, ALTERNATES)?,
         )
+    }
+
+    // Saved alternates can share one deduplicated live binding.
+    fn exclusive_gesture(&self, index: usize) -> Option<Gesture> {
+        let gesture = self.configured[index]?;
+        let first = index - index % ALTERNATES;
+        let shared = (first..first + ALTERNATES)
+            .any(|other| other != index && self.configured[other] == Some(gesture));
+        (!shared).then_some(gesture)
     }
 
     fn register_flight_controls(&mut self, bindings: &Bindings, controls: &InputControls) {
@@ -348,7 +359,11 @@ pub fn process_input_event(
     }
     sync_text_input(&mut state, platform);
     if !is_numpad_character(event, state.character_mode) {
-        controls.vcontrol(|vc| apply_event(vc, event));
+        controls.vcontrol(|vc| {
+            apply_event(vc, event);
+            // A controller can return to neutral before the setup poll ends.
+            state.cancel_seen |= vc.state().menu[super::frames::KEY_MENU_CANCEL as usize] != 0;
+        });
     }
     if let HostEvent::TextInput(text) = event {
         state.characters.text_input(text.as_bytes());
@@ -378,11 +393,20 @@ fn apply_event(vc: &mut super::vcontrol::VControl, event: &HostEvent) {
         }
         HostEvent::JoyHat { port, hat, state } => {
             vc.handle_joy_hat(port, hat, state);
-            vc.set_last_gesture(Gesture::JoyHat {
-                port,
-                hat,
-                dir: state,
-            });
+            if [
+                super::gesture::hat::UP,
+                super::gesture::hat::DOWN,
+                super::gesture::hat::LEFT,
+                super::gesture::hat::RIGHT,
+            ]
+            .contains(&state)
+            {
+                vc.set_last_gesture(Gesture::JoyHat {
+                    port,
+                    hat,
+                    dir: state,
+                });
+            }
         }
         HostEvent::JoyButton {
             port,
@@ -446,7 +470,7 @@ pub fn remove_input_state(
         return;
     };
     let (template, control, alternate) = (template as usize, control as usize, alternate as usize);
-    if let Some(gesture) = state.configured[index] {
+    if let Some(gesture) = state.exclusive_gesture(index) {
         let controls = input.controls();
         controls.vcontrol(|vc| vc.unbind(gesture, flight_target(template, control)));
     }
@@ -473,25 +497,41 @@ pub fn rebind_input_state(
         if let Some(gesture) = controls.vcontrol(|vc| vc.last_gesture()) {
             break gesture;
         }
-        if !poll() {
+        input.driver.borrow_mut().cancel_seen = false;
+        if !poll() || input.driver.borrow().cancel_seen {
             return false;
         }
     };
+    let serialized = gesture.to_string();
+    if Gesture::parse(&serialized) != Some(gesture) {
+        return false;
+    }
     let (template, control, alternate) = (template as usize, control as usize, alternate as usize);
     let previous = input.driver.borrow().configured[index];
     if previous != Some(gesture) {
-        if !controls.vcontrol(|vc| vc.bind(gesture, flight_target(template, control))) {
+        let target = flight_target(template, control);
+        let old_binding = input.driver.borrow().exclusive_gesture(index);
+        if !controls.vcontrol(|vc| {
+            // Release every held control, then rebind. Stage the change so a
+            // duplicate or unavailable binding leaves the live inputs intact.
+            let mut next = vc.clone();
+            next.reset_states();
+            if !next.bind(gesture, target) {
+                return false;
+            }
+            if let Some(previous) = old_binding {
+                next.unbind(previous, target);
+            }
+            *vc = next;
+            true
+        }) {
             return false;
         }
-        // Release the prompt gesture and any held old binding before forgetting it.
-        input.reset_controls();
-        if let Some(previous) = previous {
-            controls.vcontrol(|vc| vc.unbind(previous, flight_target(template, control)));
-        }
+        input.driver.borrow_mut().characters.clear();
     }
     input.driver.borrow_mut().configured[index] = Some(gesture);
     let key = flight_key(template, FLIGHT_NAMES[control], alternate);
-    bindings.put_string(&key.to_string_lossy(), &gesture.to_string());
+    bindings.put_string(&key.to_string_lossy(), &serialized);
     true
 }
 

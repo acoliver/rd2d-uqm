@@ -2,6 +2,7 @@
 //! Decoder regressions against installed libopenmpt, not player-generated expectations.
 #![forbid(unsafe_code)]
 use uqm_engine::sound::decoder::{DecodeError, Decoder};
+use uqm_engine::sound::mixer::MixerQuality;
 use uqm_engine::sound::mod_decoder::ModDecoder;
 
 fn fixture(name: &str, extension: &str) -> Vec<u8> {
@@ -14,7 +15,11 @@ fn fixture(name: &str, extension: &str) -> Vec<u8> {
 }
 
 fn decoder(name: &str) -> ModDecoder {
-    let mut decoder = ModDecoder::new();
+    decoder_at(name, MixerQuality::Medium)
+}
+
+fn decoder_at(name: &str, quality: MixerQuality) -> ModDecoder {
+    let mut decoder = ModDecoder::new(quality);
     assert!(decoder.init());
     decoder
         .open_from_bytes(&fixture(name, "mod"), name)
@@ -132,7 +137,7 @@ fn reference_pcm_pitch_gain_pan_and_effects() {
         eprintln!(
             "{name}: MAE={mean_absolute_error}, peak={peak}, reference_peak={reference_peak}"
         );
-        // One i16 quantization step; the fixture has no interpolation or volume ramping.
+        // One i16 quantization step; the fixture has no volume ramping.
         for (row, (actual, expected)) in pcm
             .chunks(5292 * 4)
             .zip(reference.chunks(5292 * 8))
@@ -158,9 +163,49 @@ fn reference_pcm_pitch_gain_pan_and_effects() {
             (peak - reference_peak).abs() < 1.0 / 32767.0,
             "{name}: gain"
         );
-        // Nearest-neighbor transitions can differ by one source sample from fixed-point rounding.
-        assert!(mean_absolute_error < 0.003, "{name}: pitch/effects");
+        assert!(mean_absolute_error < 0.0005, "{name}: pitch/effects");
     }
+}
+
+#[test]
+fn low_quality_matches_the_nearest_sample_reference_at_half_rate() {
+    let mut decoder = decoder_at("pcm", MixerQuality::Low);
+    assert_eq!(decoder.frequency(), 22050);
+    assert!((decoder.length() - 0.84).abs() < 0.00001);
+    let reference = fixture("pcm-low", "f32le");
+    let mut pcm = vec![0; reference.len() / 2];
+    assert_eq!(decoder.decode(&mut pcm).unwrap(), pcm.len());
+    assert_eq!(decoder.decode(&mut [0; 4]), Err(DecodeError::EndOfFile));
+    let error: f64 = pcm
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .zip(reference.as_chunks::<4>().0)
+        .map(|(actual, expected)| {
+            let actual = f64::from(i16::from_le_bytes(*actual)) / 32767.0;
+            (actual - f64::from(f32::from_le_bytes(*expected))).abs()
+        })
+        .sum();
+    // Fixed-point rounding in the reference can pick the neighboring sample.
+    let mean = error / (pcm.len() / 2) as f64;
+    assert!(mean < 0.003, "mean absolute error {mean}");
+    assert_eq!(decoder.seek(7000).unwrap(), 7000);
+    let mut chunk = [0; 1024];
+    assert_eq!(decoder.decode(&mut chunk).unwrap(), chunk.len());
+    assert_eq!(chunk, pcm[7000 * 4..7000 * 4 + 1024]);
+}
+
+#[test]
+fn high_quality_interpolates_like_medium() {
+    let render = |quality| {
+        let mut pcm = vec![0; 37044 * 4];
+        assert_eq!(
+            decoder_at("pcm", quality).decode(&mut pcm).unwrap(),
+            pcm.len()
+        );
+        pcm
+    };
+    assert!(render(MixerQuality::High) == render(MixerQuality::Medium));
 }
 
 #[test]
@@ -192,7 +237,7 @@ fn unsupported_extended_semantics_are_explicit_not_silent() {
         let mut bytes = fixture("finite", "mod");
         bytes[1086] = 0x1e;
         bytes[1087] = argument;
-        let mut decoder = ModDecoder::new();
+        let mut decoder = ModDecoder::new(MixerQuality::Medium);
         assert!(
             matches!(
                 decoder.open_from_bytes(&bytes, "unsupported"),
@@ -209,7 +254,7 @@ fn malformed_signature_and_active_order_are_rejected() {
         let mut bytes = fixture("finite", "mod");
         bytes[offset] = value;
         assert!(matches!(
-            ModDecoder::new().open_from_bytes(&bytes, "malformed"),
+            ModDecoder::new(MixerQuality::Medium).open_from_bytes(&bytes, "malformed"),
             Err(DecodeError::InvalidData(_))
         ));
     }
@@ -252,7 +297,7 @@ fn shipped_durations_and_pcm_prefixes() {
     for case in cases.as_array().unwrap() {
         let path = case["path"].as_str().unwrap();
         let bytes = std::fs::read(root.join(path)).unwrap();
-        let mut decoder = ModDecoder::new();
+        let mut decoder = ModDecoder::new(MixerQuality::Medium);
         decoder.init();
         decoder.open_from_bytes(&bytes, path).unwrap();
         let expected = case["duration"].as_f64().unwrap();
@@ -284,7 +329,7 @@ fn shipped_full_playback_ends_at_reference_duration() {
         serde_json::from_slice(&fixture("shipped-durations", "json")).unwrap();
     for case in cases.as_array().unwrap() {
         let path = case["path"].as_str().unwrap();
-        let mut decoder = ModDecoder::new();
+        let mut decoder = ModDecoder::new(MixerQuality::Medium);
         decoder.init();
         decoder
             .open_from_bytes(&std::fs::read(root.join(path)).unwrap(), path)

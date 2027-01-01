@@ -1,4 +1,5 @@
 use uqm_engine::input_port::frames::{InputFrames, InputState};
+use uqm_engine::input_port::keyboard::START_BIT;
 
 fn held_menu(index: usize) -> InputState {
     let mut state = InputState::default();
@@ -30,12 +31,16 @@ fn gestalt_uses_post_frame_keys_and_the_pre_frame_snapshot() {
     let mut frames = InputFrames::default();
     frames.configure_repeat(70, 420, 70, true, 0);
     let before = held_menu(9);
-    frames.advance(before, InputState::default(), 10);
-    assert_eq!(frames.current.menu[9], 1);
+    let mut tapped = InputState::default();
+    tapped.menu[9] = START_BIT;
+    frames.advance(tapped, InputState::default(), 10);
+    assert_eq!(frames.current, tapped);
+    assert_eq!(frames.pulsed, tapped, "a tap within one frame is seen");
+    frames.advance(InputState::default(), InputState::default(), 11);
     assert_eq!(frames.pulsed.menu[9], 0);
-    frames.advance(before, before, 11);
-    assert_eq!(frames.pulsed.menu[9], 1);
     frames.advance(before, before, 12);
+    assert_eq!(frames.pulsed.menu[9], 1);
+    frames.advance(before, before, 13);
     assert_eq!(frames.pulsed.menu[9], 0);
 }
 
