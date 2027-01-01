@@ -6,7 +6,7 @@ use crate::planet_side::session::{DamageFlash, PlanetSideSession, SessionPhase};
 use crate::planet_side::simulation::LanderState;
 use uqm_engine::graphics::context::LoadedContext;
 use uqm_engine::graphics::drawable::ContextFrame;
-use uqm_engine::graphics::geometry::{Color, Point};
+use uqm_engine::graphics::geometry::Color;
 use uqm_engine::test_support::native_probe::{self, DrawQueue};
 
 fn render(snapshot: &RenderSnapshot) -> (Vec<Color>, Color) {
@@ -34,10 +34,16 @@ fn render(snapshot: &RenderSnapshot) -> (Vec<Color>, Color) {
     .unwrap();
     let assets = PlanetSideAssets::retain(&resources);
     let lander = assets.graphic(LanderGraphic::Lander).wrapped_frame(0);
-    let lander_pixel = (0..64)
-        .flat_map(|y| (0..64).map(move |x| Point { x, y }))
-        .map(|point| native_probe::frame_pixel(&renderer, lander.frame(), point))
-        .find(|pixel| pixel.a != 0)
+    // Stamps use the frame's colour map, not the palette stored in its image.
+    let probe = native_probe::probe_frame(&renderer, lander.frame());
+    let colors = native_probe::color_map_palette(&renderer, probe.colormap_index);
+    let lander_pixel = (0..i32::from(probe.bounds.height))
+        .flat_map(|y| {
+            let width = i32::from(probe.bounds.width);
+            native_probe::frame_index_row(&renderer, lander.frame(), y, width)
+        })
+        .find(|index| Some(u32::from(*index)) != probe.key)
+        .map(|index| colors[usize::from(index)])
         .expect("lander frame has an opaque pixel");
     let context_owner = LoadedContext::create(&renderer, c"lander flash test");
     let context = context_owner.lease();
