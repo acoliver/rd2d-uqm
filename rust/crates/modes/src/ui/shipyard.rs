@@ -6,6 +6,8 @@ use selection::{
     dms_flash_active_ship, dms_flash_escort_ship_crew_count, dms_flash_flag_ship_crew_count,
     dms_set_mode, ModifyMode, SOUND_ARROWS, SOUND_SELECT,
 };
+#[cfg(test)]
+mod blueprint_tests;
 mod catalog;
 #[cfg(test)]
 mod catalog_tests;
@@ -554,6 +556,26 @@ fn do_modify_ships(
     true
 }
 
+/// Draws the modules in the context's colour, then the crew pods over them in a
+/// lighter blue, because this is the screen that sells crew.
+fn draw_blueprint_modules(
+    graphics: &crate::starbase::graphics::Graphics,
+    context: &ContextLease,
+    flagship: &uqm_engine::world::SisState,
+    frame: uqm_engine::graphics::drawable::FrameId,
+) {
+    let draw = |crew_pods: bool| {
+        for (slot, &piece) in flagship.module_slots.iter().enumerate() {
+            if (piece == equipment::ModuleType::CrewPod as u8) == crew_pods {
+                draw_piece(graphics, flagship, frame, piece.into(), slot as u16, true);
+            }
+        }
+    };
+    draw(false);
+    context.set_foreground(rgb15(0x0a, 0x0a, 0x1f));
+    draw(true);
+}
+
 fn draw_blue_print(
     cx: &mut Cx<'_>,
     input: &InputSession,
@@ -589,11 +611,7 @@ fn draw_blue_print(
         let piece = flagship.jet_slots[slot];
         draw_piece(&graphics, flagship, frame, piece as u16, slot as u16, true);
     }
-    for slot in 0..equipment::NUM_MODULE_SLOTS {
-        let piece = flagship.module_slots[slot];
-        draw_piece(&graphics, flagship, frame, piece as u16, slot as u16, true);
-    }
-    context.set_foreground(rgb15(0x0a, 0x0a, 0x1f));
+    draw_blueprint_modules(&graphics, context, flagship, frame);
     super::sis::capacity::draw_blueprint_cells(
         context,
         flagship,
