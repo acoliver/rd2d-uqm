@@ -11,12 +11,13 @@ use worldrunner_render_gpu::surface::{AcquiredFrame, Presenter};
 use super::WinitWindow;
 
 /// The ordered native mutations `reconfigure` performs after the
-/// size and mode checks: fullscreen, optional window size, then the
-/// presenter surface resize. The gate is retired once before the first
+/// size and mode checks: fullscreen, pointer visibility, optional window
+/// size, then the presenter surface resize. The gate is retired once before the first
 /// mutation, never per mutator.
 pub(crate) trait ReconfigureMutators {
     fn is_proof_window(&self) -> bool;
     fn set_fullscreen_mode(&mut self, fullscreen: bool) -> Result<(), String>;
+    fn set_pointer_visible(&mut self, visible: bool);
     fn set_window_size(&mut self, width: i32, height: i32) -> Result<(), String>;
     fn fullscreen_is_off(&self) -> bool;
     fn window_size(&self) -> (u32, u32);
@@ -85,6 +86,10 @@ impl ReconfigureMutators for BorrowingReconfigureMutators<'_, '_> {
             .then(|| winit::window::Fullscreen::Borderless(self.window.current_monitor()));
         self.window.set_fullscreen(fullscreen);
         Ok(())
+    }
+
+    fn set_pointer_visible(&mut self, visible: bool) {
+        self.window.set_cursor_visible(visible);
     }
 
     fn set_window_size(&mut self, width: i32, height: i32) -> Result<(), String> {
@@ -215,6 +220,7 @@ pub(crate) fn reconfigure_body(
     delivery.invalidate();
     record();
     mutators.set_fullscreen_mode(fullscreen)?;
+    mutators.set_pointer_visible(!fullscreen);
     if mutators.fullscreen_is_off() {
         mutators.set_window_size(width, height)?;
     }
@@ -283,6 +289,10 @@ mod tests {
             } else {
                 Ok(())
             }
+        }
+
+        fn set_pointer_visible(&mut self, visible: bool) {
+            self.events.push(format!("set_pointer_visible:{visible}"));
         }
 
         fn set_window_size(&mut self, width: i32, height: i32) -> Result<(), String> {
@@ -381,6 +391,7 @@ mod tests {
             mutators.events,
             [
                 "set_fullscreen",
+                "set_pointer_visible:true",
                 "set_window_size:800x600",
                 "resize_presenter:800x600"
             ],
@@ -412,6 +423,7 @@ mod tests {
             mutators.events,
             [
                 "set_fullscreen",
+                "set_pointer_visible:true",
                 "set_window_size:800x600",
                 "resize_presenter:800x600"
             ]
@@ -480,9 +492,31 @@ mod tests {
         .unwrap();
         assert_eq!(
             mutators.events,
-            ["set_fullscreen", "resize_presenter:800x600"]
+            [
+                "set_fullscreen",
+                "set_pointer_visible:false",
+                "resize_presenter:800x600"
+            ]
         );
         assert_eq!(delivery.service(armed), None);
+    }
+
+    #[test]
+    fn the_pointer_is_hidden_in_fullscreen_and_returns_in_a_window() {
+        let mut delivery = RestoreDelivery::default();
+        let mut mutators = FakeReconfigureMutators::new();
+        for flags in [GFXFLAGS_FULLSCREEN, 0] {
+            reconfigure_body(&mut delivery, &mut mutators, flags, 800, 600, &mut || {}).unwrap();
+        }
+        let pointer: Vec<_> = mutators
+            .events
+            .iter()
+            .filter(|event| event.starts_with("set_pointer_visible"))
+            .collect();
+        assert_eq!(
+            pointer,
+            ["set_pointer_visible:false", "set_pointer_visible:true"]
+        );
     }
 
     #[test]

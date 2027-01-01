@@ -19,6 +19,8 @@ pub use state::{ResetReason, ABORT_VERSION_MISMATCH};
 
 /// Bytes read from a peer socket per pass.
 pub const READ_BUFFER_SIZE: usize = 2048;
+/// Longest input delay in frames, C's `BATTLE_FRAME_RATE`.
+pub const MAX_INPUT_DELAY: usize = uqm_engine::time::counter_abi::ONE_SECOND as usize / 24;
 /// Wire protocol version that both peers must share.
 pub const PROTOCOL_VERSION: [u8; 2] = [0, 4];
 /// Oldest game version a peer may run.

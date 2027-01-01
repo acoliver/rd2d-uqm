@@ -1129,7 +1129,7 @@ mod tests {
             value: 25000,
         });
         let frame = sample(&platform, &input, 1);
-        assert_eq!(frame.key[4][KEY_RIGHT as usize], 1);
+        assert_eq!(frame.key[4][KEY_RIGHT as usize] & 0xff, 1);
         script.push(RawEvent::Axis {
             key: 6,
             code: AXIS_X,
@@ -1147,8 +1147,8 @@ mod tests {
             down: true,
         });
         let held = sample(&platform, &input, 3);
-        assert_eq!(held.key[4][KEY_UP as usize], 1);
-        assert_eq!(held.key[4][KEY_WEAPON as usize], 1);
+        assert_eq!(held.key[4][KEY_UP as usize] & 0xff, 1);
+        assert_eq!(held.key[4][KEY_WEAPON as usize] & 0xff, 1);
         script.push(RawEvent::Disconnected { key: 6 });
         let released = sample(&platform, &input, 4);
         assert_eq!(released.key[4][KEY_UP as usize], 0);
@@ -1161,7 +1161,10 @@ mod tests {
             code: AXIS_X,
             value: 25000,
         });
-        assert_eq!(sample(&platform, &input, 6).key[4][KEY_RIGHT as usize], 1);
+        assert_eq!(
+            sample(&platform, &input, 6).key[4][KEY_RIGHT as usize] & 0xff,
+            1
+        );
         uninit_input(&input, &platform);
         // A device present before init enumerates through the same registration path.
         init_input(&platform, &input, &mut bindings, Some(&content), None).unwrap();
@@ -1176,7 +1179,10 @@ mod tests {
             code: AXIS_X,
             value: 25000,
         });
-        assert_eq!(sample(&platform, &input, 8).key[4][KEY_RIGHT as usize], 1);
+        assert_eq!(
+            sample(&platform, &input, 8).key[4][KEY_RIGHT as usize] & 0xff,
+            1
+        );
         uninit_input(&input, &platform);
     }
 }

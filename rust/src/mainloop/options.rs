@@ -92,10 +92,15 @@ pub struct ParsedOptions {
     // Resolution
     pub resolution_width: c_int,
     pub resolution_height: c_int,
+    /// Width and height read from the config file, which apply only together.
+    pub saved_resolution: [Option<c_int>; 2],
 
     /// Player control templates from config file (None = use C defaults).
     pub player1_control: Option<c_int>,
     pub player2_control: Option<c_int>,
+
+    /// Hosts, ports and input delay that network play starts with.
+    pub netplay: uqm_modes::supermelee::netplay::netconnection::Options,
 
     /// Non-zero if parsing failed.
     pub parse_error: bool,
@@ -161,8 +166,10 @@ impl Default for ParsedOptions {
             speech_volume_scale: 1.0,
             resolution_width: DEFAULT_RESOLUTION_WIDTH,
             resolution_height: DEFAULT_RESOLUTION_HEIGHT,
+            saved_resolution: [None; 2],
             player1_control: None,
             player2_control: None,
+            netplay: Default::default(),
             parse_error: false,
             automation_script: None,
             automation_output: None,
@@ -309,15 +316,25 @@ fn apply_int32_config(opts: &mut ParsedOptions, key: &str, vstr: &str) {
         return;
     };
     match key {
-        "reswidth" => opts.resolution_width = value,
-        "resheight" => opts.resolution_height = value,
-        "gamma" => opts.gamma = value as f32 / 1000.0,
-        "musicvol" => opts.music_volume_scale = value as f32 / 100.0,
-        "sfxvol" => opts.sfx_volume_scale = value as f32 / 100.0,
-        "speechvol" => opts.speech_volume_scale = value as f32 / 100.0,
+        "reswidth" => opts.saved_resolution[0] = Some(value),
+        "resheight" => opts.saved_resolution[1] = Some(value),
+        "gamma" => {
+            opts.gamma = if (30..=9900).contains(&value) {
+                value as f32 / 1000.0
+            } else {
+                ParsedOptions::default().gamma
+            };
+        }
+        "musicvol" => opts.music_volume_scale = value.clamp(0, 100) as f32 / 100.0,
+        "sfxvol" => opts.sfx_volume_scale = value.clamp(0, 100) as f32 / 100.0,
+        "speechvol" => opts.speech_volume_scale = value.clamp(0, 100) as f32 / 100.0,
         "player1control" => opts.player1_control = Some(value),
         "player2control" => opts.player2_control = Some(value),
         _ => {} // unknown key, skip
+    }
+    if let [Some(width), Some(height)] = opts.saved_resolution {
+        opts.resolution_width = width;
+        opts.resolution_height = height;
     }
 }
 
@@ -385,6 +402,7 @@ fn parse_args_into(args: &[String], opts: &mut ParsedOptions) {
     }
     apply_choice_arguments(&matches, opts);
     apply_scalar_arguments(&matches, opts);
+    apply_network_arguments(&matches, opts);
 }
 
 fn apply_display_arguments(matches: &clap::ArgMatches, opts: &mut ParsedOptions) {
@@ -580,6 +598,26 @@ fn apply_scalar_arguments(matches: &clap::ArgMatches, opts: &mut ParsedOptions) 
             opts.parse_error = true;
             1.0
         });
+    }
+}
+
+fn apply_network_arguments(matches: &clap::ArgMatches, opts: &mut ParsedOptions) {
+    use uqm_modes::supermelee::netplay::MAX_INPUT_DELAY;
+    let names = [("nethost1", "netport1"), ("nethost2", "netport2")];
+    for (peer, (host, port)) in opts.netplay.peer.iter_mut().zip(names) {
+        if let Some(host) = matches.get_one::<String>(host) {
+            peer.server = false;
+            peer.host.clone_from(host);
+        }
+        if let Some(port) = matches.get_one::<String>(port) {
+            peer.port.clone_from(port);
+        }
+    }
+    if let Some(v) = matches.get_one::<String>("netdelay") {
+        match v.parse() {
+            Ok(delay) if delay <= MAX_INPUT_DELAY => opts.netplay.input_delay = delay,
+            _ => opts.parse_error = true,
+        }
     }
 }
 
@@ -881,6 +919,63 @@ mod tests {
     }
 
     #[test]
+    fn network_play_options_are_accepted_and_listed_in_the_help() {
+        let help = build_command().render_long_help().to_string();
+        for (option, value) in [
+            ("--nethost1", "a.example"),
+            ("--netport1", "4000"),
+            ("--nethost2", "b.example"),
+            ("--netport2", "4001"),
+            ("--netdelay", "35"),
+        ] {
+            assert!(!parse(&["uqm", option, value]).parse_error, "{option}");
+            assert!(help.contains(option), "{option}");
+        }
+    }
+
+    #[test]
+    fn network_play_options_set_their_own_peer_and_leave_the_other_defaults() {
+        let peers = |args: &[&str]| {
+            parse(args)
+                .netplay
+                .peer
+                .map(|peer| (peer.server, peer.host, peer.port))
+        };
+        let peer = |server, host: &str, port: &str| (server, host.to_string(), port.to_string());
+        let default = peer(true, "localhost", "21837");
+        assert_eq!(peers(&["uqm"]), [default.clone(), default.clone()]);
+        assert_eq!(
+            peers(&["uqm", "--nethost1=a.example", "--netport2=4001"]),
+            [
+                peer(false, "a.example", "21837"),
+                peer(true, "localhost", "4001")
+            ]
+        );
+        assert_eq!(
+            peers(&["uqm", "--netport1=4000", "--nethost2=b.example"]),
+            [
+                peer(true, "localhost", "4000"),
+                peer(false, "b.example", "21837")
+            ]
+        );
+    }
+
+    #[test]
+    fn a_network_delay_outside_its_range_is_an_error() {
+        assert_eq!(parse(&["uqm"]).netplay.input_delay, 2);
+        for (value, delay) in [("0", 0), ("35", 35)] {
+            let opts = parse(&["uqm", &format!("--netdelay={value}")]);
+            assert!(!opts.parse_error, "{value}");
+            assert_eq!(opts.netplay.input_delay, delay);
+        }
+        for value in ["36", "-1", "", "2x"] {
+            let opts = parse(&["uqm", &format!("--netdelay={value}")]);
+            assert!(opts.parse_error, "{value:?}");
+            assert_eq!(opts.netplay.input_delay, 2, "{value:?}");
+        }
+    }
+
+    #[test]
     fn check_content_is_an_early_exit_mode_with_an_optional_explicit_path() {
         let opts = parse(&["uqm", "--check-content", "--contentdir=custom"]);
         assert_eq!(opts.run_mode, RunMode::CheckContent);
@@ -893,8 +988,8 @@ mod tests {
         let mut opts = ParsedOptions::default();
         // Verify config key parsing matches the real uqm.cfg format
         apply_config_value(&mut opts, "reswidth", "INT32:1920");
-        assert_eq!(opts.resolution_width, 1920);
         apply_config_value(&mut opts, "resheight", "INT32:1200");
+        assert_eq!(opts.resolution_width, 1920);
         assert_eq!(opts.resolution_height, 1200);
         apply_config_value(&mut opts, "fullscreen", "BOOLEAN:true");
         assert!(opts.fullscreen);
@@ -1048,6 +1143,56 @@ mod config_file_tests {
     }
 
     #[test]
+    fn saved_volumes_are_limited_to_the_slider_range() {
+        for (saved, expected) in [(-1, 0.0), (0, 0.0), (100, 1.0), (101, 1.0), (i32::MAX, 1.0)] {
+            let value = format!("INT32:{saved}");
+            let opts = applied(&[
+                ("musicvol", &value),
+                ("sfxvol", &value),
+                ("speechvol", &value),
+            ]);
+            assert_eq!(
+                [
+                    opts.music_volume_scale,
+                    opts.sfx_volume_scale,
+                    opts.speech_volume_scale
+                ],
+                [expected; 3],
+                "{saved}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_saved_gamma_outside_the_usable_range_is_ignored() {
+        for (saved, expected) in [
+            (i32::MIN, 1.0),
+            (0, 1.0),
+            (29, 1.0),
+            (30, 0.03),
+            (9900, 9.9),
+            (9901, 1.0),
+        ] {
+            let opts = applied(&[("gamma", &format!("INT32:{saved}"))]);
+            assert_eq!(opts.gamma, expected, "{saved}");
+        }
+        let opts = applied(&[("gamma", "INT32:1500"), ("gamma", "INT32:29")]);
+        assert_eq!(opts.gamma, 1.0, "the last entry decides");
+    }
+
+    #[test]
+    fn a_saved_width_or_height_alone_is_ignored() {
+        for key in ["reswidth", "resheight"] {
+            let opts = applied(&[(key, "INT32:1920")]);
+            assert_eq!(
+                (opts.resolution_width, opts.resolution_height),
+                (DEFAULT_RESOLUTION_WIDTH, DEFAULT_RESOLUTION_HEIGHT),
+                "{key}"
+            );
+        }
+    }
+
+    #[test]
     fn string_settings_choose_scaler_driver_and_quality() {
         let opts = applied(&[
             ("scaler", "STRING:xbrz4"),
@@ -1135,6 +1280,7 @@ mod config_file_tests {
         let opts = applied(&[
             ("fullscreen", "true"),
             ("fullscreen", "FLOAT:true"),
+            ("resheight", "INT32:1200"),
             ("reswidth", "INT32:wide"),
             ("reswidth", "INT32:"),
             ("nosuchkey", "BOOLEAN:true"),
@@ -1144,6 +1290,7 @@ mod config_file_tests {
         let defaults = ParsedOptions::default();
         assert_eq!(opts.fullscreen, defaults.fullscreen);
         assert_eq!(opts.resolution_width, defaults.resolution_width);
+        assert_eq!(opts.resolution_height, defaults.resolution_height);
         assert_eq!(opts.player1_control, None);
     }
 
@@ -1200,9 +1347,14 @@ mod config_file_tests {
     #[test]
     #[serial]
     fn explicit_config_directory_controls_the_loaded_defaults() {
-        let _user_config = ConfigDir::with_file(Some("reswidth = INT32:1024\n"));
+        let _user_config =
+            ConfigDir::with_file(Some("reswidth = INT32:1024\nresheight = INT32:768\n"));
         let explicit = tempfile::tempdir().unwrap();
-        std::fs::write(explicit.path().join("uqm.cfg"), "reswidth = INT32:800\n").unwrap();
+        std::fs::write(
+            explicit.path().join("uqm.cfg"),
+            "reswidth = INT32:800\nresheight = INT32:600\n",
+        )
+        .unwrap();
         let opts = load_config_defaults(Some(explicit.path().to_str().unwrap()));
         assert_eq!(opts.resolution_width, 800);
     }

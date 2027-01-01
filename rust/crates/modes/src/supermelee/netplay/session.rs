@@ -90,6 +90,17 @@ impl NetplaySession {
     pub fn with_net(net: impl uqm_engine::host::Net + 'static) -> Self {
         Self(std::rc::Rc::new(SessionCore::new(Box::new(net))))
     }
+    pub fn with_options(options: Options) -> Self {
+        let mut session = Self::default();
+        *session.options_mut() = options;
+        session
+    }
+    /// Carry the player's choices to the next visit. A replay's peer is not one.
+    pub(crate) fn keep_options(&self, kept: &mut Options) {
+        if self.replay_remote_player.is_none() {
+            kept.clone_from(&self.options);
+        }
+    }
     pub(crate) fn configure_peer(&mut self, side: usize, server: bool, port: u16) {
         let core = std::rc::Rc::get_mut(&mut self.0)
             .unwrap_or_else(|| panic!("menu exclusively owns the session"));
@@ -192,6 +203,25 @@ mod tests {
             || panic!("native wait polled"),
             || panic!("native wait yielded")
         ));
+    }
+    #[test]
+    fn dialog_changes_are_kept_for_the_next_visit_but_a_replay_peer_is_not() {
+        let mut kept = Options {
+            input_delay: 5,
+            ..Default::default()
+        };
+        let mut session = NetplaySession::with_options(kept.clone());
+        session.options_mut().peer[0].host = "remote.example".into();
+        session.keep_options(&mut kept);
+        assert_eq!(kept.peer[0].host, "remote.example");
+        assert_eq!(kept.input_delay, 5);
+
+        let mut replay = NetplaySession::with_options(kept.clone());
+        replay.configure_peer(0, true, 0);
+        replay.keep_options(&mut kept);
+        assert_eq!(kept.peer[0].host, "remote.example");
+        assert_eq!(kept.peer[0].port, "21837");
+        assert_eq!(kept.input_delay, 5);
     }
     #[test]
     fn configured_endpoint_text_remains_owned_by_the_session() {

@@ -261,6 +261,41 @@ fn add_replay_options(command: Command) -> Command {
         )
 }
 
+/// The network play host, port and input delay options.
+fn add_network_options(command: Command) -> Command {
+    command
+        .arg(
+            Arg::new("nethost1")
+                .long("nethost1")
+                .value_name("HOSTNAME")
+                .help("Server to connect to for player 1 (bottom)"),
+        )
+        .arg(
+            Arg::new("netport1")
+                .long("netport1")
+                .value_name("PORT")
+                .help("Port to connect to or listen on for player 1 (bottom)"),
+        )
+        .arg(
+            Arg::new("nethost2")
+                .long("nethost2")
+                .value_name("HOSTNAME")
+                .help("Server to connect to for player 2 (top)"),
+        )
+        .arg(
+            Arg::new("netport2")
+                .long("netport2")
+                .value_name("PORT")
+                .help("Port to connect to or listen on for player 2 (top)"),
+        )
+        .arg(
+            Arg::new("netdelay")
+                .long("netdelay")
+                .value_name("FRAMES")
+                .help("Frames to delay network input, 0 to 35"),
+        )
+}
+
 /// The automation script and output options.
 fn add_automation_options(command: Command) -> Command {
     command
@@ -294,9 +329,9 @@ fn add_native_window_proof(command: Command) -> Command {
 }
 
 pub(super) fn build(command: Command) -> Command {
-    add_native_window_proof(add_automation_options(add_replay_options(
-        add_long_display_options(add_misc_short_options(add_short_options(
-            add_display_effects(add_base_options(command)),
+    add_native_window_proof(add_automation_options(add_network_options(
+        add_replay_options(add_long_display_options(add_misc_short_options(
+            add_short_options(add_display_effects(add_base_options(command))),
         ))),
     )))
 }
