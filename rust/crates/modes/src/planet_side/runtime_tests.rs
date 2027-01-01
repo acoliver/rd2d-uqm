@@ -931,7 +931,7 @@ fn continue_after_lifecycle_renders_before_sleeping() {
         ship: Ship::default(),
     };
 
-    let step = continue_after_lifecycle(cx, io, &session, &mut adapters, Tick(7));
+    let step = continue_after_lifecycle(cx, io, &mut session, &mut adapters, Tick(7));
 
     assert_eq!(step, Ok(RuntimeStep::Continue));
     assert_eq!(adapters.graphics.0.len(), 1, "the frame is presented");
@@ -1006,4 +1006,110 @@ fn run_lander_simulation_reports_an_abort_without_presenting_a_frame() {
         adapters.graphics.0.is_empty(),
         "an aborted frame presents nothing"
     );
+}
+
+struct LightningCollision(Option<u32>);
+
+impl PlanetSideCollision for LightningCollision {
+    fn contacts(
+        &mut self,
+        _: &LanderState,
+        _: &mut uqm_engine::math::RandomContext,
+    ) -> Result<Vec<CollisionContact>, AdapterError> {
+        Ok(Vec::new())
+    }
+
+    fn step_world(
+        &mut self,
+        _: &LanderState,
+        _: super::super::world::HazardChances,
+        _: &mut uqm_engine::math::RandomContext,
+    ) -> Result<WorldStepResult, AdapterError> {
+        Ok(WorldStepResult {
+            lightning_hit: self.0,
+            ..WorldStepResult::default()
+        })
+    }
+}
+
+fn run_lightning_frame(
+    fitted_shield: bool,
+    crew: u8,
+    roll: u32,
+) -> (PlanetSideSession, Graphics, Audio) {
+    let mut observer = uqm_engine::observe::Unobserved;
+    let io = &mut uqm_engine::observe::Io {
+        observer: &mut observer,
+    };
+    let mut owner = uqm_engine::Game::new();
+    let mut battle = uqm_engine::battle::Battle::new();
+    let cx = &mut uqm_engine::battle::Cx::new(&mut battle, &mut owner.world, &mut owner.kernel);
+    let mut session = session();
+    session.lander.crew = CrewCount::new(crew);
+    if fitted_shield {
+        session.lander.upgrades.shields = super::super::model::ShieldSet::from_bits(
+            super::super::hazards::HazardKind::Lightning.shield_bit(),
+        );
+    }
+    let mut adapters = RuntimeAdapters {
+        input: Input(FrameInput::default()),
+        collision: LightningCollision(Some(roll)),
+        graphics: Graphics::default(),
+        audio: Audio::default(),
+        clock: Clock::default(),
+        ship: Ship::default(),
+    };
+    assert_eq!(
+        run_frame(cx, io, &mut session, &mut adapters, 1),
+        Ok(RuntimeStep::Continue)
+    );
+    (session, adapters.graphics, adapters.audio)
+}
+
+#[test]
+#[serial_test::serial]
+fn lightning_through_run_frame_damages_once_and_renders_unshielded_flash() {
+    let (session, graphics, audio) = run_lightning_frame(false, 12, 99);
+    assert_eq!(session.lander.crew, CrewCount::new(11));
+    assert_eq!(audio.0, [SoundCue::LanderInjured]);
+    assert_eq!(
+        graphics.0[0].damage_flash,
+        Some(super::super::session::DamageFlash {
+            remaining_frames: 5,
+            shielded: false,
+        })
+    );
+}
+
+#[test]
+#[serial_test::serial]
+fn lightning_shield_blocks_a_roll_below_ninety_five_and_renders_shielded_flash() {
+    let (session, graphics, audio) = run_lightning_frame(true, 12, 94);
+    assert_eq!(session.lander.crew, CrewCount::new(12));
+    assert!(!audio.0.contains(&SoundCue::LanderInjured));
+    assert_eq!(
+        graphics.0[0].damage_flash,
+        Some(super::super::session::DamageFlash {
+            remaining_frames: 5,
+            shielded: true,
+        })
+    );
+}
+
+#[test]
+#[serial_test::serial]
+fn lightning_shield_does_not_block_a_roll_of_ninety_five() {
+    let (session, _, audio) = run_lightning_frame(true, 12, 95);
+    assert_eq!(session.lander.crew, CrewCount::new(11));
+    assert_eq!(audio.0, [SoundCue::LanderInjured]);
+}
+
+#[test]
+#[serial_test::serial]
+fn last_crew_lightning_begins_explosion_and_clears_flash() {
+    let (session, graphics, audio) = run_lightning_frame(false, 1, 0);
+    assert_eq!(session.phase, SessionPhase::Explosion);
+    assert!(audio.0.contains(&SoundCue::Destroyed));
+    assert_eq!(session.damage_flash, None);
+    assert_eq!(graphics.0[0].damage_flash, None);
 }

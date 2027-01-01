@@ -83,6 +83,13 @@ pub enum SessionOutcome {
     Aborted,
 }
 
+/// Active lander damage or shield flash for the current rendered frame.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DamageFlash {
+    pub remaining_frames: u8,
+    pub shielded: bool,
+}
+
 /// Complete deterministic state of one lander trip.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PlanetSideSession {
@@ -100,6 +107,8 @@ pub struct PlanetSideSession {
     /// Number of frames in the return graphic (`LanderFrame[6]`). Zero means
     /// the return animation is skipped.
     pub return_frame_count: u16,
+    /// Active lander damage or shield flash.
+    pub damage_flash: Option<DamageFlash>,
     settled: Option<SessionOutcome>,
 }
 
@@ -115,6 +124,7 @@ impl PlanetSideSession {
             animation: LifecycleAnimation::default(),
             launch_frame_count: 0,
             return_frame_count: 0,
+            damage_flash: None,
             settled: None,
         }
     }

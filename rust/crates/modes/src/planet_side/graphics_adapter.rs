@@ -91,13 +91,13 @@ impl SurfaceFrameRegistry {
                 continue;
             };
             frame.index = match entity.kind {
-                SurfaceEntityKind::Hazard(super::hazards::HazardKind::Earthquake) => {
+                SurfaceEntityKind::Hazard(super::entities::SurfaceHazard::Earthquake) => {
                     12_u16.saturating_sub(remaining / 3).min(12)
                 }
-                SurfaceEntityKind::Hazard(super::hazards::HazardKind::Lava) => {
+                SurfaceEntityKind::Hazard(super::entities::SurfaceHazard::Lava { .. }) => {
                     frame.index.saturating_add(1)
                 }
-                SurfaceEntityKind::Hazard(super::hazards::HazardKind::Lightning) => {
+                SurfaceEntityKind::Hazard(super::entities::SurfaceHazard::Lightning { .. }) => {
                     frame.index.wrapping_add(1) % 7
                 }
                 _ => continue,
@@ -151,18 +151,7 @@ impl PlanetSideGraphics for CffiPlanetSideGraphics<'_> {
                 &self.surface.borrow(),
                 snapshot.lander.position,
             );
-            let (graphic, index) = select_lander_graphic(
-                snapshot.phase,
-                snapshot.lander.facing,
-                snapshot.animation_frame,
-            );
-            self.drawing.planet.draw_stamp(
-                &self.assets.graphic(graphic).wrapped_frame(index),
-                CPoint {
-                    x: LANDER_SCREEN_X as i16,
-                    y: LANDER_SCREEN_Y as i16 + snapshot.lifecycle_offset() as i16,
-                },
-            );
+            draw_lander(&self.drawing.planet, self.assets, snapshot);
         });
         self.drawing.radar.with_batch(|| {
             let lander = self.assets.graphic(super::resources::LanderGraphic::Lander);
@@ -213,6 +202,7 @@ fn damage_color(remaining: u8) -> uqm_engine::graphics::geometry::Color {
         3 => (31, 14, 0),
         2 => (31, 7, 0),
         1 => (27, 0, 0),
+        0 => (31, 31, 31),
         _ => unreachable!("damage flash has seven colors"),
     };
     uqm_engine::graphics::geometry::Color {
@@ -250,6 +240,44 @@ fn select_lander_graphic(
         }
         _ => (LanderGraphic::Lander, u16::from(facing)),
     }
+}
+/// Draw the lander and its short damage or shield flash.
+pub fn draw_lander(context: &ContextLease, assets: &PlanetSideAssets, snapshot: &RenderSnapshot) {
+    let (graphic, index) = select_lander_graphic(
+        snapshot.phase,
+        snapshot.lander.facing,
+        snapshot.animation_frame,
+    );
+    let lander = assets.graphic(graphic).wrapped_frame(index);
+    let origin = CPoint {
+        x: LANDER_SCREEN_X as i16,
+        y: LANDER_SCREEN_Y as i16 + snapshot.lifecycle_offset() as i16,
+    };
+    let flashing_phase = matches!(
+        snapshot.phase,
+        super::session::SessionPhase::Active | super::session::SessionPhase::TakingOff
+    );
+    if flashing_phase {
+        if let Some(flash) = snapshot.damage_flash {
+            if flash.shielded {
+                if flash.remaining_frames > 0 {
+                    let shield = assets
+                        .graphic(super::resources::LanderGraphic::Shield)
+                        .wrapped_frame(index);
+                    context.draw_filled_stamp_preserving_color(&shield, origin, damage_color(7));
+                }
+                context.draw_stamp(&lander, origin);
+            } else {
+                context.draw_filled_stamp_preserving_color(
+                    &lander,
+                    origin,
+                    damage_color(flash.remaining_frames),
+                );
+            }
+            return;
+        }
+    }
+    context.draw_stamp(&lander, origin);
 }
 
 // ---------------------------------------------------------------------------
@@ -677,3 +705,7 @@ mod tests {
         assert_eq!(count, 0);
     }
 }
+
+#[cfg(test)]
+#[path = "draw_lander_pixel_tests.rs"]
+mod draw_lander_pixel_tests;

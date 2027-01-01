@@ -49,8 +49,27 @@ pub enum SurfaceEntityKind {
         frame_index: u16,
     },
     Shot(Shot),
-    Hazard(HazardKind),
+    Hazard(SurfaceHazard),
     Explosion,
+}
+
+/// State needed to animate and reproduce environmental hazard behavior.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SurfaceHazard {
+    Earthquake,
+    Lightning { harmful: bool },
+    Lava { facing: u8, steps: u16 },
+}
+
+impl SurfaceHazard {
+    #[must_use]
+    pub const fn kind(self) -> HazardKind {
+        match self {
+            Self::Earthquake => HazardKind::Earthquake,
+            Self::Lightning { .. } => HazardKind::Lightning,
+            Self::Lava { .. } => HazardKind::Lava,
+        }
+    }
 }
 
 /// Entity state owned by a PlanetSide session.

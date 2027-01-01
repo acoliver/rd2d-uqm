@@ -14,7 +14,9 @@ use crate::battle::battle_types::{
 };
 
 use super::creatures::{CreatureBehavior, CreatureCatalog, CreatureKind, CreatureSpeed};
-use super::entities::{SurfaceEntity, SurfaceEntityId, SurfaceEntityKind, SurfaceWorld};
+use super::entities::{
+    SurfaceEntity, SurfaceEntityId, SurfaceEntityKind, SurfaceHazard, SurfaceWorld,
+};
 use super::geometry::{masks_intersect_wrapped, CollisionMask};
 use super::hazards::{hazard_chance, thermal_hazard_rating, HazardKind};
 use super::model::SurfacePoint;
@@ -122,11 +124,9 @@ const fn make_byte(lo: u8, hi: u8) -> u8 {
 /// One hazard spawn produced by the per-frame hazard gate.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct HazardSpawn {
-    pub kind: HazardKind,
+    pub kind: SurfaceHazard,
     pub position: SurfacePoint,
     pub life_span: u16,
-    /// Lava facing used for directional offspring spawning.
-    pub facing: u8,
 }
 
 /// Detailed result of the hazard chance gate (`BuildObjectList` head).
@@ -259,26 +259,6 @@ pub fn roll_ground_disaster(
         position,
         life_span: life_span.saturating_sub(1),
         facing,
-    }
-}
-
-/// Convert a `GroundDisasterSpawn` into a surface entity.
-#[must_use]
-pub fn ground_disaster_entity(spawn: GroundDisasterSpawn) -> SurfaceEntity {
-    SurfaceEntity {
-        kind: SurfaceEntityKind::Hazard(spawn.kind),
-        position: spawn.position,
-        finite_life: Some(spawn.life_span),
-    }
-}
-
-/// Convert a `LightningSpawn` into a surface entity.
-#[must_use]
-pub fn lightning_entity(spawn: LightningSpawn) -> SurfaceEntity {
-    SurfaceEntity {
-        kind: SurfaceEntityKind::Hazard(HazardKind::Lightning),
-        position: spawn.position,
-        finite_life: Some(spawn.life_span),
     }
 }
 
@@ -525,7 +505,9 @@ pub fn lightning_kills_crew(roll_mod_100: u32) -> bool {
 /// Request to insert a new entity into the world this frame.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SpawnRequest {
-    pub entity: SurfaceEntity,
+    pub hazard: SurfaceHazard,
+    pub position: SurfacePoint,
+    pub life_span: Option<u16>,
     pub cue: Option<super::hazards::SoundCue>,
 }
 
@@ -536,8 +518,8 @@ pub struct WorldStepEffects {
     pub spawns: Vec<SpawnRequest>,
     /// Sound cues in source order.
     pub sounds: Vec<super::hazards::SoundCue>,
-    /// Crew killed by lightning strikes this frame.
-    pub lightning_kills: u8,
+    /// Whether any harmful lightning strike hit the lander this frame.
+    pub lightning_hit: bool,
     /// IDs of creatures that were canned by shots this frame, with their new
     /// biological value. The caller swaps the entity kind.
     pub canned: Vec<(SurfaceEntityId, u16)>,
@@ -696,6 +678,44 @@ fn process_entity<M: MaskLookup, R: WorldRandom>(
                 *animation_wait -= 1;
             }
         }
+        SurfaceEntityKind::Hazard(hazard) => match hazard {
+            SurfaceHazard::Lightning { harmful: true } => {
+                if random.next() % 100 < LIGHTNING_KILL_PERCENT {
+                    effects.lightning_hit = true;
+                }
+                entity.position = lander_position;
+            }
+            SurfaceHazard::Lava { facing, steps } => {
+                *steps = steps.saturating_add(1);
+                if *steps == 5 && random.next() % 100 < 90 {
+                    let _position_value = random.next();
+                    let _facing_value = random.next();
+                    let turn = (random.next() % 3) as i8 - 1;
+                    let child_facing = normalize_facing(
+                        (i32::from(*facing) + i32::from(turn)).rem_euclid(64) as u16,
+                    ) as u8;
+                    let angle = facing_to_angle(u16::from(*facing));
+                    let mut position = SurfacePoint {
+                        x: entity.position.x + cosine(angle, 4),
+                        y: entity.position.y + sine(angle, 4),
+                    };
+                    position.y = position.y.clamp(0, WORLD_HEIGHT - 1);
+                    position.x = position.x.rem_euclid(WORLD_WIDTH);
+                    effects.spawns.push(SpawnRequest {
+                        hazard: SurfaceHazard::Lava {
+                            facing: child_facing,
+                            steps: 0,
+                        },
+                        position,
+                        life_span: entity
+                            .finite_life
+                            .map(|life| life.saturating_sub(1).saturating_add(*steps)),
+                        cue: None,
+                    });
+                }
+            }
+            _ => {}
+        },
         SurfaceEntityKind::Shot(shot) => {
             // Lifetime is tracked via finite_life; velocity integration below.
             let _ = shot;
@@ -874,10 +894,12 @@ pub fn hazard_spawns_for_frame(
     if gate.spawn_fire {
         let roll = roll_ground_disaster(random, HazardKind::Lava, lander, lava_frame_count);
         spawns.push(HazardSpawn {
-            kind: HazardKind::Lava,
+            kind: SurfaceHazard::Lava {
+                facing: roll.facing,
+                steps: 0,
+            },
             position: roll.position,
             life_span: roll.life_span,
-            facing: roll.facing,
         });
     }
     if gate.spawn_earthquake {
@@ -888,19 +910,19 @@ pub fn hazard_spawns_for_frame(
             earthquake_frame_count,
         );
         spawns.push(HazardSpawn {
-            kind: HazardKind::Earthquake,
+            kind: SurfaceHazard::Earthquake,
             position: roll.position,
             life_span: roll.life_span,
-            facing: roll.facing,
         });
     }
     if gate.spawn_lightning {
         let roll = roll_lightning(random, lander);
         spawns.push(HazardSpawn {
-            kind: HazardKind::Lightning,
-            position: roll.position,
+            kind: SurfaceHazard::Lightning {
+                harmful: roll.harmful,
+            },
+            position: if roll.harmful { lander } else { roll.position },
             life_span: roll.life_span,
-            facing: 0,
         });
     }
 
@@ -1769,9 +1791,9 @@ mod tests {
         let spawns =
             hazard_spawns_for_frame(&mut random, chances, SurfacePoint { x: 100, y: 100 }, 13, 7);
         assert_eq!(spawns.len(), 3);
-        assert!(matches!(spawns[0].kind, HazardKind::Lava));
-        assert!(matches!(spawns[1].kind, HazardKind::Earthquake));
-        assert!(matches!(spawns[2].kind, HazardKind::Lightning));
+        assert!(matches!(spawns[0].kind, SurfaceHazard::Lava { .. }));
+        assert!(matches!(spawns[1].kind, SurfaceHazard::Earthquake));
+        assert!(matches!(spawns[2].kind, SurfaceHazard::Lightning { .. }));
     }
 
     #[test]
@@ -2050,3 +2072,7 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+#[path = "hazard_behavior_tests.rs"]
+mod hazard_behavior_tests;

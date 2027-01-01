@@ -15,7 +15,7 @@ use super::model::SurfacePoint;
 use super::runtime::{AdapterError, CollisionContact, PlanetSideCollision, WorldStepResult};
 use super::simulation::{LanderState, Shot};
 use super::special_effects::{PickupContext, SpecialPickupEffects};
-use super::world::{self, HazardChances, WorldStepInputs};
+use super::world::{self, HazardChances, WorldRandom, WorldStepInputs};
 use std::collections::HashMap;
 use uqm_engine::{battle::Cx, observe::Io};
 
@@ -466,10 +466,25 @@ where
             )
         };
 
+        let lightning_hit = if effects.lightning_hit {
+            Some(
+                if lander
+                    .upgrades
+                    .shields
+                    .contains(HazardKind::Lightning.shield_bit())
+                {
+                    draws.next()
+                } else {
+                    0
+                },
+            )
+        } else {
+            None
+        };
         Ok(WorldStepResult {
             effects,
             hazard_spawns,
-            lightning_kills: 0,
+            lightning_hit,
         })
     }
 
@@ -506,19 +521,32 @@ where
 
         // Insert hazard spawns with synchronized visuals.
         for spawn in &result.hazard_spawns {
-            let visual = self.world_visuals.hazard_visual(spawn.kind)?;
+            let visual = self.world_visuals.hazard_visual(spawn.kind.kind())?;
             let entity = SurfaceEntity {
                 kind: SurfaceEntityKind::Hazard(spawn.kind),
                 position: spawn.position,
                 finite_life: Some(spawn.life_span),
             };
-            match spawn.kind {
+            match spawn.kind.kind() {
                 HazardKind::Earthquake => audio.play(cx.world, SoundCue::Earthquake)?,
                 HazardKind::Lightning => audio.play(cx.world, SoundCue::Lightning)?,
                 HazardKind::Lava => audio.play(cx.world, SoundCue::Lava)?,
                 HazardKind::Biological => {}
             }
             insert_surface_entity(&mut self.surface.borrow_mut(), entity, visual);
+        }
+
+        for request in &result.effects.spawns {
+            let visual = self.world_visuals.hazard_visual(request.hazard.kind())?;
+            let entity = SurfaceEntity {
+                kind: SurfaceEntityKind::Hazard(request.hazard),
+                position: request.position,
+                finite_life: request.life_span,
+            };
+            insert_surface_entity(&mut self.surface.borrow_mut(), entity, visual);
+            if let Some(cue) = request.cue {
+                audio.play(cx.world, cue)?;
+            }
         }
 
         // Remove expired entities from all registries.
@@ -552,7 +580,10 @@ fn classify(kind: &SurfaceEntityKind) -> Option<LanderCollision> {
         SurfaceEntityKind::CannedCreature { value, .. } => {
             Some(LanderCollision::CannedBiological { value: *value })
         }
-        SurfaceEntityKind::Hazard(hazard) => Some(LanderCollision::NaturalHazard(*hazard)),
+        SurfaceEntityKind::Hazard(hazard) => match hazard {
+            super::entities::SurfaceHazard::Lightning { .. } => None,
+            _ => Some(LanderCollision::NaturalHazard(hazard.kind())),
+        },
         SurfaceEntityKind::Shot(_) | SurfaceEntityKind::Explosion => None,
     }
 }
@@ -1376,7 +1407,7 @@ mod tests {
     fn missed_hazard_gate_does_not_consume_shield_roll() {
         let mut world = SurfaceWorld::new();
         let id = world.insert(SurfaceEntity {
-            kind: SurfaceEntityKind::Hazard(HazardKind::Earthquake),
+            kind: SurfaceEntityKind::Hazard(super::super::entities::SurfaceHazard::Earthquake),
             position: SurfacePoint::default(),
             finite_life: Some(1),
         });
@@ -2101,5 +2132,67 @@ mod tests {
             assert_eq!(adapter.surface.borrow().world.get(id).is_none(), accepted);
             assert_eq!(adapter.persistence.to_masks(), [0, 0, u32::from(accepted)]);
         }
+    }
+
+    struct NoSound(Vec<SoundCue>);
+
+    impl super::super::runtime::PlanetSideAudio for NoSound {
+        fn play(&mut self, _: &uqm_engine::World, cue: SoundCue) -> Result<(), AdapterError> {
+            self.0.push(cue);
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn applying_lava_spawn_registers_entity_frame_and_mask_without_sound() {
+        let mut observer = uqm_engine::observe::Unobserved;
+        let io = &mut uqm_engine::observe::Io {
+            observer: &mut observer,
+        };
+        let mut owner = uqm_engine::Game::new();
+        let mut battle = uqm_engine::battle::Battle::new();
+        let cx = &mut uqm_engine::battle::Cx::new(&mut battle, &mut owner.world, &mut owner.kernel);
+        let mut adapter = test_adapter(super::super::assembly::share_surface(
+            super::super::assembly::SurfaceAssembly {
+                world: SurfaceWorld::new(),
+                generated: Vec::new(),
+                frames: super::super::graphics_adapter::SurfaceFrameRegistry::default(),
+                masks: SurfaceMasks::new((0..16).map(|_| solid()).collect()).unwrap(),
+            },
+        ));
+        let mut audio = NoSound(Vec::new());
+        let result = WorldStepResult {
+            effects: super::super::world::WorldStepEffects {
+                spawns: vec![super::super::world::SpawnRequest {
+                    hazard: super::super::entities::SurfaceHazard::Lava {
+                        facing: 3,
+                        steps: 0,
+                    },
+                    position: SurfacePoint { x: 21, y: 34 },
+                    life_span: Some(20),
+                    cue: None,
+                }],
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        adapter
+            .apply_world_step(cx, io, &result, &mut audio)
+            .unwrap();
+        let surface = adapter.surface.borrow();
+        assert_eq!(surface.world.len(), 1);
+        let (id, entity) = surface.world.iter().next().unwrap();
+        assert!(matches!(
+            entity.kind,
+            super::super::entities::SurfaceEntityKind::Hazard(
+                super::super::entities::SurfaceHazard::Lava {
+                    facing: 3,
+                    steps: 0
+                }
+            )
+        ));
+        assert!(surface.frames.get(id).is_some());
+        assert!(surface.masks.entity_mask(id).is_some());
+        assert!(audio.0.is_empty());
     }
 }

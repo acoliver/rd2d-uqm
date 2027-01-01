@@ -5,7 +5,7 @@ use super::collision::{
 };
 use super::entities::SurfaceEntityId;
 use super::hazards::SoundCue;
-use super::session::{PlanetSideSession, SessionOutcome, SessionPhase, ShipDelta};
+use super::session::{DamageFlash, PlanetSideSession, SessionOutcome, SessionPhase, ShipDelta};
 use super::simulation::{self, FrameInput, LanderState, Shot, SimulationEffect, TickResult};
 use super::special_effects::SpecialPickupEffects;
 use super::world::{HazardChances, HazardSpawn, WorldStepEffects};
@@ -29,6 +29,7 @@ pub struct RenderSnapshot {
     pub animation_frame: u16,
     /// Vertical offset for landing/takeoff transitions (≤ 0).
     pub lifecycle_offset: i32,
+    pub damage_flash: Option<DamageFlash>,
 }
 
 impl RenderSnapshot {
@@ -85,8 +86,8 @@ pub struct WorldStepResult {
     pub effects: WorldStepEffects,
     /// Hazard spawns produced this frame, ready for entity insertion.
     pub hazard_spawns: Vec<HazardSpawn>,
-    /// Crew killed by lightning strikes this frame.
-    pub lightning_kills: u8,
+    /// A harmful lightning strike hit and the optional fitted-shield roll.
+    pub lightning_hit: Option<u32>,
 }
 
 /// Collision geometry and interaction adapter. Gameplay resolution stays in
@@ -293,7 +294,7 @@ where
 fn continue_after_lifecycle<I, C, G, A, K, S>(
     cx: &mut Cx<'_>,
     io: &mut Io<'_>,
-    session: &PlanetSideSession,
+    session: &mut PlanetSideSession,
     adapters: &mut RuntimeAdapters<I, C, G, A, K, S>,
     deadline: Tick,
 ) -> Result<RuntimeStep, RuntimeError>
@@ -317,6 +318,7 @@ where
     A: PlanetSideAudio,
 {
     session.phase = SessionPhase::Explosion;
+    session.damage_flash = None;
     session.animation.reset();
     adapters.audio.play(cx.world, SoundCue::Destroyed)?;
     Ok(())
@@ -462,15 +464,28 @@ where
         .collision
         .apply_world_step(cx, io, &world_result, &mut adapters.audio)?;
 
-    if world_result.lightning_kills == 0 {
+    let Some(shield_roll) = world_result.lightning_hit else {
         return Ok(None);
+    };
+    let damage = super::hazards::apply_crew_damage(
+        session.lander.crew,
+        session.lander.upgrades.shields,
+        super::hazards::HazardKind::Lightning,
+        shield_roll,
+    );
+    session.lander.crew = damage.crew;
+    if damage.damage_flash_frames > 0 {
+        session.damage_flash = Some(DamageFlash {
+            remaining_frames: damage.damage_flash_frames,
+            shielded: damage.shield_hit,
+        });
     }
-
-    session.lander.crew.lose(world_result.lightning_kills);
+    for cue in damage.sounds {
+        adapters.audio.play(cx.world, cue)?;
+    }
     if session.lander.crew.get() > 0 {
         return Ok(None);
     }
-
     begin_explosion(cx, io, session, adapters)?;
     continue_after_lifecycle(cx, io, session, adapters, deadline).map(Some)
 }
@@ -506,6 +521,14 @@ where
             contact.collision,
             contact.rolls,
         );
+        if let CollisionOutcome::CrewDamage(damage) = &outcome {
+            if damage.damage_flash_frames > 0 {
+                session.damage_flash = Some(DamageFlash {
+                    remaining_frames: damage.damage_flash_frames,
+                    shielded: damage.shield_hit,
+                });
+            }
+        }
         execute_collision_effects(cx, io, &mut adapters.audio, &outcome)?;
         let effects =
             adapters
@@ -525,6 +548,17 @@ where
     Ok(None)
 }
 
+fn next_damage_flash(session: &mut PlanetSideSession) -> Option<DamageFlash> {
+    let mut flash = session.damage_flash?;
+    if flash.remaining_frames == 0 {
+        session.damage_flash = None;
+        return None;
+    }
+    flash.remaining_frames -= 1;
+    session.damage_flash = Some(flash);
+    Some(flash)
+}
+
 /// Present an ordinary gameplay frame.
 ///
 /// The cargo meters are rendered from current levels so the life meter visibly
@@ -532,7 +566,7 @@ where
 fn render_active_frame<I, C, G, A, K, S>(
     cx: &mut Cx<'_>,
     io: &mut Io<'_>,
-    session: &PlanetSideSession,
+    session: &mut PlanetSideSession,
     adapters: &mut RuntimeAdapters<I, C, G, A, K, S>,
     deadline: Tick,
 ) -> Result<RuntimeStep, RuntimeError>
@@ -540,6 +574,7 @@ where
     G: PlanetSideGraphics,
     K: PlanetSideClock,
 {
+    let damage_flash = next_damage_flash(session);
     adapters.graphics.render(
         cx,
         &RenderSnapshot {
@@ -549,6 +584,7 @@ where
             biological_level: session.biological.level(),
             animation_frame: 0,
             lifecycle_offset: 0,
+            damage_flash,
         },
     )?;
     adapters.clock.sleep_until(io, deadline)?;
@@ -605,12 +641,13 @@ where
 fn render_lifecycle<I, C, G, A, K, S>(
     cx: &mut Cx<'_>,
     _io: &mut Io<'_>,
-    session: &PlanetSideSession,
+    session: &mut PlanetSideSession,
     adapters: &mut RuntimeAdapters<I, C, G, A, K, S>,
 ) -> Result<(), RuntimeError>
 where
     G: PlanetSideGraphics,
 {
+    let damage_flash = next_damage_flash(session);
     let offset = match session.phase {
         SessionPhase::Landing => session.animation.landing_offset(),
         SessionPhase::TakingOff => session.animation.takeoff_offset(),
@@ -625,6 +662,7 @@ where
             biological_level: session.biological.level(),
             animation_frame: session.animation.frame(),
             lifecycle_offset: offset,
+            damage_flash,
         },
     )?;
     Ok(())
@@ -674,3 +712,7 @@ mod tests;
 #[cfg(test)]
 #[path = "runtime_settlement_tests.rs"]
 mod settlement_tests;
+
+#[cfg(test)]
+#[path = "flash_behavior_tests.rs"]
+mod flash_behavior_tests;
