@@ -9,9 +9,16 @@ use super::frames::{InputState, Target};
 pub const START_BIT: i32 = 0x100;
 pub const COUNT_MASK: i32 = 0xFF;
 
-#[derive(Debug, Default)]
+#[derive(Debug, Clone)]
+struct Binding {
+    target: Target,
+    // A late key-up after a setup flush must not release another alternate.
+    presses: i32,
+}
+
+#[derive(Debug, Default, Clone)]
 pub struct KeyboardBindings {
-    bindings: HashMap<i32, Vec<Target>>,
+    bindings: HashMap<i32, Vec<Binding>>,
 }
 
 impl KeyboardBindings {
@@ -22,27 +29,36 @@ impl KeyboardBindings {
     /// Bind `keycode` to `target`; `false` when that exact binding exists.
     pub fn add_binding(&mut self, keycode: i32, target: Target) -> bool {
         let targets = self.bindings.entry(keycode).or_default();
-        if targets.contains(&target) {
+        if targets.iter().any(|binding| binding.target == target) {
             return false;
         }
-        targets.push(target);
+        targets.push(Binding { target, presses: 0 });
         true
     }
 
-    pub fn remove_binding(&mut self, keycode: i32, target: Target) -> bool {
+    pub fn remove_binding(&mut self, keycode: i32, target: Target, state: &mut InputState) -> bool {
         let Some(targets) = self.bindings.get_mut(&keycode) else {
             return false;
         };
-        let before = targets.len();
-        targets.retain(|bound| *bound != target);
-        let removed = targets.len() != before;
+        let Some(index) = targets.iter().position(|binding| binding.target == target) else {
+            return false;
+        };
+        *state.slot(target) -= targets.remove(index).presses;
         if targets.is_empty() {
             self.bindings.remove(&keycode);
         }
-        removed
+        true
     }
 
     pub fn clear(&mut self) {
+        self.bindings.clear();
+    }
+
+    /// Unlike teardown, live clearing must release each held contribution.
+    pub fn release_and_clear(&mut self, state: &mut InputState) {
+        for binding in self.bindings.values().flatten() {
+            *state.slot(binding.target) -= binding.presses;
+        }
         self.bindings.clear();
     }
 
@@ -54,25 +70,39 @@ impl KeyboardBindings {
         self.bindings.values().map(Vec::len).sum()
     }
 
-    pub fn targets(&self) -> impl Iterator<Item = Target> + '_ {
-        self.bindings.values().flatten().copied()
+    pub fn reset_states(&mut self, state: &mut InputState) {
+        for binding in self.bindings.values_mut().flatten() {
+            binding.presses = 0;
+            *state.slot(binding.target) = 0;
+        }
+    }
+
+    /// Forget held ownership for one target without changing other targets.
+    pub fn reconcile_target(&mut self, target: Target) {
+        for binding in self.bindings.values_mut().flatten() {
+            if binding.target == target {
+                binding.presses = 0;
+            }
+        }
     }
 
     /// Count the press and mark it as the frame's start.
-    pub fn handle_key_down(&self, keycode: i32, state: &mut InputState) {
-        for &target in self.bindings.get(&keycode).into_iter().flatten() {
-            let slot = state.slot(target);
-            *slot = (*slot + 1) | START_BIT;
+    pub fn handle_key_down(&mut self, keycode: i32, state: &mut InputState) {
+        for binding in self.bindings.get_mut(&keycode).into_iter().flatten() {
+            let slot = state.slot(binding.target);
+            if *slot & COUNT_MASK < COUNT_MASK {
+                binding.presses += 1;
+                *slot = (*slot + 1) | START_BIT;
+            }
         }
     }
 
     /// Count the release, keeping the start bit.
-    pub fn handle_key_up(&self, keycode: i32, state: &mut InputState) {
-        for &target in self.bindings.get(&keycode).into_iter().flatten() {
-            let slot = state.slot(target);
-            let count = *slot & COUNT_MASK;
-            if count > 0 {
-                *slot = (count - 1) | (*slot & START_BIT);
+    pub fn handle_key_up(&mut self, keycode: i32, state: &mut InputState) {
+        for binding in self.bindings.get_mut(&keycode).into_iter().flatten() {
+            if binding.presses > 0 {
+                binding.presses -= 1;
+                *state.slot(binding.target) -= 1;
             }
         }
     }
@@ -81,7 +111,6 @@ impl KeyboardBindings {
 #[cfg(test)]
 mod tests {
     use super::*;
-
     const A: Target = Target::Menu(0);
     const B: Target = Target::Menu(1);
 
@@ -98,12 +127,13 @@ mod tests {
     #[test]
     fn removing_one_target_keeps_the_others() {
         let mut bindings = KeyboardBindings::new();
+        let mut state = InputState::default();
         bindings.add_binding(32, A);
         bindings.add_binding(32, B);
-        assert!(bindings.remove_binding(32, A));
-        assert!(!bindings.remove_binding(32, A));
+        assert!(bindings.remove_binding(32, A, &mut state));
+        assert!(!bindings.remove_binding(32, A, &mut state));
         assert!(bindings.has_bindings(32));
-        assert!(bindings.remove_binding(32, B));
+        assert!(bindings.remove_binding(32, B, &mut state));
         assert!(!bindings.has_bindings(32));
     }
 
@@ -133,7 +163,7 @@ mod tests {
 
     #[test]
     fn unbound_keys_change_nothing() {
-        let bindings = KeyboardBindings::new();
+        let mut bindings = KeyboardBindings::new();
         let mut state = InputState::default();
         bindings.handle_key_down(32, &mut state);
         bindings.handle_key_up(32, &mut state);

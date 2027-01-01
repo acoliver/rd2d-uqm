@@ -324,16 +324,20 @@ fn joystick_events_drive_bindings_and_only_deliberate_moves_become_gestures() {
         value,
     };
     process_input_event(&driver.controls, crate::host::platform(), &button(true));
-    assert_eq!(driver.menu(3), 1);
+    assert_eq!(driver.menu(3), 0x101);
     assert_eq!(
         driver.controls.vcontrol(|vc| vc.last_gesture()),
         Some(Gesture::JoyButton { port: 0, button: 1 })
     );
     process_input_event(&driver.controls, crate::host::platform(), &button(false));
-    assert_eq!(driver.menu(3), 0);
+    assert_eq!(driver.menu(3), 0x100);
     driver.controls.vcontrol(|vc| vc.clear_gesture());
     process_input_event(&driver.controls, crate::host::platform(), &axis(-12000));
-    assert_eq!(driver.menu(4), 1, "past the dead zone it drives the word");
+    assert_eq!(
+        driver.menu(4),
+        0x101,
+        "past the dead zone it drives the word"
+    );
     assert_eq!(driver.controls.vcontrol(|vc| vc.last_gesture()), None);
     process_input_event(&driver.controls, crate::host::platform(), &axis(-20000));
     assert_eq!(
@@ -492,6 +496,71 @@ impl crate::host::JoystickDevice for TestPad {
     fn info(&self) -> &crate::host::JoystickInfo {
         &self.0
     }
+}
+
+#[test]
+#[serial]
+fn rebinding_captures_cardinal_hat_tap_before_center_release_in_same_poll() {
+    let mut bindings = Bindings::default();
+    use super::super::gesture::hat::UP;
+    bindings.put_string("keys.1.up.1", "key Up");
+    let driver = Driver {
+        controls: InputSession::default(),
+    };
+    install_controls(&driver.controls, &mut bindings, None, None);
+    driver
+        .controls
+        .register_device(Box::new(TestPad(crate::host::JoystickInfo {
+            instance: 45,
+            name: "Pad".into(),
+            axes: 0,
+            buttons: 0,
+            hats: 1,
+            sdl_order: true,
+        })));
+
+    driver.controls.vcontrol(|vc| {
+        assert!(vc.bind(
+            Gesture::JoyHat {
+                port: 0,
+                hat: 0,
+                dir: UP
+            },
+            Target::Menu(3)
+        ));
+    });
+    let mut polled = false;
+    assert!(rebind_input_state(
+        &driver.controls,
+        &mut bindings,
+        0,
+        0,
+        0,
+        || {
+            assert!(!polled, "tap should be captured in one poll");
+            polled = true;
+            for (state, expected) in [(UP, 0x101), (0, 0x100)] {
+                process_input_event(
+                    &driver.controls,
+                    crate::host::platform(),
+                    &HostEvent::JoyHat {
+                        port: 45,
+                        hat: 0,
+                        state,
+                    },
+                );
+                assert_eq!(driver.menu(3), expected);
+            }
+            true
+        }
+    ));
+
+    assert_eq!(control_name(&driver.controls, 0, 0, 0), "[J0 H0 1]");
+    assert_eq!(
+        bindings.string("keys.1.up.1").as_deref(),
+        Some("joystick 0 hat 0 up")
+    );
+    assert_eq!(driver.controls.immediate().key[0][0], 0);
 }
 
 /// A saved `flight.cfg` the SDL build wrote, in a user config directory over

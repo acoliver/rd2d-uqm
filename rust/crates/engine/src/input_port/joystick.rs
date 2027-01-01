@@ -2,27 +2,49 @@
 
 use super::frames::{InputState, Target};
 use super::gesture::hat;
+use super::keyboard::START_BIT;
 
-/// The control words one input drives.
-type Bindings = Vec<Target>;
+// A direct write can supersede one target while the physical input stays held.
+#[derive(Debug, Clone)]
+struct Binding {
+    target: Target,
+    contributing: bool,
+}
+
+type Bindings = Vec<Binding>;
 
 fn add_unique(bindings: &mut Bindings, target: Target) -> bool {
-    if bindings.contains(&target) {
+    if bindings.iter().any(|binding| binding.target == target) {
         return false;
     }
-    bindings.push(target);
+    bindings.push(Binding {
+        target,
+        contributing: false,
+    });
     true
 }
 
-fn remove(bindings: &mut Bindings, target: Target) -> bool {
-    let before = bindings.len();
-    bindings.retain(|bound| *bound != target);
-    bindings.len() != before
+fn remove(bindings: &mut Bindings, target: Target, state: &mut InputState) -> bool {
+    let Some(index) = bindings.iter().position(|binding| binding.target == target) else {
+        return false;
+    };
+    if bindings.remove(index).contributing {
+        *state.slot(target) -= 1;
+    }
+    true
 }
 
-fn adjust_all(bindings: &Bindings, state: &mut InputState, delta: i32) {
-    for &target in bindings {
-        *state.slot(target) += delta;
+fn set_active(bindings: &mut [Binding], state: &mut InputState, active: bool) {
+    for binding in bindings {
+        if binding.contributing != active {
+            let slot = state.slot(binding.target);
+            *slot = if active {
+                (*slot + 1) | START_BIT
+            } else {
+                *slot - 1
+            };
+            binding.contributing = active;
+        }
     }
 }
 
@@ -49,20 +71,16 @@ impl JoystickAxis {
             return;
         }
         match self.polarity {
-            -1 => adjust_all(&self.neg, state, -1),
-            1 => adjust_all(&self.pos, state, -1),
+            -1 => set_active(&mut self.neg, state, false),
+            1 => set_active(&mut self.pos, state, false),
             _ => (),
         }
         match next {
-            -1 => adjust_all(&self.neg, state, 1),
-            1 => adjust_all(&self.pos, state, 1),
+            -1 => set_active(&mut self.neg, state, true),
+            1 => set_active(&mut self.pos, state, true),
             _ => (),
         }
         self.polarity = next;
-    }
-
-    fn reset(&mut self, state: &mut InputState) {
-        self.handle_value(0, 10000, state);
     }
 }
 
@@ -77,12 +95,12 @@ pub struct JoystickHat {
 }
 
 impl JoystickHat {
-    fn directions(&self) -> [(u8, &Bindings); 4] {
+    fn directions(&mut self) -> [(u8, &mut Bindings); 4] {
         [
-            (hat::UP, &self.up),
-            (hat::DOWN, &self.down),
-            (hat::LEFT, &self.left),
-            (hat::RIGHT, &self.right),
+            (hat::UP, &mut self.up),
+            (hat::DOWN, &mut self.down),
+            (hat::LEFT, &mut self.left),
+            (hat::RIGHT, &mut self.right),
         ]
     }
 
@@ -98,17 +116,14 @@ impl JoystickHat {
 
     /// Update the bindings of every direction whose state changed.
     pub fn handle_value(&mut self, value: u8, state: &mut InputState) {
+        let last = self.last;
         for (bit, bindings) in self.directions() {
             let now = value & bit != 0;
-            if now != (self.last & bit != 0) {
-                adjust_all(bindings, state, if now { 1 } else { -1 });
+            if now != (last & bit != 0) {
+                set_active(bindings, state, now);
             }
         }
         self.last = value;
-    }
-
-    fn reset(&mut self, state: &mut InputState) {
-        self.handle_value(0, state);
     }
 }
 
@@ -168,9 +183,19 @@ impl Joystick {
             .is_some_and(|bindings| add_unique(bindings, target))
     }
 
-    pub fn remove_button_binding(&mut self, button: i32, target: Target) -> bool {
-        self.button_mut(button)
-            .is_some_and(|bindings| remove(bindings, target))
+    pub fn remove_button_binding(
+        &mut self,
+        button: i32,
+        target: Target,
+        state: &mut InputState,
+    ) -> bool {
+        let Ok(index) = usize::try_from(button) else {
+            return false;
+        };
+        let Some(bindings) = self.buttons.get_mut(index) else {
+            return false;
+        };
+        remove(bindings, target, state)
     }
 
     pub fn add_axis_binding(&mut self, axis: i32, polarity: i32, target: Target) -> bool {
@@ -186,17 +211,22 @@ impl Joystick {
         })
     }
 
-    pub fn remove_axis_binding(&mut self, axis: i32, polarity: i32, target: Target) -> bool {
-        self.axis_mut(axis).is_some_and(|axis| {
-            remove(
-                if polarity < 0 {
-                    &mut axis.neg
-                } else {
-                    &mut axis.pos
-                },
-                target,
-            )
-        })
+    pub fn remove_axis_binding(
+        &mut self,
+        axis: i32,
+        polarity: i32,
+        target: Target,
+        state: &mut InputState,
+    ) -> bool {
+        let Some(axis) = self.axis_mut(axis) else {
+            return false;
+        };
+        let bindings = if polarity < 0 {
+            &mut axis.neg
+        } else {
+            &mut axis.pos
+        };
+        remove(bindings, target, state)
     }
 
     pub fn add_hat_binding(&mut self, hat: i32, direction: u8, target: Target) -> bool {
@@ -205,10 +235,20 @@ impl Joystick {
             .is_some_and(|bindings| add_unique(bindings, target))
     }
 
-    pub fn remove_hat_binding(&mut self, hat: i32, direction: u8, target: Target) -> bool {
-        self.hat_mut(hat)
-            .and_then(|hat| hat.direction_mut(direction))
-            .is_some_and(|bindings| remove(bindings, target))
+    pub fn remove_hat_binding(
+        &mut self,
+        hat: i32,
+        direction: u8,
+        target: Target,
+        state: &mut InputState,
+    ) -> bool {
+        let Some(hat) = self.hat_mut(hat) else {
+            return false;
+        };
+        let Some(bindings) = hat.direction_mut(direction) else {
+            return false;
+        };
+        remove(bindings, target, state)
     }
 
     pub fn handle_button(&mut self, button: i32, pressed: bool, state: &mut InputState) {
@@ -217,7 +257,7 @@ impl Joystick {
         };
         if let Some(down) = self.buttons_down.get_mut(index) {
             if *down != pressed {
-                adjust_all(&self.buttons[index], state, if pressed { 1 } else { -1 });
+                set_active(&mut self.buttons[index], state, pressed);
                 *down = pressed;
             }
         }
@@ -236,19 +276,40 @@ impl Joystick {
         }
     }
 
-    /// Release every bound control and centre every axis and hat.
-    pub fn reset_all(&mut self, state: &mut InputState) {
-        for (index, down) in self.buttons_down.iter_mut().enumerate() {
-            if *down {
-                adjust_all(&self.buttons[index], state, -1);
-                *down = false;
+    fn bindings_mut(&mut self) -> impl Iterator<Item = &mut Binding> {
+        let axes = self
+            .axes
+            .iter_mut()
+            .flat_map(|axis| [&mut axis.neg, &mut axis.pos]);
+        let hats = self
+            .hats
+            .iter_mut()
+            .flat_map(|hat| hat.directions().map(|(_, bindings)| bindings));
+        self.buttons.iter_mut().chain(axes).chain(hats).flatten()
+    }
+
+    /// Forget only the overwritten contribution, keeping physical edges intact.
+    pub fn reconcile_target(&mut self, target: Target) {
+        for binding in self.bindings_mut() {
+            if binding.target == target {
+                binding.contributing = false;
             }
         }
-        for axis in &mut self.axes {
-            axis.reset(state);
+    }
+
+    /// Take back what this pad holds down, leaving other devices' presses.
+    pub fn release_all(&mut self, state: &mut InputState) {
+        for binding in self.bindings_mut() {
+            set_active(std::slice::from_mut(binding), state, false);
         }
-        for hat in &mut self.hats {
-            hat.reset(state);
+    }
+
+    /// Zero every bound control word. Inputs still held keep their physical
+    /// state, so they act again only after a release.
+    pub fn reset_all(&mut self, state: &mut InputState) {
+        for binding in self.bindings_mut() {
+            binding.contributing = false;
+            *state.slot(binding.target) = 0;
         }
     }
 
@@ -273,6 +334,7 @@ impl Joystick {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::input_port::keyboard::START_BIT;
 
     const A: Target = Target::Menu(0);
     const B: Target = Target::Menu(1);
@@ -284,6 +346,7 @@ mod tests {
     #[test]
     fn bindings_are_bounded_by_the_pad_and_unique() {
         let mut pad = pad(2, 3, 1);
+        let mut state = InputState::default();
         assert!(pad.add_button_binding(2, A));
         assert!(!pad.add_button_binding(2, A));
         assert!(!pad.add_button_binding(3, A));
@@ -293,10 +356,10 @@ mod tests {
         assert!(!pad.add_axis_binding(2, 1, A));
         assert!(pad.add_hat_binding(0, hat::UP, A));
         assert!(!pad.add_hat_binding(0, hat::RIGHT | hat::UP, A));
-        assert!(pad.remove_button_binding(2, A));
-        assert!(!pad.remove_button_binding(2, A));
-        assert!(pad.remove_axis_binding(1, -1, A));
-        assert!(pad.remove_hat_binding(0, hat::UP, A));
+        assert!(pad.remove_button_binding(2, A, &mut state));
+        assert!(!pad.remove_button_binding(2, A, &mut state));
+        assert!(pad.remove_axis_binding(1, -1, A, &mut state));
+        assert!(pad.remove_hat_binding(0, hat::UP, A, &mut state));
     }
 
     #[test]
@@ -305,11 +368,11 @@ mod tests {
         let mut state = InputState::default();
         pad.add_button_binding(2, A);
         pad.handle_button(2, true, &mut state);
-        assert_eq!(state.menu[0], 1);
+        assert_eq!(state.menu[0], START_BIT | 1);
         pad.handle_button(2, false, &mut state);
-        assert_eq!(state.menu[0], 0);
+        assert_eq!(state.menu[0], START_BIT);
         pad.handle_button(9, true, &mut state);
-        assert_eq!(state.menu[0], 0);
+        assert_eq!(state.menu[0], START_BIT);
     }
 
     #[test]
@@ -319,13 +382,13 @@ mod tests {
         pad.add_axis_binding(0, -1, A);
         pad.add_axis_binding(0, 1, B);
         pad.handle_axis(0, -15000, &mut state);
-        assert_eq!(state.menu[..2], [1, 0]);
+        assert_eq!(state.menu[..2], [START_BIT | 1, 0]);
         pad.handle_axis(0, 5000, &mut state);
-        assert_eq!(state.menu[..2], [0, 0]);
+        assert_eq!(state.menu[..2], [START_BIT, 0]);
         pad.handle_axis(0, 15000, &mut state);
-        assert_eq!(state.menu[..2], [0, 1]);
+        assert_eq!(state.menu[..2], [START_BIT, START_BIT | 1]);
         pad.handle_axis(0, -15000, &mut state);
-        assert_eq!(state.menu[..2], [1, 0]);
+        assert_eq!(state.menu[..2], [START_BIT | 1, START_BIT]);
     }
 
     #[test]
@@ -341,7 +404,7 @@ mod tests {
         pad.handle_axis(0, 15_000, &mut state);
         assert_eq!(state.menu[0], 0);
         pad.handle_axis(0, 25_000, &mut state);
-        assert_eq!(state.menu[0], 1);
+        assert_eq!(state.menu[0], START_BIT | 1);
     }
 
     #[test]
@@ -351,30 +414,52 @@ mod tests {
         pad.add_hat_binding(0, hat::UP, A);
         pad.add_hat_binding(0, hat::RIGHT, B);
         pad.handle_hat(0, hat::UP | hat::RIGHT, &mut state);
-        assert_eq!(state.menu[..2], [1, 1]);
+        assert_eq!(state.menu[..2], [START_BIT | 1; 2]);
         pad.handle_hat(0, hat::RIGHT, &mut state);
-        assert_eq!(state.menu[..2], [0, 1]);
+        assert_eq!(state.menu[..2], [START_BIT, START_BIT | 1]);
         pad.handle_hat(0, 0, &mut state);
-        assert_eq!(state.menu[..2], [0, 0]);
+        assert_eq!(state.menu[..2], [START_BIT; 2]);
     }
 
     #[test]
-    fn reset_releases_everything_and_centres_axes_and_hats() {
+    fn after_a_reset_held_controls_act_again_only_once_released() {
         let mut pad = pad(1, 1, 1);
         let mut state = InputState::default();
         pad.add_button_binding(0, A);
         pad.add_axis_binding(0, 1, B);
         pad.add_hat_binding(0, hat::UP, Target::Menu(2));
-        pad.handle_button(0, true, &mut state);
-        pad.handle_axis(0, 30_000, &mut state);
-        pad.handle_hat(0, hat::UP, &mut state);
-        assert_eq!(state.menu[..3], [1, 1, 1]);
+        let hold = |pad: &mut Joystick, state: &mut InputState| {
+            pad.handle_button(0, true, state);
+            pad.handle_axis(0, 30_000, state);
+            pad.handle_hat(0, hat::UP, state);
+        };
+        hold(&mut pad, &mut state);
+        assert_eq!(state.menu[..3], [START_BIT | 1; 3]);
+
         pad.reset_all(&mut state);
-        assert_eq!(state.menu[..3], [0, 0, 0]);
-        // Centred again, so the same push is a fresh transition.
-        pad.handle_axis(0, 30_000, &mut state);
-        pad.handle_hat(0, hat::UP, &mut state);
-        assert_eq!(state.menu[1..3], [1, 1]);
+        assert_eq!(state.menu[..3], [0; 3]);
+        pad.handle_axis(0, 31_000, &mut state);
+        pad.handle_hat(0, hat::UP | hat::LEFT, &mut state);
+        assert_eq!(state.menu[1..3], [0; 2], "still held from before the reset");
+
+        pad.handle_button(0, false, &mut state);
+        pad.handle_axis(0, 0, &mut state);
+        pad.handle_hat(0, 0, &mut state);
+        assert_eq!(state.menu[..3], [0; 3], "a late release counts nothing");
+        hold(&mut pad, &mut state);
+        assert_eq!(state.menu[..3], [START_BIT | 1; 3]);
+    }
+
+    #[test]
+    fn reset_zeroes_every_bound_word_whatever_wrote_it() {
+        let mut pad = pad(1, 1, 1);
+        let mut state = InputState::default();
+        pad.add_button_binding(0, A);
+        pad.add_axis_binding(0, -1, B);
+        pad.add_hat_binding(0, hat::DOWN, Target::Menu(2));
+        state.menu[..4].fill(1);
+        pad.reset_all(&mut state);
+        assert_eq!(state.menu[..4], [0, 0, 0, 1], "only the last is unbound");
     }
 
     #[test]

@@ -22,6 +22,7 @@ fn graphics_config(parsed: &super::options::ParsedOptions) -> (i32, i32) {
 use crate::automation::input_ffi::graphics_options;
 use crate::mainloop::{dir_prep, options, options_abi as globals};
 use std::ffi::CString;
+use uqm_engine::input_port::frames::TEMPLATES;
 use uqm_engine::sound::volume_globals::update_sound_options;
 use uqm_engine::{
     io::Dir,
@@ -36,6 +37,7 @@ pub struct Prepared {
     pub saves: Dir,
     pub teams: Dir,
     pub addons: Vec<CString>,
+    pub netplay: uqm_modes::supermelee::netplay::netconnection::Options,
 }
 
 /// Bring every subsystem up on the SDL owner thread, once, after command-line
@@ -87,6 +89,7 @@ pub(crate) fn initialize(
         saves,
         teams,
         addons,
+        netplay: parsed.netplay.clone(),
     });
     #[cfg(test)]
     {
@@ -166,11 +169,27 @@ fn prepare_directories(
     Some(addons)
 }
 
+fn apply_player_controls(input: &uqm_engine::input::InputSession, parsed: &options::ParsedOptions) {
+    let saved = [(parsed.player1_control, 0), (parsed.player2_control, 3)];
+    for (player, (template, default)) in saved.into_iter().enumerate() {
+        let template = template.map_or(default, |saved| match u32::try_from(saved) {
+            Ok(template) if (template as usize) < TEMPLATES => template,
+            _ => {
+                log::error!(
+                    "Illegal control template '{saved}' for player {}.",
+                    player + 1
+                );
+                default
+            }
+        });
+        input.set_player_control(player, template);
+    }
+}
+
 /// Copy the parsed options into the sound options, the player controls and the
 /// preferences the game reads.
 fn apply_options(input: &uqm_engine::input::InputSession, parsed: &options::ParsedOptions) {
-    input.set_player_control(0, parsed.player1_control.unwrap_or(0) as u32);
-    input.set_player_control(1, parsed.player2_control.unwrap_or(3) as u32);
+    apply_player_controls(input, parsed);
     update_sound_options(|options| {
         options.driver = parsed.sound_driver;
         options.flags = parsed.sound_quality;
@@ -266,6 +285,29 @@ fn start_media(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_saved_control_that_does_not_exist_falls_back_to_the_players_default() {
+        let input = uqm_engine::input::InputSession::default();
+        for (saved, expected) in [
+            ([None, None], [0, 3]),
+            ([Some(0), Some(0)], [0, 0]),
+            ([Some(5), Some(5)], [5, 5]),
+            ([Some(6), Some(6)], [0, 3]),
+            ([Some(-1), Some(-1)], [0, 3]),
+            ([Some(6), Some(5)], [0, 5]),
+            ([Some(4), Some(-1)], [4, 3]),
+        ] {
+            let parsed = options::ParsedOptions {
+                player1_control: saved[0],
+                player2_control: saved[1],
+                ..Default::default()
+            };
+            apply_player_controls(&input, &parsed);
+            assert_eq!(input.player_controls(), expected, "{saved:?}");
+        }
+    }
+
     #[test]
     fn graphics_options_preserve_scaler_and_combine_independent_flags() {
         let options = crate::mainloop::options::ParsedOptions {

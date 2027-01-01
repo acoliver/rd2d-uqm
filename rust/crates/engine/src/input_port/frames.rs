@@ -200,7 +200,12 @@ impl InputFrames {
                 self.maximum,
                 self.step,
             );
-            self.pulsed = if pulse != 0 { self.cached } else { EMPTY };
+            // A tap that ended within the frame leaves nothing held, so it never waits.
+            self.pulsed = if current == 0 || pulse != 0 {
+                self.cached
+            } else {
+                EMPTY
+            };
         } else {
             let values = self
                 .cached
