@@ -53,7 +53,7 @@ for name,data in cases.items():
     (FIX/(name+'.mod')).write_bytes(data)
     b=C.create_string_buffer(data);m=create(b,len(data),None,None,None,None,None,None,None)
     assert m
-    for p,v in [(2,200),(3,1),(4,0)]:assert param(m,p,v)
+    for p,v in [(2,50),(3,2),(4,0)]:assert param(m,p,v)
     assert ctl(m,b'render.resampler.emulate_amiga',0)
     assert text(m,b'play.at_end',b'stop')
     n=44100 if name != 'finite' else 4096
@@ -67,7 +67,15 @@ for name,data in cases.items():
         if count == 0: break
     r=dict(name=name,duration=total_frames/44100,estimated_duration=duration(m),total_frames=total_frames,frames=got,peak=max(abs(x) for x in pcm),sha256=hashlib.sha256(data).hexdigest())
     results.append(r);destroy(m)
-manifest=dict(library='/opt/homebrew/lib/libopenmpt.dylib',reference='libopenmpt nearest-neighbor, no ramping, Amiga emulator off, stereo separation 200%, gain default',cases=results)
+# Low quality: nearest neighbor at 22050 Hz.
+data=cases['pcm'];b=C.create_string_buffer(data);m=create(b,len(data),None,None,None,None,None,None,None)
+assert m
+for p,v in [(2,50),(3,1),(4,0)]:assert param(m,p,v)
+assert ctl(m,b'render.resampler.emulate_amiga',0)
+assert text(m,b'play.at_end',b'stop')
+pcm=(C.c_float*44100)();got=read(m,22050,22050,pcm)
+(FIX/'pcm-low.f32le').write_bytes(bytes(pcm)[:got*8]);destroy(m)
+manifest=dict(library='/opt/homebrew/lib/libopenmpt.dylib',reference='libopenmpt linear interpolation, no ramping, Amiga emulator off, stereo separation 50%, gain default',cases=results)
 (FIX/'reference.json').write_text(json.dumps(manifest,indent=2)+'\n')
 (OUT/'reference-generation.json').write_text(json.dumps(manifest,indent=2)+'\n')
 print(json.dumps(manifest,indent=2))

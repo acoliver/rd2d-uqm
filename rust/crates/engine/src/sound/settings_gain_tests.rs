@@ -153,6 +153,9 @@ fn the_admitted_quality_reaches_the_mixer() {
                 let mut audio = init_audio(crate::host::platform())?;
                 assert_eq!(mixer::mix::mixer_get_quality(), quality);
                 assert_eq!(mixer::mixer_get_frequency(), rate);
+                let module = include_bytes!("../../../../tests/fixtures/tracker/pcm.mod");
+                let decoder = super::stream_source::Kind::Mod.open(module, "pcm.mod")?;
+                assert_eq!(decoder.frequency(), rate);
                 audio.finish()?;
             }
             Ok(())

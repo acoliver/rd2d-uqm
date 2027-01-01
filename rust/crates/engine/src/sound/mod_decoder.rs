@@ -7,11 +7,21 @@ use std::path::Path;
 
 use super::decoder::{DecodeError, DecodeResult, Decoder};
 use super::formats::{AudioFormat, DecoderFormats};
+use super::mixer::MixerQuality;
 
 /// In-memory ProTracker MOD decoder.
 ///
-/// Produces 44100-Hz stereo16 PCM with PAL sample timing, nearest-neighbor
-/// resampling and hard Amiga channel panning. Length is the rendered frame count
+/// Produces stereo16 PCM with PAL sample timing and C's narrowed channel panning.
+/// Low quality takes the nearest sample at 22050 Hz; medium and high interpolate
+/// linearly at 44100 Hz. The rates and the choice to interpolate are C's.
+///
+/// Differences from C: its high quality also oversamples and adds a light reverb,
+/// and its low quality rounds the sample position down. It interpolates to zero
+/// after the last sample of a voice that does not loop, where this holds that
+/// sample and then fades it by 1/256 a frame. It mixes with whole-number volumes,
+/// so its gains differ by up to about 1/256, and it ramps large volume and pan changes.
+///
+/// Length is the rendered frame count
 /// of one traversal, including finite pattern loops; an identical repeated
 /// sequencer state ends a programmed song loop. Seeking replays from the start
 /// to preserve effect memory and sample phase and clamps requests at EOF.
@@ -21,6 +31,8 @@ use super::formats::{AudioFormat, DecoderFormats};
 pub struct ModDecoder {
     /// Sample frequency in Hz
     frequency: u32,
+    /// Whether to interpolate between samples
+    interpolate: bool,
     /// Audio format (always Stereo16)
     format: AudioFormat,
     /// Total length in seconds
@@ -43,9 +55,11 @@ pub struct ModDecoder {
 
 impl ModDecoder {
     /// Create a new MOD decoder
-    pub fn new() -> Self {
+    pub fn new(quality: MixerQuality) -> Self {
+        let low = quality == MixerQuality::Low;
         Self {
-            frequency: 44100,
+            frequency: if low { 22050 } else { 44100 },
+            interpolate: !low,
             format: AudioFormat::Stereo16,
             length: 0.0,
             last_error: 0,
@@ -60,7 +74,7 @@ impl ModDecoder {
 
     fn load_from_bytes(&mut self, data: &[u8]) -> DecodeResult<()> {
         let song = super::tracker::Song::parse(data)?;
-        let player = super::tracker::Player::new(song.channels, self.frequency);
+        let player = super::tracker::Player::new(&song, self.frequency, self.interpolate);
         self.total_pcm = song.length_frames(self.frequency);
         self.length = (self.total_pcm as f64 / f64::from(self.frequency)) as f32;
         self.song = Some(song);
@@ -75,12 +89,6 @@ impl ModDecoder {
             .read(path)
             .map_err(|error| DecodeError::IoError(error.to_string()))?;
         self.load_from_bytes(&data)
-    }
-}
-
-impl Default for ModDecoder {
-    fn default() -> Self {
-        Self::new()
     }
 }
 
@@ -155,8 +163,8 @@ impl Decoder for ModDecoder {
             let (left, right) = player_state.next_sample(song);
 
             // Convert f32 [-1.0, 1.0] to i16
-            let left_i16 = (left.clamp(-1.0, 1.0) * 32767.0) as i16;
-            let right_i16 = (right.clamp(-1.0, 1.0) * 32767.0) as i16;
+            let left_i16 = (left.clamp(-1.0, 1.0) * 32767.0).round() as i16;
+            let right_i16 = (right.clamp(-1.0, 1.0) * 32767.0).round() as i16;
 
             // Write as little-endian bytes
             let left_bytes = left_i16.to_le_bytes();
@@ -177,7 +185,7 @@ impl Decoder for ModDecoder {
     fn seek(&mut self, pcm_pos: u32) -> DecodeResult<u32> {
         let song = self.song.as_ref().ok_or(DecodeError::NotInitialized)?;
         let target = u64::from(pcm_pos).min(self.total_pcm);
-        let mut player = super::tracker::Player::new(song.channels, self.frequency);
+        let mut player = super::tracker::Player::new(song, self.frequency, self.interpolate);
         // Replay preserves sample phase and effect memory, including intra-row seeks.
         for _ in 0..target {
             player.next_sample(song);
@@ -249,7 +257,7 @@ mod tests {
             assert!(status.success());
             return;
         }
-        let mut decoder = ModDecoder::new();
+        let mut decoder = ModDecoder::new(MixerQuality::Medium);
         assert!(decoder.init());
         decoder
             .open_from_bytes(&audible_module(), "avatar.mod")
@@ -265,7 +273,7 @@ mod tests {
 
     #[test]
     fn truncated_module_returns_typed_error() {
-        let mut decoder = ModDecoder::new();
+        let mut decoder = ModDecoder::new(MixerQuality::Medium);
         assert!(matches!(
             decoder.open_from_bytes(b"short", "short.mod"),
             Err(DecodeError::InvalidData(_))
@@ -274,7 +282,7 @@ mod tests {
 
     #[test]
     fn test_mod_decoder_new() {
-        let decoder = ModDecoder::new();
+        let decoder = ModDecoder::new(MixerQuality::Medium);
         assert_eq!(decoder.name(), "Rust MOD");
         assert_eq!(decoder.frequency(), 44100);
         assert_eq!(decoder.format(), AudioFormat::Stereo16);
@@ -284,7 +292,7 @@ mod tests {
 
     #[test]
     fn test_mod_decoder_init_term() {
-        let mut decoder = ModDecoder::new();
+        let mut decoder = ModDecoder::new(MixerQuality::Medium);
         assert!(decoder.init());
         assert!(decoder.initialized);
         decoder.term();
@@ -293,7 +301,7 @@ mod tests {
 
     #[test]
     fn test_mod_decoder_init_module() {
-        let mut decoder = ModDecoder::new();
+        let mut decoder = ModDecoder::new(MixerQuality::Medium);
         let formats = DecoderFormats::default();
         assert!(decoder.init_module(0, &formats));
         assert!(decoder.formats.is_some());
@@ -303,7 +311,7 @@ mod tests {
 
     #[test]
     fn test_mod_decoder_decode_not_initialized() {
-        let mut decoder = ModDecoder::new();
+        let mut decoder = ModDecoder::new(MixerQuality::Medium);
         let mut buf = [0u8; 1024];
         let result = decoder.decode(&mut buf);
         assert!(matches!(result, Err(DecodeError::NotInitialized)));
