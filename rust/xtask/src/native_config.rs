@@ -273,10 +273,27 @@ mod tests {
         crate::cli::repository_root().unwrap()
     }
 
+    /// A campaign script with a recorded length of its own, so that recording
+    /// the real campaign again does not change the expected deadline.
+    fn campaign_recorded_at(ticks: u64) -> Scenario {
+        let directory = tempfile::tempdir().unwrap();
+        let path = "rust/scripts/campaign-s06c-utwig-bomb.json";
+        std::fs::create_dir_all(directory.path().join("rust/scripts")).unwrap();
+        std::fs::copy(root().join(path), directory.path().join(path)).unwrap();
+        let counts = directory.path().join("rust/tests/golden/parity/counts");
+        std::fs::create_dir_all(&counts).unwrap();
+        std::fs::write(
+            counts.join("campaign-s06c-utwig-bomb.toml"),
+            format!("[[scenario]]\nname = \"campaign-s06c-utwig-bomb\"\ninput_seen = {ticks}\n"),
+        )
+        .unwrap();
+        scenario_for(directory.path(), path.into()).unwrap()
+    }
+
     #[test]
     fn recorded_campaign_length_drives_the_native_deadline() {
-        let scenario =
-            scenario_for(&root(), "rust/scripts/campaign-s06c-utwig-bomb.json".into()).unwrap();
+        let scenario = campaign_recorded_at(39_771);
+        assert_eq!(scenario.expected_input_ticks, Some(39_771));
         assert_eq!(
             scenario.runtime_contract().outer_child_timeout_ms,
             2_585_688
@@ -355,10 +372,7 @@ mod tests {
             .find(|scenario| scenario.path.ends_with("/battle-v1.json"))
             .expect("battle-v1 exists");
         assert_eq!(battle.outer_child_timeout_ms, None);
-        let long = all
-            .iter()
-            .find(|scenario| scenario.path.ends_with("/campaign-s06c-utwig-bomb.json"))
-            .expect("campaign scenario exists");
+        let long = campaign_recorded_at(39_771);
         assert_eq!(long.runtime_contract().outer_child_timeout_ms, 2_585_688);
         assert!(long.runtime_contract().has_valid_deadline_order());
     }
